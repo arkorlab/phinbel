@@ -87,8 +87,14 @@ function installTurbopack(config: NextBuildConfig, options: UpwindOptions) {
     // The loader verifies this is the actual entry before replacing it.
     entries.add(`${name}/**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx}`);
   }
-  for (const { name, entry } of ruleGroups) {
-    if (!packages.has(name) && !options.exclude?.includes(name)) entries.add(`${name}/${entry}`);
+  for (const { name, entry, strategy, replacement, needsBuffer, needsStream } of ruleGroups) {
+    if (packages.has(name) || options.exclude?.includes(name)) continue;
+    entries.add(`${name}/${entry}`);
+    // Edge resolution can reach the bundled file directly via a browser
+    // mapping. Let core check its runtime requirements on that path too.
+    if (options.nodeCompat === false && strategy === 'bundled' && (needsBuffer || needsStream)) {
+      entries.add(`${name}/${replacement}`);
+    }
   }
   const merged = { ...config.turbopack?.rules };
   for (const entry of entries) {

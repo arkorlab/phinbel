@@ -119,6 +119,30 @@ test('Turbopack checks the resolved package entry only on production server buil
   assert.equal(call(require.resolve('fast-crc32c/impls/js_crc32c.js')), 'original');
 });
 
+test('Turbopack checks runtime requirements on browser-selected entries in Edge builds', async (t) => {
+  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
+  const mapped = '**/node_modules/keccak/js.js';
+  const options = { mode: 'strict', nodeCompat: false };
+  async function rulesFor(extra = {}) {
+    const adapter = withPhinbel({ name: 'host' }, { ...options, ...extra });
+    const config = await adapter.modifyConfig({}, context);
+    return config.turbopack.rules;
+  }
+  const rules = await rulesFor();
+  assert.deepEqual(rules[mapped].condition, { all: ['production', { not: 'browser' }] });
+  const [entry] = rules[mapped].loaders;
+  const loader = require(entry.loader);
+  const resourcePath = require.resolve('keccak/js.js');
+  const source = await readFile(resourcePath, 'utf8');
+  const load = (options) => loader.call({ resourcePath, getOptions: () => options }, source);
+  assert.throws(() => load(entry.options), /keccak.*global Buffer/);
+  assert.equal(load({ phinbel: '{}' }), source);
+  assert.equal((await rulesFor({ exclude: ['keccak'] }))[mapped], undefined);
+  const overridden = await rulesFor({ overrides: { keccak: './replacement.cjs' } });
+  assert.equal(overridden[mapped], undefined);
+  assert.ok(overridden[turboGlob('keccak')]);
+});
+
 test('Turbopack skips excluded subpaths before validating active overrides', async (t) => {
   t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
   const overrides = { '@scope/lib/sub': './adapter.cjs' };
