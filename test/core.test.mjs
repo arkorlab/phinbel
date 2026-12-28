@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
+import test from 'node:test'
+import { createResolver, rules, validateOptions } from 'phinbel/core'
+
+const require = createRequire(import.meta.url)
+const importer = import.meta.filename
+const crc = 'fast-crc32c'
+
+test('registry entries refer to files inside the selected package', () => {
+  const resolver = createResolver()
+  for (const rule of rules) {
+    const entry = require.resolve(rule.name)
+    const target = join(dirname(entry), rule.replacement)
+    assert.equal(resolver.resolve(rule.name, importer, entry), target)
+    assert.equal(resolver.resolveEntry(entry), target)
+    assert.equal(resolver.resolveEntry(target), undefined)
+    assert.equal(resolver.resolve(rule.name + '/' + rule.entry, importer, entry), undefined)
+    assert.equal(resolver.resolve(rule.name, importer, entry + '?raw'), undefined)
+  }
+  assert.equal(resolver.resolve(crc, importer, require.resolve('bufferutil')), undefined)
+  assert.equal(resolver.resolve(crc, importer, '\0virtual'), undefined)
+})
+
+test('exclude takes priority, audit reports without redirecting, strict rejects incompatible settings', () => {
+  const events = []
+  const onFinding = (event) => events.push(event)
+  const disabled = createResolver({
+    exclude: [crc],
+    overrides: { [crc]: './missing.js' },
+    onFinding,
+  })
+  assert.equal(disabled.resolve(crc, importer), undefined)
+  assert.equal(events.length, 0)
+  assert.equal(createResolver({ mode: 'audit', onFinding }).resolve(crc, importer), undefined)
+  assert.equal(events[0].replacement, require.resolve(crc + '/impls/js_crc32c.js'))
+  assert.equal(createResolver({ nodeCompat: false, onFinding }).resolve(crc, importer), undefined)
+  assert.equal(events[1].action, 'unsupported')
+  assert.throws(
+    () => createResolver({ nodeCompat: false, mode: 'strict' }).resolve(crc, importer),
+    /Buffer/,
+  )
+  assert.throws(
+    () => createResolver({ overrides: { [crc]: './missing.js' } }).resolve(crc, importer),
+    /missing/,
+  )
+})
+
+test('invalid configuration fails before traversing any input', () => {
+  for (const bad of [
+    null,
+    [],
+    'wrong',
+    { mode: 'permissive' },
+    { exclude: [123] },
+    { environments: 1 },
+    { nodeCompat: 'off' },
+    { overides: {} },
+    { overrides: { 'node:fs': './other.js' } },
+    { overrides: { a: 'a' } },
+    { overrides: { a: null } },
+    { onFinding: 'log' },
+  ]) {
+    assert.throws(() => validateOptions(bad), TypeError)
+  }
+})

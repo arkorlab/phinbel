@@ -1,0 +1,258 @@
+import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import test from 'node:test'
+import { promisify } from 'node:util'
+import { runInNewContext } from 'node:vm'
+import commonjs from '@rollup/plugin-commonjs'
+import { nodeResolve } from '@rollup/plugin-node-resolve'
+import { rspack } from '@rspack/core'
+import { build as esbuild } from 'esbuild'
+import phinbel from 'phinbel'
+import { rolldown } from 'rolldown'
+import { rollup } from 'rollup'
+import { build as vite } from 'vite'
+import webpack from 'webpack'
+
+// Put the temporary app below the repository so its dependencies can resolve
+// the real fast-crc32c and bufferutil installed by the project's lockfile.
+async function fixture(root) {
+  async function install(dir, name, manifest, files) {
+    const pkg = join(dir, 'node_modules', name)
+    await mkdir(pkg, { recursive: true })
+    await writeFile(join(pkg, 'package.json'), JSON.stringify({ name, ...manifest }))
+    if (name === 'fast-crc32c') {
+      // A resolver that ignores the selected version, entry or subpath must
+      // produce the wrong output even when the alternative file exists.
+      await mkdir(join(pkg, 'impls'))
+      await writeFile(join(pkg, 'impls/js_crc32c.js'), "export default 'incorrect fallback'")
+    }
+    for (const [file, contents] of Object.entries(files)) {
+      await writeFile(join(pkg, file), contents)
+    }
+    return pkg
+  }
+
+  const esm = (dir, name, source) =>
+    install(
+      dir,
+      name,
+      { version: '1.0.0', type: 'module', main: 'index.js' },
+      { 'index.js': source },
+    )
+
+  await install(
+    root,
+    'consumer',
+    {
+      main: 'index.cjs',
+      dependencies: { 'fast-crc32c': '2.0.0', bufferutil: '4.3.0' },
+    },
+    {
+      'index.cjs': `
+      const crc = require('fast-crc32c')
+      const { mask, unmask } = require('bufferutil')
+      module.exports = input => {
+        const bytes = Buffer.from(input)
+        const out = Buffer.alloc(bytes.length)
+        const key = Buffer.from([1, 2, 3, 4])
+        mask(bytes, key, out, 0, bytes.length)
+        const masked = out.toString('hex')
+        unmask(out, key)
+        return [crc.calculate(input).toString(16), masked, out.toString()]
+      }
+    `,
+    },
+  )
+
+  // A global alias for fast-crc32c would also replace this newer copy.
+  const sibling = await esm(root, 'sibling', "export { default } from 'fast-crc32c'")
+  await install(
+    sibling,
+    'fast-crc32c',
+    { version: '3.0.0', type: 'module', main: 'loader.js' },
+    {
+      'loader.js': "export default 'new version'",
+    },
+  )
+
+  const deep = await esm(root, 'deep', "export { default } from 'fast-crc32c/custom.js'")
+  await install(
+    deep,
+    'fast-crc32c',
+    { version: '2.0.0', type: 'module', main: 'loader.js' },
+    {
+      'loader.js': "throw new Error('unexpected root import')",
+      'custom.js': "export default 'subpath'",
+    },
+  )
+
+  const conditional = await esm(root, 'conditional', "export { default } from 'fast-crc32c'")
+  await install(
+    conditional,
+    'fast-crc32c',
+    {
+      version: '2.0.0',
+      type: 'module',
+      exports: { workerd: './worker.js', default: './loader.js' },
+    },
+    {
+      'loader.js': "throw new Error('unexpected default entry')",
+      'worker.js': "export default 'workerd entry'",
+    },
+  )
+
+  const parent = await esm(root, 'parent', "export { default } from 'original'")
+  await esm(parent, 'original', "export default 'original'")
+  await esm(parent, 'replacement', "export default 'shadowed'")
+  await install(
+    root,
+    'replacement',
+    {
+      type: 'module',
+      exports: { workerd: './worker.js', default: './node.js' },
+    },
+    {
+      'worker.js': "export default 'replacement'",
+      'node.js': "throw new Error('Node-only replacement')",
+    },
+  )
+  const entry = join(root, 'worker.mjs')
+  await writeFile(
+    entry,
+    `
+    import compute from 'consumer'
+    import sibling from 'sibling'
+    import deep from 'deep'
+    import conditional from 'conditional'
+    import override from 'parent'
+    globalThis.result = [...compute('123456789'), sibling, deep, conditional, override]
+  `,
+  )
+  return entry
+}
+
+async function generate(bundle) {
+  try {
+    const { output } = await bundle.generate({ format: 'iife' })
+    return output[0].code
+  } finally {
+    await bundle.close()
+  }
+}
+
+function compilerBuild(compile, createPlugin) {
+  return async (entry, options) => {
+    const path = join(dirname(entry), 'dist')
+    const stats = await promisify(compile)({
+      mode: 'development',
+      devtool: false,
+      target: 'webworker',
+      entry,
+      output: { path, filename: 'worker.js' },
+      resolve: { conditionNames: ['workerd', '...'] },
+      plugins: [createPlugin(options)],
+    })
+    assert.ok(!stats.hasErrors(), stats.toString({ all: false, errors: true }))
+    return readFile(join(path, 'worker.js'), 'utf8')
+  }
+}
+
+const builds = {
+  async esbuild(entry, options) {
+    const result = await esbuild({
+      entryPoints: [entry],
+      bundle: true,
+      write: false,
+      conditions: ['workerd'],
+      plugins: [phinbel.esbuild(options)],
+    })
+    return result.outputFiles[0].text
+  },
+  async vite(entry, options) {
+    const result = await vite({
+      root: dirname(entry),
+      configFile: false,
+      logLevel: 'error',
+      ssr: { noExternal: true, resolve: { conditions: ['workerd'] } },
+      build: {
+        ssr: entry,
+        write: false,
+        minify: false,
+        rolldownOptions: { output: { format: 'iife' } },
+      },
+      plugins: [phinbel.vite({ ...options, environments: ['ssr'] })],
+    })
+    return result.output[0].code
+  },
+  async rollup(entry, options) {
+    return generate(
+      await rollup({
+        input: entry,
+        plugins: [
+          phinbel.rollup(options),
+          nodeResolve({ exportConditions: ['workerd'] }),
+          commonjs(),
+        ],
+      }),
+    )
+  },
+  async rolldown(entry, options) {
+    return generate(
+      await rolldown({
+        input: entry,
+        resolve: { conditionNames: ['workerd'] },
+        plugins: [phinbel.rolldown(options)],
+      }),
+    )
+  },
+  webpack: compilerBuild(webpack, phinbel.webpack),
+  rspack: compilerBuild(rspack, phinbel.rspack),
+}
+
+test('bundlers replace transitive CommonJS dependencies and preserve other imports', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const entry = await fixture(root)
+  const options = { root, overrides: { original: 'replacement' } }
+
+  for (const [name, build] of Object.entries(builds)) {
+    await t.test(name, async () => {
+      const replacements = new Set()
+      const code = await build(entry, {
+        ...options,
+        onFinding({ action, source }) {
+          if (action === 'replace') replacements.add(source)
+        },
+      })
+      assert.deepEqual(replacements, new Set(['fast-crc32c', 'bufferutil', 'original']))
+      // No Node module resolver is available to rescue an externalized package.
+      const context = { Buffer }
+      runInNewContext(code, context)
+      assert.deepEqual(Array.from(context.result), [
+        'e3069283',
+        '303030303434343c38',
+        '123456789',
+        'new version',
+        'subpath',
+        'workerd entry',
+        'replacement',
+      ])
+    })
+  }
+
+  await t.test('Vite leaves client bundles alone by default', async () => {
+    const client = join(root, 'client.mjs')
+    await writeFile(client, "import original from 'parent'; globalThis.result = original")
+    const result = await vite({
+      root,
+      configFile: false,
+      logLevel: 'error',
+      build: { write: false, minify: false, rolldownOptions: { input: client } },
+      plugins: [phinbel.vite(options)],
+    })
+    const context = {}
+    runInNewContext(result.output[0].code, context)
+    assert.equal(context.result, 'original')
+  })
+})

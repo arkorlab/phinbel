@@ -1,0 +1,209 @@
+#!/usr/bin/env node
+import { existsSync, readFileSync } from 'node:fs'
+import { isBuiltin } from 'node:module'
+import { relative, resolve } from 'node:path'
+import { parseArgs } from 'node:util'
+import { build, formatMessagesSync, type Message, type Metafile, type Plugin } from 'esbuild'
+import { validateOptions, type Finding, type Options } from './core.js'
+
+const help = `Phinbel for Cloudflare Workers
+
+  phinbel check [entry] [--strict] [--json] [--config file]
+  phinbel build <entry> --outfile <file> [--strict] [--json] [--config file]
+
+check   Trace reachable imports with esbuild without executing or writing the app.
+        Defaults to src/index or index (.ts, .js, .mts, .mjs, .tsx, .jsx, .cts, .cjs).
+build   Bundle a Worker as an ES module with compatible replacements.
+
+  -o, --outfile <file>   Output file for build
+  -c, --config <file>    JSON options (default: ./phinbel.json if present)
+      --strict           Fail on known unsupported dependencies
+      --json             Emit a JSON report
+  -h, --help             Print this help
+  -v, --version          Print the installed version
+
+Exit status: 0 success, 1 build or strict check failed, 2 usage or config error.`
+
+function defaultEntry() {
+  for (const stem of ['src/index', 'index']) {
+    for (const extension of ['ts', 'js', 'mts', 'mjs', 'tsx', 'jsx', 'cts', 'cjs']) {
+      const path = stem + '.' + extension
+      if (existsSync(path)) return path
+    }
+  }
+  throw new Error('No default entry found. Pass a file, e.g. phinbel check src/worker.ts')
+}
+
+function readConfig(file?: string): Options {
+  if (file === undefined && !existsSync('phinbel.json')) return {}
+  const path = file ?? 'phinbel.json'
+  try {
+    const options: unknown = JSON.parse(readFileSync(path, 'utf8'))
+    validateOptions(options)
+    return options
+  } catch (error) {
+    throw new Error(`Invalid config ${path}: ${message(error)}`)
+  }
+}
+
+// An external require() in an ES module becomes a dynamic require shim that
+// cannot run on Workers. Bridge static CommonJS calls with a real ESM import.
+const workerBuiltins: Plugin = {
+  name: 'phinbel-worker-builtins',
+  setup(ctx) {
+    ctx.onResolve({ filter: /^[a-z_]/ }, ({ path, kind }) => {
+      if (!isBuiltin(path) && !path.startsWith('node:')) return
+      const id = path.startsWith('node:') ? path : 'node:' + path
+      return kind === 'require-call'
+        ? { path: id, namespace: 'phinbel-builtin' }
+        : { path: id, external: true }
+    })
+    ctx.onLoad({ filter: /.*/, namespace: 'phinbel-builtin' }, ({ path }) => ({
+      contents: `import value from ${JSON.stringify(path)}; module.exports = value`,
+    }))
+  },
+}
+
+// Traverse the actual bundle graph once. A single shortest path per input
+// avoids exponential output for shared dependencies and handles cycles.
+function traces(meta: Metafile | undefined, entry: string) {
+  const entryPoint = Object.values(meta?.outputs ?? {}).find(
+    (output) => output.entryPoint,
+  )?.entryPoint
+  const root = resolve(entryPoint ?? entry)
+  const parents = new Map<string, string | undefined>([[root, undefined]])
+  const inputs = new Map(
+    Object.entries(meta?.inputs ?? {}).map(([path, info]) => [resolve(path), info]),
+  )
+  for (const path of parents.keys()) {
+    for (const edge of inputs.get(path)?.imports ?? []) {
+      if (edge.external) continue
+      const child = resolve(edge.path)
+      if (!parents.has(child)) parents.set(child, path)
+    }
+  }
+  return (finding: Finding) => {
+    const trail: string[] = []
+    let path: string | undefined = resolve(finding.importer)
+    while (path !== undefined) {
+      trail.push(relative(process.cwd(), path))
+      path = parents.get(path)
+    }
+    return { ...finding, trail: trail.reverse() }
+  }
+}
+
+function message(error: unknown) {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function format(messages: Message[], kind: 'error' | 'warning') {
+  return formatMessagesSync(messages, { kind, color: false }).map((text) => text.trim())
+}
+
+async function main() {
+  const { positionals, values } = parseArgs({
+    allowPositionals: true,
+    options: {
+      config: { type: 'string', short: 'c' },
+      outfile: { type: 'string', short: 'o' },
+      strict: { type: 'boolean' },
+      json: { type: 'boolean' },
+      help: { type: 'boolean', short: 'h' },
+      version: { type: 'boolean', short: 'v' },
+    },
+  })
+  if (values.version) {
+    const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+    return console.log(pkg.version)
+  }
+  if (values.help || process.argv.length === 2) return console.log(help)
+
+  const [command, input] = positionals
+  if (command !== 'check' && command !== 'build') throw new Error('Expected check or build')
+  if (positionals.length > 2) throw new Error('Expected only one entry file')
+  const checking = command === 'check'
+  const outfile = values.outfile
+  if (checking && outfile !== undefined) throw new Error('--outfile is only valid for build')
+  if (!checking && (!input || !outfile)) throw new Error('build requires an entry and --outfile')
+  const entry = input || defaultEntry()
+  const config = readConfig(values.config)
+  const strict = values.strict || config.mode === 'strict'
+  // A check must traverse the replacements that would ship. Collect all
+  // unsupported imports before failing a strict check, including their paths.
+  const mode = checking
+    ? config.mode === 'audit'
+      ? 'audit'
+      : 'safe'
+    : strict
+      ? 'strict'
+      : (config.mode ?? 'safe')
+  const findings: Finding[] = []
+  let metafile: Metafile | undefined
+  let warnings: string[] = []
+  let errors: string[] = []
+  try {
+    const { phinbel } = await import('./index.js')
+    const result = await build({
+      entryPoints: [resolve(entry)],
+      ...(checking ? { write: false, outdir: '.phinbel-check' } : { outfile }),
+      format: 'esm',
+      platform: 'browser',
+      target: 'es2022',
+      conditions: ['workerd', 'worker', 'module'],
+      external: ['cloudflare:*', 'workerd:*'],
+      bundle: true,
+      metafile: true,
+      logLevel: 'silent',
+      plugins: [
+        phinbel.esbuild({
+          ...config,
+          mode,
+          onFinding: (finding) => findings.push(finding),
+        }),
+        workerBuiltins,
+      ],
+    })
+    metafile = result.metafile
+    warnings = format(result.warnings, 'warning')
+  } catch (error) {
+    if (error instanceof Error && 'errors' in error && Array.isArray(error.errors)) {
+      errors = error.errors.length ? format(error.errors, 'error') : [message(error)]
+      if ('warnings' in error && Array.isArray(error.warnings))
+        warnings = format(error.warnings, 'warning')
+    } else {
+      errors = [message(error)]
+    }
+  }
+
+  const rows = findings
+    .map(traces(metafile, entry))
+    .sort((a, b) => a.importer.localeCompare(b.importer) || a.source.localeCompare(b.source))
+  if (strict && rows.some((row) => row.action === 'unsupported') && !errors.length) {
+    errors.push('Unsupported dependency detected in strict mode')
+  }
+  if (values.json) {
+    console.log(JSON.stringify({ command, mode, entry, outfile, findings: rows, warnings, errors }))
+  } else {
+    for (const row of rows) {
+      const label =
+        (checking || mode === 'audit') && row.action === 'replace' ? 'would replace' : row.action
+      const target = row.replacement ? ' → ' + row.replacement : ''
+      console.log(
+        `[${label}] ${row.source}@${row.version}${target}\n  ${row.trail.join(' → ')}\n  ${row.reason}`,
+      )
+    }
+    for (const text of [...warnings, ...errors]) console.error(text)
+    const count = rows.length === 1 ? '1 finding' : `${rows.length} findings`
+    if (!errors.length)
+      console.log(`${checking ? 'Checked ' + entry : 'Built ' + outfile} (${count})`)
+  }
+  if (errors.length) process.exitCode = 1
+}
+
+main().catch((error) => {
+  const text = message(error)
+  if (process.argv.includes('--json')) console.log(JSON.stringify({ errors: [text] }))
+  else console.error(`phinbel: ${text}\nRun phinbel --help for usage.`)
+  process.exitCode = 2
+})

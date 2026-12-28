@@ -1,0 +1,100 @@
+import upwind from '@stayingupwind/adapter'
+import type { NextAdapter } from 'next'
+import { fileURLToPath } from 'node:url'
+import { rules, unsupported, validateOptions, type Options } from './core.js'
+import { phinbel } from './index.js'
+
+type NextBuildConfig = Parameters<NonNullable<NextAdapter['modifyConfig']>>[0]
+export type UpwindOptions = Pick<Options, 'root' | 'mode' | 'nodeCompat' | 'exclude' | 'overrides'>
+
+// Next externalizes some packages, including bcrypt and sharp, by default.
+// An external does not pass through either the loader or the webpack resolver.
+function bundleCandidates(config: NextBuildConfig, options: UpwindOptions) {
+  if (options.mode === 'audit') return
+  const external = new Set(config.serverExternalPackages)
+  const targets = new Set(config.transpilePackages)
+  for (const { name } of rules) {
+    if (!external.has(name) && !options.exclude?.includes(name)) targets.add(name)
+  }
+  for (const source of Object.keys(options.overrides ?? {})) {
+    if (options.exclude?.includes(source)) continue
+    const name = source
+      .split('/')
+      .slice(0, source.startsWith('@') ? 2 : 1)
+      .join('/')
+    if (external.has(name)) {
+      throw new Error(`[phinbel] Remove ${name} from serverExternalPackages to override it.`)
+    }
+    targets.add(name)
+  }
+  config.transpilePackages = [...targets]
+}
+
+function installTurbopack(config: NextBuildConfig, options: UpwindOptions) {
+  // Turbopack cannot run unplugin's resolveId. Use the file it actually
+  // selected, preserving package versions and conditional exports.
+  const loaders = [
+    {
+      loader: fileURLToPath(new URL('./upwind-loader.cjs', import.meta.url)),
+      options: { phinbel: JSON.stringify(options) },
+    },
+  ]
+  const packages = new Set([...unsupported.keys(), ...Object.keys(options.overrides ?? {})])
+  const entries = new Set<string>()
+  for (const name of packages) {
+    if (name.split('/').length !== (name.startsWith('@') ? 2 : 1)) {
+      throw new Error(`[phinbel] Turbopack overrides must target a package root: ${name}`)
+    }
+    // The loader verifies this is the actual entry before replacing it.
+    if (!options.exclude?.includes(name)) entries.add(`${name}/**/*.{js,cjs,mjs}`)
+  }
+  for (const { name, entry } of rules) {
+    if (!packages.has(name) && !options.exclude?.includes(name)) entries.add(`${name}/${entry}`)
+  }
+  const merged = { ...config.turbopack?.rules }
+  for (const entry of entries) {
+    const glob = `**/node_modules/${entry}`
+    // Leave an existing rule for exactly this file in charge.
+    merged[glob] ??= { condition: { all: ['production', { not: 'browser' }] }, loaders }
+  }
+  config.turbopack = { ...config.turbopack, rules: merged }
+}
+
+/**
+ * Compose with Upwind before Next.js compiles any server chunks. Keep
+ * getCapabilities and onBuildComplete together on the original adapter:
+ * they share state and Upwind publishes content-addressed output.
+ */
+export function withPhinbel(adapter: NextAdapter, options: UpwindOptions = {}): NextAdapter {
+  validateOptions(options)
+  return {
+    ...adapter,
+    async modifyConfig(config, context) {
+      const next = adapter.modifyConfig ? await adapter.modifyConfig(config, context) : config
+      // Upwind publishes the effective Node target in its own modifyConfig.
+      if (
+        context.phase !== 'phase-production-build' ||
+        process.env.UPWIND_BUILD_TARGET === 'node'
+      ) {
+        return next
+      }
+      const settings = { root: context.projectDir ?? process.cwd(), ...options }
+      bundleCandidates(next, settings)
+      if (process.env.TURBOPACK) {
+        installTurbopack(next, settings)
+      } else {
+        const previous = next.webpack
+        next.webpack = function (base, ctx) {
+          const result = previous ? previous.call(this, base, ctx) : base
+          if (ctx.isServer && !ctx.dev) {
+            result.plugins = [...(result.plugins ?? []), phinbel.webpack(settings)]
+          }
+          return result
+        }
+      }
+      return next
+    },
+  }
+}
+
+export default withPhinbel(upwind)
