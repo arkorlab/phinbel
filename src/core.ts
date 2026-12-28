@@ -1,32 +1,33 @@
-import { readFileSync, statSync } from 'node:fs'
-import { createRequire, isBuiltin } from 'node:module'
-import enhancedResolve from 'enhanced-resolve'
-import { basename, dirname, isAbsolute, join, relative, resolve as absolute } from 'node:path'
+import { readFileSync, statSync } from 'node:fs';
+import { createRequire, isBuiltin } from 'node:module';
+import { basename, dirname, isAbsolute, join, relative, resolve as absolute } from 'node:path';
+
+import enhancedResolve from 'enhanced-resolve';
 
 export interface Options {
-  mode?: 'safe' | 'strict' | 'audit'
+  mode?: 'safe' | 'strict' | 'audit';
   /** Resolve explicit replacement modules from here. Defaults to the working directory. */
-  root?: string
+  root?: string;
   /** Exact import specifiers that must remain untouched. */
-  exclude?: string[]
+  exclude?: string[];
   /** Map an exact package import to an installed package or a project file. */
-  overrides?: Record<string, string>
+  overrides?: Record<string, string>;
   /** Whether the target supplies Node.js compatibility, including global Buffer. */
-  nodeCompat?: boolean
+  nodeCompat?: boolean;
   /** Limit the Vite plugin to these server environments. */
-  environments?: string[]
-  onFinding?: (finding: Finding) => void
+  environments?: string[];
+  onFinding?: (finding: Finding) => void;
 }
 
 export interface Finding {
-  source: string
-  importer: string
+  source: string;
+  importer: string;
   /** Absent when only the explicit replacement resolves for this target. */
-  resolved?: string
-  version: string
-  action: 'replace' | 'unsupported' | 'skip'
-  reason: string
-  replacement?: string
+  resolved?: string;
+  version: string;
+  action: 'replace' | 'unsupported' | 'skip';
+  reason: string;
+  replacement?: string;
 }
 
 export const rules = [
@@ -54,20 +55,20 @@ export const rules = [
     needsBuffer: false,
     reason: 'Select the bundled JS UTF-8 validator instead of loading a native addon.',
   },
-] as const
+] as const;
 
 export const unsupported = new Map([
   ['better-sqlite3', 'This SQLite driver loads a native Node.js addon.'],
   ['bcrypt', 'Native bcrypt needs a Node.js addon. Review an explicit JS adapter.'],
   ['sharp', 'Native sharp requires libvips. Review a Workers-specific image adapter.'],
-])
+]);
 
 function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function text(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0 && !value.includes('\0')
+  return typeof value === 'string' && value.trim().length > 0 && !value.includes('\0');
 }
 
 const keys = new Set([
@@ -78,26 +79,26 @@ const keys = new Set([
   'nodeCompat',
   'environments',
   'onFinding',
-])
+]);
 export function validateOptions(value: unknown): asserts value is Options {
-  if (!record(value)) throw new TypeError('Phinbel options must be an object')
+  if (!record(value)) throw new TypeError('Phinbel options must be an object');
   for (const key of Object.keys(value)) {
-    if (!keys.has(key)) throw new TypeError('Unknown Phinbel option: ' + key)
+    if (!keys.has(key)) throw new TypeError('Unknown Phinbel option: ' + key);
   }
-  const { mode, root, exclude, overrides, nodeCompat, environments, onFinding } = value
+  const { mode, root, exclude, overrides, nodeCompat, environments, onFinding } = value;
   if (mode !== undefined && mode !== 'safe' && mode !== 'audit' && mode !== 'strict')
-    throw new TypeError('mode must be safe, strict or audit')
-  if (root !== undefined && !text(root)) throw new TypeError('root must be a path')
+    throw new TypeError('mode must be safe, strict or audit');
+  if (root !== undefined && !text(root)) throw new TypeError('root must be a path');
   if (nodeCompat !== undefined && typeof nodeCompat !== 'boolean')
-    throw new TypeError('nodeCompat must be a boolean')
+    throw new TypeError('nodeCompat must be a boolean');
   if (onFinding !== undefined && typeof onFinding !== 'function')
-    throw new TypeError('onFinding must be a function')
+    throw new TypeError('onFinding must be a function');
   for (const [key, list] of Object.entries({ exclude, environments })) {
     if (list !== undefined && (!Array.isArray(list) || !list.every(text)))
-      throw new TypeError(key + ' must be a string array')
+      throw new TypeError(key + ' must be a string array');
   }
   if (overrides !== undefined) {
-    if (!record(overrides)) throw new TypeError('overrides must be a package mapping')
+    if (!record(overrides)) throw new TypeError('overrides must be a package mapping');
     for (const [key, target] of Object.entries(overrides)) {
       if (
         !/^(?:@[\w.-]+\/)?[\w-][\w.-]*(?:\/[\w.-]+)*$/u.test(key) ||
@@ -106,89 +107,89 @@ export function validateOptions(value: unknown): asserts value is Options {
         isBuiltin(target) ||
         target === key
       )
-        throw new TypeError('Invalid overrides entry for ' + key)
+        throw new TypeError('Invalid overrides entry for ' + key);
     }
   }
 }
 
 function packageAt(file: string) {
-  if (!isAbsolute(file) || file.includes('\0') || /[?#]/.test(file)) return
-  let dir = dirname(file)
+  if (!isAbsolute(file) || file.includes('\0') || /[?#]/.test(file)) return;
+  let dir = dirname(file);
   while (basename(dir) !== 'node_modules' && dirname(dir) !== dir) {
     try {
-      const pkg: unknown = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
+      const pkg: unknown = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
       if (record(pkg) && text(pkg.name)) {
-        return { dir, name: pkg.name, version: text(pkg.version) ? pkg.version : 'unknown' }
+        return { dir, name: pkg.name, version: text(pkg.version) ? pkg.version : 'unknown' };
       }
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
-    dir = dirname(dir)
+    dir = dirname(dir);
   }
 }
 
 // Explicit replacements live in the application, even when the import came
 // from a nested dependency. Prefer Worker and browser exports over Node's.
-type ImportKind = 'import' | 'require'
+type ImportKind = 'import' | 'require';
 
 function workerResolver(kind: ImportKind) {
   return enhancedResolve.create.sync({
     conditionNames: ['workerd', 'worker', 'browser', 'module', kind, 'production'],
     mainFields: ['browser', 'module', 'main'],
     extensions: ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.json'],
-  })
+  });
 }
-const worker = { import: workerResolver('import'), require: workerResolver('require') }
+const worker = { import: workerResolver('import'), require: workerResolver('require') };
 
 function resolveWorker(root: string, target: string, kind?: ImportKind) {
-  if (kind) return worker[kind](root, target)
+  if (kind) return worker[kind](root, target);
   // Some hosts expose only the file, without the dependency category.
   try {
-    return worker.import(root, target)
+    return worker.import(root, target);
   } catch (error) {
     try {
-      return worker.require(root, target)
+      return worker.require(root, target);
     } catch {
-      throw error
+      throw error;
     }
   }
 }
 
 const resolveImport = enhancedResolve.create.sync({
   conditionNames: ['node', 'import', 'production'],
-})
+});
 
 // Next selects the root export under react-server in the App Router. Keep
 // both dependency kinds separate so an unrelated subpath never qualifies.
 const resolveServerEntries = ['import', 'require'].map((kind) =>
   enhancedResolve.create.sync({ conditionNames: ['react-server', 'node', kind, 'production'] }),
-)
+);
 
 function lookup(source: string, importer: string) {
   try {
-    return createRequire(importer).resolve(source)
+    return createRequire(importer).resolve(source);
   } catch (error) {
     if (
       ['MODULE_NOT_FOUND', 'ERR_PACKAGE_PATH_NOT_EXPORTED'].includes(
         (error as NodeJS.ErrnoException).code ?? '',
       )
     )
-      return
-    throw error
+      return;
+    throw error;
   }
 }
 
 export function createResolver(options: Options = {}) {
-  validateOptions(options)
-  const root = absolute(options.root ?? process.cwd())
-  const overrides = new Map(Object.entries(options.overrides ?? {}))
+  validateOptions(options);
+  const root = absolute(options.root ?? process.cwd());
+  const overrides = new Map(Object.entries(options.overrides ?? {}));
   const names = new Set([
     ...rules.map((rule) => rule.name),
     ...unsupported.keys(),
     ...overrides.keys(),
-  ])
-  for (const name of options.exclude ?? []) names.delete(name)
-  const has = (source: string) => names.has(source)
+  ]);
+  for (const name of options.exclude ?? []) names.delete(name);
+  const has = (source: string) => names.has(source);
 
   function decide(
     source: string,
@@ -197,12 +198,14 @@ export function createResolver(options: Options = {}) {
     pkg: ReturnType<typeof packageAt>,
     kind?: ImportKind,
   ) {
-    const version = pkg?.version ?? 'unknown'
+    const version = pkg?.version ?? 'unknown';
     function report(action: Finding['action'], reason: string, replacement?: string) {
-      const finding = { source, importer, resolved, version, action, reason, replacement }
-      options.onFinding?.(finding)
+      const finding = { source, importer, resolved, version, action, reason, replacement };
+      options.onFinding?.(finding);
       if (action === 'unsupported' && options.mode === 'strict') {
-        throw new Error('[phinbel] ' + source + '@' + version + ' from ' + importer + ': ' + reason)
+        throw new Error(
+          '[phinbel] ' + source + '@' + version + ' from ' + importer + ': ' + reason,
+        );
       }
       if (!options.onFinding && (action === 'unsupported' || options.mode === 'audit')) {
         console.warn(
@@ -216,72 +219,72 @@ export function createResolver(options: Options = {}) {
             importer +
             ': ' +
             reason,
-        )
+        );
       }
-      return options.mode === 'audit' ? undefined : replacement
+      return options.mode === 'audit' ? undefined : replacement;
     }
 
-    const override = overrides.get(source)
+    const override = overrides.get(source);
     if (override) {
-      const target = resolveWorker(root, override, kind)
+      const target = resolveWorker(root, override, kind);
       if (!target || !isAbsolute(target) || target === resolved) {
         throw new Error(
           '[phinbel] Cannot replace ' + source + ' with ' + override + ' from ' + root,
-        )
+        );
       }
-      return report('replace', 'Explicit project override', target)
+      return report('replace', 'Explicit project override', target);
     }
     // A user alias or an upstream plugin may already have changed the package.
-    if (!resolved || !pkg || source !== pkg.name) return
-    const reason = unsupported.get(source)
-    if (reason) return report('unsupported', reason)
-    const rule = rules.find((rule) => rule.name === source && rule.version === version)
-    if (!rule) return report('skip', 'No verified rule for this version.')
-    if (relative(pkg.dir, resolved) !== rule.entry) return
+    if (!resolved || !pkg || source !== pkg.name) return;
+    const reason = unsupported.get(source);
+    if (reason) return report('unsupported', reason);
+    const rule = rules.find((rule) => rule.name === source && rule.version === version);
+    if (!rule) return report('skip', 'No verified rule for this version.');
+    if (relative(pkg.dir, resolved) !== rule.entry) return;
     if (rule.needsBuffer && options.nodeCompat === false) {
       return report(
         'unsupported',
         'The JS implementation needs global Buffer. Enable nodejs_compat.',
-      )
+      );
     }
-    const target = join(pkg.dir, rule.replacement)
+    const target = join(pkg.dir, rule.replacement);
     if (!statSync(target, { throwIfNoEntry: false })?.isFile()) {
-      return report('unsupported', 'Expected fallback is missing: ' + rule.replacement)
+      return report('unsupported', 'Expected fallback is missing: ' + rule.replacement);
     }
-    return report('replace', rule.reason, target)
+    return report('replace', rule.reason, target);
   }
 
   // null means the host failed to resolve this import under Worker conditions.
   // Only a project mapping can redirect a request without a verified original.
   function resolve(source: string, importer: string, resolved?: string | null, kind?: ImportKind) {
-    if (!has(source)) return
+    if (!has(source)) return;
     const file =
-      resolved === undefined && isAbsolute(importer) ? lookup(source, importer) : resolved
+      resolved === undefined && isAbsolute(importer) ? lookup(source, importer) : resolved;
     if (!file) {
-      if (overrides.has(source)) return decide(source, importer, undefined, undefined, kind)
-      return
+      if (overrides.has(source)) return decide(source, importer, undefined, undefined, kind);
+      return;
     }
-    const pkg = packageAt(file)
-    if (pkg) return decide(source, importer, file, pkg, kind)
+    const pkg = packageAt(file);
+    if (pkg) return decide(source, importer, file, pkg, kind);
   }
 
   // Loader integrations receive the already-selected file instead of an import.
   function resolveEntry(file: string, kind?: ImportKind) {
-    const pkg = packageAt(file)
-    if (!pkg || !has(pkg.name)) return
+    const pkg = packageAt(file);
+    if (!pkg || !has(pkg.name)) return;
     if (overrides.has(pkg.name) || unsupported.has(pkg.name)) {
       const isEntry =
         lookup(pkg.name, file) === file ||
         [resolveImport, worker.import, worker.require, ...resolveServerEntries].some((resolve) => {
           try {
-            return resolve(pkg.dir, pkg.name) === file
+            return resolve(pkg.dir, pkg.name) === file;
           } catch {
-            return false
+            return false;
           }
-        })
-      if (!isEntry) return
+        });
+      if (!isEntry) return;
     }
-    return decide(pkg.name, file, file, pkg, kind)
+    return decide(pkg.name, file, file, pkg, kind);
   }
-  return { has, resolve, resolveEntry }
+  return { has, resolve, resolveEntry };
 }

@@ -54,11 +54,11 @@ Next.js では `@stayingupwind/adapter@0.10.0` をインストールし、次の
 
 ```js
 // next.config.mjs
-import { createRequire } from 'node:module'
+import { createRequire } from 'node:module';
 
 export default {
   adapterPath: createRequire(import.meta.url).resolve('phinbel/upwind'),
-}
+};
 ```
 
 Cloudflare 向けの本番サーバービルドで Next.js Adapter API の `modifyConfig` を拡張し、成果物の生成は Upwind に委ねます。Turbopack は React Server 用のエントリーも判定し、元のモジュール形式に合わせて ESM または CommonJS で置換先を読み込みます。上書きの対象は Turbopack が解決できる JavaScript または TypeScript のパッケージルートです。明示的な置換は Upwind の既定の外部化設定に優先します。アプリ側で `serverExternalPackages` に指定したパッケージを置換する場合は、その指定を外してください。外部化された親パッケージは必要に応じて `transpilePackages` に追加してください。

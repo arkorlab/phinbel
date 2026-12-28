@@ -1,11 +1,13 @@
-import upwind from '@stayingupwind/adapter'
-import type { NextAdapter } from 'next'
-import { fileURLToPath } from 'node:url'
-import { rules, unsupported, validateOptions, type Options } from './core.js'
-import { phinbel } from './index.js'
+import { fileURLToPath } from 'node:url';
 
-type NextBuildConfig = Parameters<NonNullable<NextAdapter['modifyConfig']>>[0]
-export type UpwindOptions = Pick<Options, 'root' | 'mode' | 'nodeCompat' | 'exclude' | 'overrides'>
+import upwind from '@stayingupwind/adapter';
+import type { NextAdapter } from 'next';
+
+import { rules, unsupported, validateOptions, type Options } from './core.js';
+import { phinbel } from './index.js';
+
+type NextBuildConfig = Parameters<NonNullable<NextAdapter['modifyConfig']>>[0];
+export type UpwindOptions = Pick<Options, 'root' | 'mode' | 'nodeCompat' | 'exclude' | 'overrides'>;
 
 // Next externalizes some packages, including bcrypt and sharp, by default.
 // An external does not pass through either the loader or the webpack resolver.
@@ -14,32 +16,32 @@ function bundleCandidates(
   options: UpwindOptions,
   projectExternals: ReadonlySet<string>,
 ) {
-  if (options.mode === 'audit') return
-  const external = new Set(config.serverExternalPackages)
-  const targets = new Set(config.transpilePackages)
+  if (options.mode === 'audit') return;
+  const external = new Set(config.serverExternalPackages);
+  const targets = new Set(config.transpilePackages);
   for (const { name } of rules) {
-    if (!external.has(name) && !options.exclude?.includes(name)) targets.add(name)
+    if (!external.has(name) && !options.exclude?.includes(name)) targets.add(name);
   }
   for (const source of Object.keys(options.overrides ?? {})) {
-    if (options.exclude?.includes(source)) continue
+    if (options.exclude?.includes(source)) continue;
     const name = source
       .split('/')
       .slice(0, source.startsWith('@') ? 2 : 1)
-      .join('/')
+      .join('/');
     if (projectExternals.has(name)) {
-      throw new Error(`[phinbel] Remove ${name} from serverExternalPackages to override it.`)
+      throw new Error(`[phinbel] Remove ${name} from serverExternalPackages to override it.`);
     }
     // Upwind normally leaves Redis and other drivers to its own bundler.
     // An explicit project override must reach the Next.js compiler first.
-    external.delete(name)
-    targets.add(name)
+    external.delete(name);
+    targets.add(name);
   }
   if (config.serverExternalPackages) {
     config.serverExternalPackages = config.serverExternalPackages.filter((name) =>
       external.has(name),
-    )
+    );
   }
-  config.transpilePackages = [...targets]
+  config.transpilePackages = [...targets];
 }
 
 function installTurbopack(config: NextBuildConfig, options: UpwindOptions) {
@@ -50,27 +52,27 @@ function installTurbopack(config: NextBuildConfig, options: UpwindOptions) {
       loader: fileURLToPath(new URL('./upwind-loader.cjs', import.meta.url)),
       options: { phinbel: JSON.stringify(options) },
     },
-  ]
-  const packages = new Set([...unsupported.keys(), ...Object.keys(options.overrides ?? {})])
-  const entries = new Set<string>()
+  ];
+  const packages = new Set([...unsupported.keys(), ...Object.keys(options.overrides ?? {})]);
+  const entries = new Set<string>();
   for (const name of packages) {
-    if (options.exclude?.includes(name)) continue
+    if (options.exclude?.includes(name)) continue;
     if (name.split('/').length !== (name.startsWith('@') ? 2 : 1)) {
-      throw new Error(`[phinbel] Turbopack overrides must target a package root: ${name}`)
+      throw new Error(`[phinbel] Turbopack overrides must target a package root: ${name}`);
     }
     // The loader verifies this is the actual entry before replacing it.
-    entries.add(`${name}/**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx}`)
+    entries.add(`${name}/**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx}`);
   }
   for (const { name, entry } of rules) {
-    if (!packages.has(name) && !options.exclude?.includes(name)) entries.add(`${name}/${entry}`)
+    if (!packages.has(name) && !options.exclude?.includes(name)) entries.add(`${name}/${entry}`);
   }
-  const merged = { ...config.turbopack?.rules }
+  const merged = { ...config.turbopack?.rules };
   for (const entry of entries) {
-    const glob = `**/node_modules/${entry}`
+    const glob = `**/node_modules/${entry}`;
     // Leave an existing rule for exactly this file in charge.
-    merged[glob] ??= { condition: { all: ['production', { not: 'browser' }] }, loaders }
+    merged[glob] ??= { condition: { all: ['production', { not: 'browser' }] }, loaders };
   }
-  config.turbopack = { ...config.turbopack, rules: merged }
+  config.turbopack = { ...config.turbopack, rules: merged };
 }
 
 /**
@@ -79,37 +81,37 @@ function installTurbopack(config: NextBuildConfig, options: UpwindOptions) {
  * they share state and Upwind publishes content-addressed output.
  */
 export function withPhinbel(adapter: NextAdapter, options: UpwindOptions = {}): NextAdapter {
-  validateOptions(options)
+  validateOptions(options);
   return {
     ...adapter,
     async modifyConfig(config, context) {
       // Upwind may mutate the config in place and selects its target here.
-      const projectExternals = new Set(config.serverExternalPackages)
-      const next = adapter.modifyConfig ? await adapter.modifyConfig(config, context) : config
+      const projectExternals = new Set(config.serverExternalPackages);
+      const next = adapter.modifyConfig ? await adapter.modifyConfig(config, context) : config;
       // Upwind publishes the effective Node target in its own modifyConfig.
       if (
         context.phase !== 'phase-production-build' ||
         process.env.UPWIND_BUILD_TARGET === 'node'
       ) {
-        return next
+        return next;
       }
-      const settings = { root: context.projectDir ?? process.cwd(), ...options }
-      bundleCandidates(next, settings, projectExternals)
+      const settings = { root: context.projectDir ?? process.cwd(), ...options };
+      bundleCandidates(next, settings, projectExternals);
       if (process.env.TURBOPACK) {
-        installTurbopack(next, settings)
+        installTurbopack(next, settings);
       } else {
-        const previous = next.webpack
+        const previous = next.webpack;
         next.webpack = function (base, ctx) {
-          const result = previous ? previous.call(this, base, ctx) : base
+          const result = previous ? previous.call(this, base, ctx) : base;
           if (ctx.isServer && !ctx.dev) {
-            result.plugins = [...(result.plugins ?? []), phinbel.webpack(settings)]
+            result.plugins = [...(result.plugins ?? []), phinbel.webpack(settings)];
           }
-          return result
-        }
+          return result;
+        };
       }
-      return next
+      return next;
     },
-  }
+  };
 }
 
-export default withPhinbel(upwind)
+export default withPhinbel(upwind);

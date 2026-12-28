@@ -1,10 +1,12 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync } from 'node:fs'
-import { isBuiltin } from 'node:module'
-import { relative, resolve } from 'node:path'
-import { parseArgs } from 'node:util'
-import { build, formatMessagesSync, type Message, type Metafile, type Plugin } from 'esbuild'
-import { validateOptions, type Finding, type Options } from './core.js'
+import { existsSync, readFileSync } from 'node:fs';
+import { isBuiltin } from 'node:module';
+import { relative, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+
+import { build, formatMessagesSync, type Message, type Metafile, type Plugin } from 'esbuild';
+
+import { validateOptions, type Finding, type Options } from './core.js';
 
 const help = `Phinbel for Cloudflare Workers
 
@@ -22,27 +24,27 @@ build   Bundle a Worker as an ES module with compatible replacements.
   -h, --help             Print this help
   -v, --version          Print the installed version
 
-Exit status: 0 success, 1 build or strict check failed, 2 usage or config error.`
+Exit status: 0 success, 1 build or strict check failed, 2 usage or config error.`;
 
 function defaultEntry() {
   for (const stem of ['src/index', 'index']) {
     for (const extension of ['ts', 'js', 'mts', 'mjs', 'tsx', 'jsx', 'cts', 'cjs']) {
-      const path = stem + '.' + extension
-      if (existsSync(path)) return path
+      const path = stem + '.' + extension;
+      if (existsSync(path)) return path;
     }
   }
-  throw new Error('No default entry found. Pass a file, e.g. phinbel check src/worker.ts')
+  throw new Error('No default entry found. Pass a file, e.g. phinbel check src/worker.ts');
 }
 
 function readConfig(file?: string): Options {
-  if (file === undefined && !existsSync('phinbel.json')) return {}
-  const path = file ?? 'phinbel.json'
+  if (file === undefined && !existsSync('phinbel.json')) return {};
+  const path = file ?? 'phinbel.json';
   try {
-    const options: unknown = JSON.parse(readFileSync(path, 'utf8'))
-    validateOptions(options)
-    return options
+    const options: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    validateOptions(options);
+    return options;
   } catch (error) {
-    throw new Error(`Invalid config ${path}: ${message(error)}`)
+    throw new Error(`Invalid config ${path}: ${message(error)}`);
   }
 }
 
@@ -51,65 +53,65 @@ function readConfig(file?: string): Options {
 const workerBuiltins: Plugin = {
   name: 'phinbel-worker-builtins',
   setup(ctx) {
-    const probe = Symbol('phinbel-browser-resolution')
+    const probe = Symbol('phinbel-browser-resolution');
     ctx.onResolve({ filter: /^[a-z_]/ }, async ({ path, pluginData, ...context }) => {
-      if (pluginData === probe) return
-      let id = path
+      if (pluginData === probe) return;
+      let id = path;
       if (!/^(node|cloudflare|workerd):/.test(path)) {
-        if (!isBuiltin(path)) return
+        if (!isBuiltin(path)) return;
         // Let esbuild retain installed shims and browser-field mappings,
         // including modules disabled with false. Only fall back on a miss.
-        const browser = await ctx.resolve(path, { ...context, pluginData: probe })
-        if (!browser.errors.length) return
-        id = 'node:' + path
+        const browser = await ctx.resolve(path, { ...context, pluginData: probe });
+        if (!browser.errors.length) return;
+        id = 'node:' + path;
       }
       return context.kind === 'require-call'
         ? { path: id, namespace: 'phinbel-builtin' }
-        : { path: id, external: true }
-    })
+        : { path: id, external: true };
+    });
     ctx.onLoad({ filter: /.*/, namespace: 'phinbel-builtin' }, ({ path }) => {
       // Workers modules expose named exports. Node's default is its CommonJS API.
-      const binding = path.startsWith('node:') ? 'value' : '* as value'
-      return { contents: `import ${binding} from ${JSON.stringify(path)}; module.exports = value` }
-    })
+      const binding = path.startsWith('node:') ? 'value' : '* as value';
+      return { contents: `import ${binding} from ${JSON.stringify(path)}; module.exports = value` };
+    });
   },
-}
+};
 
 // Traverse the actual bundle graph once. A single shortest path per input
 // avoids exponential output for shared dependencies and handles cycles.
 function traces(meta: Metafile | undefined, entry: string) {
   const entryPoint = Object.values(meta?.outputs ?? {}).find(
     (output) => output.entryPoint,
-  )?.entryPoint
-  const root = resolve(entryPoint ?? entry)
-  const parents = new Map<string, string | undefined>([[root, undefined]])
+  )?.entryPoint;
+  const root = resolve(entryPoint ?? entry);
+  const parents = new Map<string, string | undefined>([[root, undefined]]);
   const inputs = new Map(
     Object.entries(meta?.inputs ?? {}).map(([path, info]) => [resolve(path), info]),
-  )
+  );
   for (const path of parents.keys()) {
     for (const edge of inputs.get(path)?.imports ?? []) {
-      if (edge.external) continue
-      const child = resolve(edge.path)
-      if (!parents.has(child)) parents.set(child, path)
+      if (edge.external) continue;
+      const child = resolve(edge.path);
+      if (!parents.has(child)) parents.set(child, path);
     }
   }
   return (finding: Finding) => {
-    const trail: string[] = []
-    let path: string | undefined = resolve(finding.importer)
+    const trail: string[] = [];
+    let path: string | undefined = resolve(finding.importer);
     while (path !== undefined) {
-      trail.push(relative(process.cwd(), path))
-      path = parents.get(path)
+      trail.push(relative(process.cwd(), path));
+      path = parents.get(path);
     }
-    return { ...finding, trail: trail.reverse() }
-  }
+    return { ...finding, trail: trail.reverse() };
+  };
 }
 
 function message(error: unknown) {
-  return error instanceof Error ? error.message : String(error)
+  return error instanceof Error ? error.message : String(error);
 }
 
 function format(messages: Message[], kind: 'error' | 'warning') {
-  return formatMessagesSync(messages, { kind, color: false }).map((text) => text.trim())
+  return formatMessagesSync(messages, { kind, color: false }).map((text) => text.trim());
 }
 
 async function main() {
@@ -123,29 +125,29 @@ async function main() {
       help: { type: 'boolean', short: 'h' },
       version: { type: 'boolean', short: 'v' },
     },
-  })
+  });
   if (values.version) {
-    const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-    return console.log(pkg.version)
+    const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+    return console.log(pkg.version);
   }
-  if (values.help || process.argv.length === 2) return console.log(help)
+  if (values.help || process.argv.length === 2) return console.log(help);
 
-  const [command, input] = positionals
-  if (command !== 'check' && command !== 'build') throw new Error('Expected check or build')
-  if (positionals.length > 2) throw new Error('Expected only one entry file')
-  const checking = command === 'check'
-  const outfile = values.outfile
-  if (checking && outfile !== undefined) throw new Error('--outfile is only valid for build')
-  if (!checking && (!input || !outfile)) throw new Error('build requires an entry and --outfile')
-  const entry = input || defaultEntry()
-  const config = readConfig(values.config)
-  const mode = values.strict ? 'strict' : (config.mode ?? 'safe')
-  const findings: Finding[] = []
-  let metafile: Metafile | undefined
-  let warnings: string[] = []
-  let errors: string[] = []
+  const [command, input] = positionals;
+  if (command !== 'check' && command !== 'build') throw new Error('Expected check or build');
+  if (positionals.length > 2) throw new Error('Expected only one entry file');
+  const checking = command === 'check';
+  const outfile = values.outfile;
+  if (checking && outfile !== undefined) throw new Error('--outfile is only valid for build');
+  if (!checking && (!input || !outfile)) throw new Error('build requires an entry and --outfile');
+  const entry = input || defaultEntry();
+  const config = readConfig(values.config);
+  const mode = values.strict ? 'strict' : (config.mode ?? 'safe');
+  const findings: Finding[] = [];
+  let metafile: Metafile | undefined;
+  let warnings: string[] = [];
+  let errors: string[] = [];
   try {
-    const { phinbel } = await import('./index.js')
+    const { phinbel } = await import('./index.js');
     const result = await build({
       entryPoints: [resolve(entry)],
       ...(checking ? { write: false, outdir: '.phinbel-check' } : { outfile }),
@@ -166,47 +168,49 @@ async function main() {
         }),
         workerBuiltins,
       ],
-    })
-    metafile = result.metafile
-    warnings = format(result.warnings, 'warning')
+    });
+    metafile = result.metafile;
+    warnings = format(result.warnings, 'warning');
   } catch (error) {
     if (error instanceof Error && 'errors' in error && Array.isArray(error.errors)) {
-      errors = error.errors.length ? format(error.errors, 'error') : [message(error)]
+      errors = error.errors.length ? format(error.errors, 'error') : [message(error)];
       if ('warnings' in error && Array.isArray(error.warnings))
-        warnings = format(error.warnings, 'warning')
+        warnings = format(error.warnings, 'warning');
     } else {
-      errors = [message(error)]
+      errors = [message(error)];
     }
   }
 
   const rows = findings
     .map(traces(metafile, entry))
-    .sort((a, b) => a.importer.localeCompare(b.importer) || a.source.localeCompare(b.source))
+    .sort((a, b) => a.importer.localeCompare(b.importer) || a.source.localeCompare(b.source));
   if (mode === 'strict' && rows.some((row) => row.action === 'unsupported') && !errors.length) {
-    errors.push('Unsupported dependency detected in strict mode')
+    errors.push('Unsupported dependency detected in strict mode');
   }
   if (values.json) {
-    console.log(JSON.stringify({ command, mode, entry, outfile, findings: rows, warnings, errors }))
+    console.log(
+      JSON.stringify({ command, mode, entry, outfile, findings: rows, warnings, errors }),
+    );
   } else {
     for (const row of rows) {
       const label =
-        (checking || mode === 'audit') && row.action === 'replace' ? 'would replace' : row.action
-      const target = row.replacement ? ' → ' + row.replacement : ''
+        (checking || mode === 'audit') && row.action === 'replace' ? 'would replace' : row.action;
+      const target = row.replacement ? ' → ' + row.replacement : '';
       console.log(
         `[${label}] ${row.source}@${row.version}${target}\n  ${row.trail.join(' → ')}\n  ${row.reason}`,
-      )
+      );
     }
-    for (const text of [...warnings, ...errors]) console.error(text)
-    const count = rows.length === 1 ? '1 finding' : `${rows.length} findings`
+    for (const text of [...warnings, ...errors]) console.error(text);
+    const count = rows.length === 1 ? '1 finding' : `${rows.length} findings`;
     if (!errors.length)
-      console.log(`${checking ? 'Checked ' + entry : 'Built ' + outfile} (${count})`)
+      console.log(`${checking ? 'Checked ' + entry : 'Built ' + outfile} (${count})`);
   }
-  if (errors.length) process.exitCode = 1
+  if (errors.length) process.exitCode = 1;
 }
 
 main().catch((error) => {
-  const text = message(error)
-  if (process.argv.includes('--json')) console.log(JSON.stringify({ errors: [text] }))
-  else console.error(`phinbel: ${text}\nRun phinbel --help for usage.`)
-  process.exitCode = 2
-})
+  const text = message(error);
+  if (process.argv.includes('--json')) console.log(JSON.stringify({ errors: [text] }));
+  else console.error(`phinbel: ${text}\nRun phinbel --help for usage.`);
+  process.exitCode = 2;
+});

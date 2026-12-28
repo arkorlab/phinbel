@@ -23,16 +23,16 @@ In the application, install the resulting file with `npm install -D /path/to/phi
 
 ```ts
 // vite.config.ts
-import { cloudflare } from '@cloudflare/vite-plugin'
-import phinbel from 'phinbel'
-import { defineConfig } from 'vite'
+import { cloudflare } from '@cloudflare/vite-plugin';
+import phinbel from 'phinbel';
+import { defineConfig } from 'vite';
 
 export default defineConfig({
   plugins: [
     phinbel.vite({ environments: ['worker'] }),
     cloudflare({ viteEnvironment: { name: 'worker' } }),
   ],
-})
+});
 ```
 
 The Vite plugin applies to server environments during `vite build`. Use `environments` to select only your Worker when building multiple server targets. Client bundles and the dev optimizer are outside its scope.
@@ -100,24 +100,24 @@ Install `@stayingupwind/adapter@0.10.0` alongside Phinbel in a Next.js 16 applic
 
 ```js
 // next.config.mjs
-import { createRequire } from 'node:module'
+import { createRequire } from 'node:module';
 
 export default {
   adapterPath: createRequire(import.meta.url).resolve('phinbel/upwind'),
-}
+};
 ```
 
 For custom options, create a local adapter and point `adapterPath` to `createRequire(import.meta.url).resolve('./adapter.mjs')`.
 
 ```js
 // adapter.mjs
-import upwind from '@stayingupwind/adapter'
-import { withPhinbel } from 'phinbel/upwind'
+import upwind from '@stayingupwind/adapter';
+import { withPhinbel } from 'phinbel/upwind';
 
 export default withPhinbel(upwind, {
   exclude: ['bufferutil'],
   overrides: { 'legacy-library': './src/worker-adapter.cjs' },
-})
+});
 ```
 
 Run `next build` or `next build --webpack`. Phinbel composes the Next.js Adapter API's `modifyConfig` hook for Cloudflare production builds. Upwind retains its capabilities and `onBuildComplete` hook and writes the deployment bundle. Node targets, browser builds and development are left alone.

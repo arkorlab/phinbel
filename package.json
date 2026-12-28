@@ -17,7 +17,8 @@
     "src",
     "LICENSE-APACHE",
     "LICENSE-MIT",
-    "NOTICE"
+    "NOTICE",
+    "README.ja.md"
   ],
   "type": "module",
   "exports": {

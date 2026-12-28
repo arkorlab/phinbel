@@ -1,75 +1,76 @@
-import assert from 'node:assert/strict'
-import { execFile } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
-import { createRequire } from 'node:module'
-import { join } from 'node:path'
-import test from 'node:test'
-import { pathToFileURL } from 'node:url'
-import { promisify } from 'node:util'
-import upwind, { createAdapter } from '@stayingupwind/adapter'
-import adapter, { withPhinbel } from 'phinbel/upwind'
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import test from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 
-const require = createRequire(import.meta.url)
+import upwind, { createAdapter } from '@stayingupwind/adapter';
+import adapter, { withPhinbel } from 'phinbel/upwind';
+
+const require = createRequire(import.meta.url);
 const context = {
   phase: 'phase-production-build',
   projectDir: process.cwd(),
   nextVersion: '16.5.3',
-}
-const glob = '**/node_modules/fast-crc32c/loader.js'
+};
+const glob = '**/node_modules/fast-crc32c/loader.js';
 
 test('Upwind keeps its own build output, capabilities and name', () => {
-  assert.equal(adapter.name, upwind.name)
-  assert.equal(adapter.onBuildComplete, upwind.onBuildComplete)
-  assert.equal(adapter.getCapabilities, upwind.getCapabilities)
-  assert.notEqual(adapter.modifyConfig, upwind.modifyConfig)
-})
+  assert.equal(adapter.name, upwind.name);
+  assert.equal(adapter.onBuildComplete, upwind.onBuildComplete);
+  assert.equal(adapter.getCapabilities, upwind.getCapabilities);
+  assert.notEqual(adapter.modifyConfig, upwind.modifyConfig);
+});
 
 test('Turbopack checks the resolved package entry only on production server builds', async (t) => {
-  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' })
+  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
   const base = {
     name: 'host',
     async modifyConfig() {
-      return { turbopack: { rules: { '*.svg': { loaders: ['svg-loader'] } } } }
+      return { turbopack: { rules: { '*.svg': { loaders: ['svg-loader'] } } } };
     },
-  }
-  const config = await withPhinbel(base).modifyConfig({}, context)
-  const rules = config.turbopack.rules
-  assert.deepEqual(rules['*.svg'], { loaders: ['svg-loader'] })
-  assert.deepEqual(rules[glob].condition, { all: ['production', { not: 'browser' }] })
-  const [entry] = rules[glob].loaders
-  const loader = require(entry.loader)
+  };
+  const config = await withPhinbel(base).modifyConfig({}, context);
+  const rules = config.turbopack.rules;
+  assert.deepEqual(rules['*.svg'], { loaders: ['svg-loader'] });
+  assert.deepEqual(rules[glob].condition, { all: ['production', { not: 'browser' }] });
+  const [entry] = rules[glob].loaders;
+  const loader = require(entry.loader);
   const call = (resourcePath, opts = entry.options) =>
-    loader.call({ resourcePath, getOptions: () => opts }, 'original')
-  const resolved = require.resolve('fast-crc32c')
-  assert.match(call(resolved), /require\("\.\/impls\/js_crc32c\.js"\)/)
-  assert.equal(call(resolved, { phinbel: '{"exclude":["fast-crc32c"]}' }), 'original')
-  assert.equal(call(resolved, { phinbel: '{"mode":"audit"}' }), 'original')
-  assert.equal(call(require.resolve('fast-crc32c/impls/js_crc32c.js')), 'original')
-})
+    loader.call({ resourcePath, getOptions: () => opts }, 'original');
+  const resolved = require.resolve('fast-crc32c');
+  assert.match(call(resolved), /require\("\.\/impls\/js_crc32c\.js"\)/);
+  assert.equal(call(resolved, { phinbel: '{"exclude":["fast-crc32c"]}' }), 'original');
+  assert.equal(call(resolved, { phinbel: '{"mode":"audit"}' }), 'original');
+  assert.equal(call(require.resolve('fast-crc32c/impls/js_crc32c.js')), 'original');
+});
 
 test('Turbopack skips excluded subpaths before validating active overrides', async (t) => {
-  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' })
-  const overrides = { '@scope/lib/sub': './adapter.cjs' }
-  const host = { name: 'host' }
+  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
+  const overrides = { '@scope/lib/sub': './adapter.cjs' };
+  const host = { name: 'host' };
   const config = await withPhinbel(host, { overrides, exclude: ['@scope/lib/sub'] }).modifyConfig(
     {},
     context,
-  )
-  assert.ok(!config.transpilePackages.includes('@scope/lib'))
-  assert.ok(!Object.keys(config.turbopack.rules).some((glob) => glob.includes('@scope/lib')))
-  await assert.rejects(withPhinbel(host, { overrides }).modifyConfig({}, context), /package root/)
-})
+  );
+  assert.ok(!config.transpilePackages.includes('@scope/lib'));
+  assert.ok(!Object.keys(config.turbopack.rules).some((glob) => glob.includes('@scope/lib')));
+  await assert.rejects(withPhinbel(host, { overrides }).modifyConfig({}, context), /package root/);
+});
 
 const esmOverrides = {
   'server-dep': './server.cjs',
   'named-dep': './named.mjs',
   redis: './worker.mjs',
-}
-const turboGlob = (source) => `**/node_modules/${source}/**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx}`
+};
+const turboGlob = (source) => `**/node_modules/${source}/**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx}`;
 
 async function esmFixture(root) {
-  const typed = join(root, 'node_modules/redis')
-  await mkdir(join(typed, 'src'), { recursive: true })
+  const typed = join(root, 'node_modules/redis');
+  await mkdir(join(typed, 'src'), { recursive: true });
   await writeFile(
     join(typed, 'package.json'),
     JSON.stringify({
@@ -77,7 +78,7 @@ async function esmFixture(root) {
       type: 'module',
       exports: { '.': './src/index.ts', './helper': './src/helper.ts' },
     }),
-  )
+  );
   await writeFile(
     join(typed, 'src/index.ts'),
     `
@@ -86,16 +87,16 @@ async function esmFixture(root) {
     export interface Backend { client: Client }
     export const client: Client = 'missed'
   `,
-  )
+  );
   await writeFile(
     join(typed, 'src/helper.ts'),
     "export type Options = {}; export const helper: string = 'helper'",
-  )
-  await writeFile(join(root, 'worker.mjs'), "export const client = 'worker'")
-  const server = join(root, 'node_modules/server-dep')
-  const named = join(root, 'node_modules/named-dep')
-  await mkdir(server, { recursive: true })
-  await mkdir(named, { recursive: true })
+  );
+  await writeFile(join(root, 'worker.mjs'), "export const client = 'worker'");
+  const server = join(root, 'node_modules/server-dep');
+  const named = join(root, 'node_modules/named-dep');
+  await mkdir(server, { recursive: true });
+  await mkdir(named, { recursive: true });
   await writeFile(
     join(server, 'package.json'),
     JSON.stringify({
@@ -105,11 +106,11 @@ async function esmFixture(root) {
         './extra': './extra.mjs',
       },
     }),
-  )
-  await writeFile(join(server, 'server.mjs'), "const v = 'missed'; export { v as default }")
-  await writeFile(join(server, 'index.mjs'), "export default 'missed'")
-  await writeFile(join(server, 'extra.mjs'), "export default 'extra'")
-  await writeFile(join(root, 'server.cjs'), "module.exports = 'server'")
+  );
+  await writeFile(join(server, 'server.mjs'), "const v = 'missed'; export { v as default }");
+  await writeFile(join(server, 'index.mjs'), "export default 'missed'");
+  await writeFile(join(server, 'extra.mjs'), "export default 'extra'");
+  await writeFile(join(root, 'server.cjs'), "module.exports = 'server'");
   await writeFile(
     join(named, 'package.json'),
     JSON.stringify({
@@ -117,42 +118,42 @@ async function esmFixture(root) {
       type: 'module',
       main: 'index.js',
     }),
-  )
-  await writeFile(join(named, 'index.js'), "export const value = 'missed'")
-  await writeFile(join(root, 'named.mjs'), "export const value = 'named'")
+  );
+  await writeFile(join(named, 'index.js'), "export const value = 'missed'");
+  await writeFile(join(root, 'named.mjs'), "export const value = 'named'");
 }
 
 test('Turbopack forwards default and named-only ES module exports without touching subpaths', async (t) => {
-  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' })
-  const root = await mkdtemp(join(process.cwd(), 'upwind-fixture-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
-  await esmFixture(root)
+  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
+  const root = await mkdtemp(join(process.cwd(), 'upwind-fixture-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await esmFixture(root);
   const config = await withPhinbel(
     { name: 'host' },
     { root, overrides: esmOverrides },
-  ).modifyConfig({}, context)
+  ).modifyConfig({}, context);
   for (const [source, file, expected] of [
     ['server-dep', 'server.mjs', { default: 'server' }],
     ['server-dep', 'index.mjs', { default: 'server' }],
     ['server-dep', 'extra.mjs', { default: 'extra' }],
     ['named-dep', 'index.js', { value: 'named' }],
   ]) {
-    const glob = turboGlob(source)
-    const [entry] = config.turbopack.rules[glob].loaders
-    const resourcePath = join(root, 'node_modules', source, file)
+    const glob = turboGlob(source);
+    const [entry] = config.turbopack.rules[glob].loaders;
+    const resourcePath = join(root, 'node_modules', source, file);
     const forwarder = require(entry.loader).call(
       { resourcePath, getOptions: () => entry.options },
       await readFile(resourcePath, 'utf8'),
-    )
-    await writeFile(resourcePath, forwarder)
-    assert.deepEqual({ ...(await import(pathToFileURL(resourcePath).href)) }, expected)
+    );
+    await writeFile(resourcePath, forwarder);
+    assert.deepEqual({ ...(await import(pathToFileURL(resourcePath).href)) }, expected);
   }
-})
+});
 
 test('Upwind driver defaults yield only to active overrides, never to explicit project externals', async (t) => {
-  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' })
-  const root = await mkdtemp(join(process.cwd(), 'upwind-fixture-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
+  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
+  const root = await mkdtemp(join(process.cwd(), 'upwind-fixture-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
   const run = (options, external = ['project-dep']) =>
     withPhinbel(upwind, { overrides: { redis: './worker.mjs' }, ...options }).modifyConfig(
       {
@@ -161,94 +162,94 @@ test('Upwind driver defaults yield only to active overrides, never to explicit p
         transpilePackages: ['project-transpiled'],
       },
       { ...context, projectDir: root },
-    )
-  const config = await run({})
-  assert.ok(config.transpilePackages.includes('redis'))
-  assert.ok(config.transpilePackages.includes('project-transpiled'))
-  assert.ok(!config.serverExternalPackages.includes('redis'))
-  assert.ok(config.serverExternalPackages.includes('ioredis'))
-  assert.ok(config.serverExternalPackages.includes('project-dep'))
-  await assert.rejects(run({}, ['redis']), /Remove redis from serverExternalPackages/)
+    );
+  const config = await run({});
+  assert.ok(config.transpilePackages.includes('redis'));
+  assert.ok(config.transpilePackages.includes('project-transpiled'));
+  assert.ok(!config.serverExternalPackages.includes('redis'));
+  assert.ok(config.serverExternalPackages.includes('ioredis'));
+  assert.ok(config.serverExternalPackages.includes('project-dep'));
+  await assert.rejects(run({}, ['redis']), /Remove redis from serverExternalPackages/);
   for (const options of [{ mode: 'audit' }, { exclude: ['redis'] }]) {
-    const unchanged = await run(options)
-    assert.ok(unchanged.serverExternalPackages.includes('redis'))
-    assert.ok(!unchanged.transpilePackages.includes('redis'))
+    const unchanged = await run(options);
+    assert.ok(unchanged.serverExternalPackages.includes('redis'));
+    assert.ok(!unchanged.transpilePackages.includes('redis'));
   }
   const native = withPhinbel(createAdapter({ target: 'node' }), {
     overrides: { redis: './worker.mjs' },
-  })
-  const original = { experimental: {}, serverExternalPackages: ['redis'] }
-  const node = await native.modifyConfig(original, { ...context, projectDir: root })
-  assert.deepEqual(node.serverExternalPackages, ['redis'])
-  assert.equal(node.transpilePackages, undefined)
-})
+  });
+  const original = { experimental: {}, serverExternalPackages: ['redis'] };
+  const node = await native.modifyConfig(original, { ...context, projectDir: root });
+  assert.deepEqual(node.serverExternalPackages, ['redis']);
+  assert.equal(node.transpilePackages, undefined);
+});
 
 test('Turbopack forwards only runtime exports of TypeScript roots and preserves subpaths', async (t) => {
-  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' })
-  const root = await mkdtemp(join(process.cwd(), 'upwind-fixture-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
-  await esmFixture(root)
+  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
+  const root = await mkdtemp(join(process.cwd(), 'upwind-fixture-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await esmFixture(root);
   const config = await withPhinbel(
     { name: 'host' },
     { root, overrides: esmOverrides },
-  ).modifyConfig({}, context)
-  const [entry] = config.turbopack.rules[turboGlob('redis')].loaders
-  const dir = join(root, 'node_modules/redis/src')
+  ).modifyConfig({}, context);
+  const [entry] = config.turbopack.rules[turboGlob('redis')].loaders;
+  const dir = join(root, 'node_modules/redis/src');
   for (const file of ['index.ts', 'helper.ts']) {
-    const resourcePath = join(dir, file)
-    const contents = await readFile(resourcePath, 'utf8')
+    const resourcePath = join(dir, file);
+    const contents = await readFile(resourcePath, 'utf8');
     const output = require(entry.loader).call(
       { resourcePath, getOptions: () => entry.options },
       contents,
-    )
+    );
     if (file === 'helper.ts') {
-      assert.equal(output, contents)
+      assert.equal(output, contents);
     } else {
       // Node.js disallows type stripping within node_modules. Execute the
       // generated JS in the same directory to exercise its relative import.
-      const js = join(dir, 'output.mjs')
-      await writeFile(js, output)
-      assert.deepEqual({ ...(await import(pathToFileURL(js).href)) }, { client: 'worker' })
+      const js = join(dir, 'output.mjs');
+      await writeFile(js, output);
+      assert.deepEqual({ ...(await import(pathToFileURL(js).href)) }, { client: 'worker' });
     }
   }
-})
+});
 
 test('overrides undo default externalization and reject explicit conflicts', async (t) => {
-  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' })
-  const custom = withPhinbel({ name: 'host' }, { overrides: { bcrypt: './fallback.cjs' } })
-  const base = { experimental: {}, transpilePackages: ['consumer'] }
-  const config = await custom.modifyConfig({ ...base }, context)
-  assert.ok(config.transpilePackages.includes('consumer'))
-  assert.ok(config.transpilePackages.includes('bcrypt'))
+  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
+  const custom = withPhinbel({ name: 'host' }, { overrides: { bcrypt: './fallback.cjs' } });
+  const base = { experimental: {}, transpilePackages: ['consumer'] };
+  const config = await custom.modifyConfig({ ...base }, context);
+  assert.ok(config.transpilePackages.includes('consumer'));
+  assert.ok(config.transpilePackages.includes('bcrypt'));
   await assert.rejects(
     custom.modifyConfig({ ...base, serverExternalPackages: ['bcrypt'] }, context),
     /Remove bcrypt from serverExternalPackages/,
-  )
-})
+  );
+});
 
 test('webpack preserves project plugins and adds Phinbel only to server compilations', async (t) => {
-  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '' })
-  const first = {}
+  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '' });
+  const first = {};
   const host = {
     name: 'host',
     modifyConfig: () => ({ webpack: () => ({ plugins: [first] }) }),
-  }
-  const config = await withPhinbel(host).modifyConfig({}, context)
-  assert.deepEqual(config.webpack({}, { isServer: false }).plugins, [first])
-  assert.deepEqual(config.webpack({}, { isServer: true, dev: true }).plugins, [first])
-  const plugins = config.webpack({}, { isServer: true }).plugins
-  assert.equal(plugins.length, 2)
-  assert.equal(plugins[0], first)
-  assert.equal(typeof plugins[1].apply, 'function')
-})
+  };
+  const config = await withPhinbel(host).modifyConfig({}, context);
+  assert.deepEqual(config.webpack({}, { isServer: false }).plugins, [first]);
+  assert.deepEqual(config.webpack({}, { isServer: true, dev: true }).plugins, [first]);
+  const plugins = config.webpack({}, { isServer: true }).plugins;
+  assert.equal(plugins.length, 2);
+  assert.equal(plugins[0], first);
+  assert.equal(typeof plugins[1].apply, 'function');
+});
 
 test('development and Upwind Node builds skip Workers rewrites', async (t) => {
-  const host = withPhinbel({ name: 'test', modifyConfig: () => ({ applied: true }) })
-  const dev = await host.modifyConfig({}, { ...context, phase: 'phase-development-server' })
-  assert.deepEqual(dev, { applied: true })
-  t.mock.property(process, 'env', { ...process.env, UPWIND_BUILD_TARGET: 'node' })
-  assert.deepEqual(await host.modifyConfig({}, context), { applied: true })
-})
+  const host = withPhinbel({ name: 'test', modifyConfig: () => ({ applied: true }) });
+  const dev = await host.modifyConfig({}, { ...context, phase: 'phase-development-server' });
+  assert.deepEqual(dev, { applied: true });
+  t.mock.property(process, 'env', { ...process.env, UPWIND_BUILD_TARGET: 'node' });
+  assert.deepEqual(await host.modifyConfig({}, context), { applied: true });
+});
 
 // A throwing entry makes a missed rewrite fail during static generation.
 // This uses the real JS fallback and the published Upwind adapter.
@@ -260,12 +261,12 @@ for (const bundler of ['turbopack', 'webpack']) {
       timeout: 240_000,
     },
     async (t) => {
-      const root = await mkdtemp(join(process.cwd(), 'upwind-fixture-'))
-      t.after(() => rm(root, { recursive: true, force: true }))
-      await esmFixture(root)
-      const consumer = join(root, 'node_modules/consumer')
-      const dep = join(consumer, 'node_modules/fast-crc32c')
-      await mkdir(join(dep, 'impls'), { recursive: true })
+      const root = await mkdtemp(join(process.cwd(), 'upwind-fixture-'));
+      t.after(() => rm(root, { recursive: true, force: true }));
+      await esmFixture(root);
+      const consumer = join(root, 'node_modules/consumer');
+      const dep = join(consumer, 'node_modules/fast-crc32c');
+      await mkdir(join(dep, 'impls'), { recursive: true });
       await writeFile(
         join(consumer, 'package.json'),
         JSON.stringify({
@@ -274,13 +275,13 @@ for (const bundler of ['turbopack', 'webpack']) {
           main: 'index.js',
           dependencies: { 'fast-crc32c': '2.0.0', bcrypt: '6.0.0' },
         }),
-      )
+      );
       await writeFile(
         join(consumer, 'index.js'),
         "module.exports = [require('fast-crc32c'), require('bcrypt')]",
-      )
-      const external = join(root, 'node_modules/bcrypt')
-      await mkdir(external)
+      );
+      const external = join(root, 'node_modules/bcrypt');
+      await mkdir(external);
       await writeFile(
         join(external, 'package.json'),
         JSON.stringify({
@@ -288,9 +289,9 @@ for (const bundler of ['turbopack', 'webpack']) {
           version: '6.0.0',
           main: 'index.js',
         }),
-      )
-      await writeFile(join(external, 'index.js'), "throw new Error('Next externalized bcrypt')")
-      await writeFile(join(root, 'fallback.cjs'), "module.exports = 'override'")
+      );
+      await writeFile(join(external, 'index.js'), "throw new Error('Next externalized bcrypt')");
+      await writeFile(join(root, 'fallback.cjs'), "module.exports = 'override'");
       await writeFile(
         join(root, 'adapter.mjs'),
         `
@@ -298,7 +299,7 @@ for (const bundler of ['turbopack', 'webpack']) {
       import { withPhinbel } from 'phinbel/upwind'
       export default withPhinbel(upwind, { overrides: ${JSON.stringify({ bcrypt: './fallback.cjs', ...esmOverrides })} })
     `,
-      )
+      );
       await writeFile(
         join(dep, 'package.json'),
         JSON.stringify({
@@ -306,16 +307,16 @@ for (const bundler of ['turbopack', 'webpack']) {
           version: '2.0.0',
           main: 'loader.js',
         }),
-      )
+      );
       await writeFile(
         join(dep, 'loader.js'),
         "throw new Error('Phinbel missed the transitive dependency')",
-      )
+      );
       await writeFile(
         join(dep, 'impls/js_crc32c.js'),
         await readFile(require.resolve('fast-crc32c/impls/js_crc32c.js')),
-      )
-      await mkdir(join(root, 'app/checksum'), { recursive: true })
+      );
+      await mkdir(join(root, 'app/checksum'), { recursive: true });
       await writeFile(
         join(root, 'app/checksum/route.js'),
         `
@@ -330,7 +331,7 @@ for (const bundler of ['turbopack', 'webpack']) {
         return new Response([pair[0].calculate('123456789').toString(16), pair[1], server, value, extra, client, helper].join(':'))
       }
     `,
-      )
+      );
       await writeFile(
         join(root, 'next.config.mjs'),
         `
@@ -340,28 +341,28 @@ for (const bundler of ['turbopack', 'webpack']) {
         experimental: { cpus: 1 },
       }
     `,
-      )
+      );
       await promisify(execFile)(
         process.execPath,
         [require.resolve('next/dist/bin/next'), 'build', '--' + bundler],
         {
           cwd: root,
-          env: { ...process.env, NEXT_TELEMETRY_DISABLED: '1' },
+          env: { ...process.env, NEXT_TELEMETRY_DISABLED: '1', UPWIND_TELEMETRY_DISABLED: '1' },
           maxBuffer: 2 ** 22,
           signal: t.signal,
         },
-      )
-      const server = join(root, '.next/server')
+      );
+      const server = join(root, '.next/server');
       const body = (await readdir(server, { recursive: true })).find((file) =>
         file.endsWith('checksum.body'),
-      )
-      assert.ok(body, 'Next.js generated the checksum route')
+      );
+      assert.ok(body, 'Next.js generated the checksum route');
       assert.equal(
         await readFile(join(server, body), 'utf8'),
         'e3069283:override:server:named:extra:worker:helper',
-      )
-      const bundle = JSON.parse(await readFile(join(root, '.arkor/bundle.json'), 'utf8'))
-      assert.ok(Object.keys(bundle.functions).length)
+      );
+      const bundle = JSON.parse(await readFile(join(root, '.arkor/bundle.json'), 'utf8'));
+      assert.ok(Object.keys(bundle.functions).length);
     },
-  )
+  );
 }

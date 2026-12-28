@@ -5,11 +5,15 @@ on:
     branches: [main]
 permissions:
   contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
+      UPWIND_TELEMETRY_DISABLED: '1'
       NEXT_TELEMETRY_DISABLED: '1'
       WRANGLER_SEND_METRICS: 'false'
       PHINBEL_UPWIND_E2E: '1'

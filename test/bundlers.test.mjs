@@ -1,33 +1,34 @@
-import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
-import test from 'node:test'
-import { promisify } from 'node:util'
-import { runInNewContext } from 'node:vm'
-import commonjs from '@rollup/plugin-commonjs'
-import { nodeResolve } from '@rollup/plugin-node-resolve'
-import { rspack } from '@rspack/core'
-import { build as esbuild } from 'esbuild'
-import phinbel from 'phinbel'
-import { rolldown } from 'rolldown'
-import { rollup } from 'rollup'
-import { build as vite } from 'vite'
-import webpack from 'webpack'
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+import { promisify } from 'node:util';
+import { runInNewContext } from 'node:vm';
+
+import commonjs from '@rollup/plugin-commonjs';
+import { nodeResolve } from '@rollup/plugin-node-resolve';
+import { rspack } from '@rspack/core';
+import { build as esbuild } from 'esbuild';
+import phinbel from 'phinbel';
+import { rolldown } from 'rolldown';
+import { rollup } from 'rollup';
+import { build as vite } from 'vite';
+import webpack from 'webpack';
 
 async function install(dir, name, manifest, files) {
-  const pkg = join(dir, 'node_modules', name)
-  await mkdir(pkg, { recursive: true })
-  await writeFile(join(pkg, 'package.json'), JSON.stringify({ name, ...manifest }))
+  const pkg = join(dir, 'node_modules', name);
+  await mkdir(pkg, { recursive: true });
+  await writeFile(join(pkg, 'package.json'), JSON.stringify({ name, ...manifest }));
   if (name === 'fast-crc32c') {
     // A resolver that ignores the selected version, entry or subpath must
     // produce the wrong output even when the alternative file exists.
-    await mkdir(join(pkg, 'impls'))
-    await writeFile(join(pkg, 'impls/js_crc32c.js'), "export default 'incorrect fallback'")
+    await mkdir(join(pkg, 'impls'));
+    await writeFile(join(pkg, 'impls/js_crc32c.js'), "export default 'incorrect fallback'");
   }
   for (const [file, contents] of Object.entries(files)) {
-    await writeFile(join(pkg, file), contents)
+    await writeFile(join(pkg, file), contents);
   }
-  return pkg
+  return pkg;
 }
 
 // Put the temporary app below the repository so its dependencies can resolve
@@ -39,9 +40,9 @@ async function fixture(root) {
       name,
       { version: '1.0.0', type: 'module', main: 'index.js' },
       { 'index.js': source },
-    )
+    );
   const cjs = (dir, name, source) =>
-    install(dir, name, { version: '1.0.0', main: 'index.cjs' }, { 'index.cjs': source })
+    install(dir, name, { version: '1.0.0', main: 'index.cjs' }, { 'index.cjs': source });
 
   await install(
     root,
@@ -65,10 +66,10 @@ async function fixture(root) {
       }
     `,
     },
-  )
+  );
 
   // A global alias for fast-crc32c would also replace this newer copy.
-  const sibling = await esm(root, 'sibling', "export { default } from 'fast-crc32c'")
+  const sibling = await esm(root, 'sibling', "export { default } from 'fast-crc32c'");
   await install(
     sibling,
     'fast-crc32c',
@@ -76,9 +77,9 @@ async function fixture(root) {
     {
       'loader.js': "export default 'new version'",
     },
-  )
+  );
 
-  const deep = await esm(root, 'deep', "export { default } from 'fast-crc32c/custom.js'")
+  const deep = await esm(root, 'deep', "export { default } from 'fast-crc32c/custom.js'");
   await install(
     deep,
     'fast-crc32c',
@@ -87,9 +88,9 @@ async function fixture(root) {
       'loader.js': "throw new Error('unexpected root import')",
       'custom.js': "export default 'subpath'",
     },
-  )
+  );
 
-  const conditional = await esm(root, 'conditional', "export { default } from 'fast-crc32c'")
+  const conditional = await esm(root, 'conditional', "export { default } from 'fast-crc32c'");
   await install(
     conditional,
     'fast-crc32c',
@@ -102,7 +103,7 @@ async function fixture(root) {
       'loader.js': "throw new Error('unexpected default entry')",
       'worker.js': "export default 'workerd entry'",
     },
-  )
+  );
 
   // The replacement's module format must determine the parser in both directions.
   const parent = await esm(
@@ -112,11 +113,11 @@ async function fixture(root) {
     export { default } from 'original'
     export { default as reversed } from 'esm-source'
   `,
-  )
-  await cjs(parent, 'original', "module.exports = 'original'")
-  await esm(parent, 'esm-source', "export default 'unreplaced'")
-  await cjs(root, 'cjs-target', "module.exports = 'CommonJS replacement'")
-  await esm(parent, 'replacement', "export default 'shadowed'")
+  );
+  await cjs(parent, 'original', "module.exports = 'original'");
+  await esm(parent, 'esm-source', "export default 'unreplaced'");
+  await cjs(root, 'cjs-target', "module.exports = 'CommonJS replacement'");
+  await esm(parent, 'replacement', "export default 'shadowed'");
   await install(
     root,
     'replacement',
@@ -128,8 +129,8 @@ async function fixture(root) {
       'worker.js': "export default 'replacement'",
       'node.js': "throw new Error('Node-only replacement')",
     },
-  )
-  const entry = join(root, 'worker.mjs')
+  );
+  const entry = join(root, 'worker.mjs');
   await writeFile(
     entry,
     `
@@ -140,22 +141,22 @@ async function fixture(root) {
     import override, { reversed } from 'parent'
     globalThis.result = [...compute('123456789'), sibling, deep, conditional, override, reversed]
   `,
-  )
-  return entry
+  );
+  return entry;
 }
 
 async function generate(bundle) {
   try {
-    const { output } = await bundle.generate({ format: 'iife' })
-    return output[0].code
+    const { output } = await bundle.generate({ format: 'iife' });
+    return output[0].code;
   } finally {
-    await bundle.close()
+    await bundle.close();
   }
 }
 
 function compilerBuild(compile, createPlugin) {
   return async (entry, options) => {
-    const path = join(dirname(entry), 'dist')
+    const path = join(dirname(entry), 'dist');
     const stats = await promisify(compile)({
       mode: 'development',
       devtool: false,
@@ -164,10 +165,10 @@ function compilerBuild(compile, createPlugin) {
       output: { path, filename: 'worker.js' },
       resolve: { conditionNames: ['workerd', '...'] },
       plugins: [createPlugin(options)],
-    })
-    assert.ok(!stats.hasErrors(), stats.toString({ all: false, errors: true }))
-    return readFile(join(path, 'worker.js'), 'utf8')
-  }
+    });
+    assert.ok(!stats.hasErrors(), stats.toString({ all: false, errors: true }));
+    return readFile(join(path, 'worker.js'), 'utf8');
+  };
 }
 
 const builds = {
@@ -178,8 +179,8 @@ const builds = {
       write: false,
       conditions: ['workerd'],
       plugins: [phinbel.esbuild(options)],
-    })
-    return result.outputFiles[0].text
+    });
+    return result.outputFiles[0].text;
   },
   async vite(entry, options) {
     const result = await vite({
@@ -194,8 +195,8 @@ const builds = {
         rolldownOptions: { output: { format: 'iife' } },
       },
       plugins: [phinbel.vite({ ...options, environments: ['ssr'] })],
-    })
-    return result.output[0].code
+    });
+    return result.output[0].code;
   },
   async rollup(entry, options) {
     return generate(
@@ -207,7 +208,7 @@ const builds = {
           commonjs(),
         ],
       }),
-    )
+    );
   },
   async rolldown(entry, options) {
     return generate(
@@ -216,34 +217,34 @@ const builds = {
         resolve: { conditionNames: ['workerd'] },
         plugins: [phinbel.rolldown(options)],
       }),
-    )
+    );
   },
   webpack: compilerBuild(webpack, phinbel.webpack),
   rspack: compilerBuild(rspack, phinbel.rspack),
-}
+};
 
 test('bundlers replace transitive CommonJS dependencies and preserve other imports', async (t) => {
-  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
-  const entry = await fixture(root)
-  const options = { root, overrides: { original: 'replacement', 'esm-source': 'cjs-target' } }
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const entry = await fixture(root);
+  const options = { root, overrides: { original: 'replacement', 'esm-source': 'cjs-target' } };
 
   for (const [name, build] of Object.entries(builds)) {
     await t.test(name, async () => {
-      const replacements = new Set()
+      const replacements = new Set();
       const code = await build(entry, {
         ...options,
         onFinding({ action, source }) {
-          if (action === 'replace') replacements.add(source)
+          if (action === 'replace') replacements.add(source);
         },
-      })
+      });
       assert.deepEqual(
         replacements,
         new Set(['fast-crc32c', 'bufferutil', 'original', 'esm-source']),
-      )
+      );
       // No Node module resolver is available to rescue an externalized package.
-      const context = { Buffer }
-      runInNewContext(code, context)
+      const context = { Buffer };
+      runInNewContext(code, context);
       assert.deepEqual(Array.from(context.result), [
         'e3069283',
         '303030303434343c38',
@@ -253,85 +254,87 @@ test('bundlers replace transitive CommonJS dependencies and preserve other impor
         'workerd entry',
         'replacement',
         'CommonJS replacement',
-      ])
-    })
+      ]);
+    });
   }
 
   await t.test('Vite leaves client bundles alone by default', async () => {
-    const client = join(root, 'client.mjs')
-    await writeFile(client, "import original from 'parent'; globalThis.result = original")
+    const client = join(root, 'client.mjs');
+    await writeFile(client, "import original from 'parent'; globalThis.result = original");
     const result = await vite({
       root,
       configFile: false,
       logLevel: 'error',
       build: { write: false, minify: false, rolldownOptions: { input: client } },
       plugins: [phinbel.vite(options)],
-    })
-    const context = {}
-    runInNewContext(result.output[0].code, context)
-    assert.equal(context.result, 'original')
-  })
-})
+    });
+    const context = {};
+    runInNewContext(result.output[0].code, context);
+    assert.equal(context.result, 'original');
+  });
+});
 
 test('explicit overrides respect package export conditions', async (t) => {
-  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
   async function run(build, source, overrides) {
-    const entry = join(root, 'worker.js')
-    await writeFile(entry, source)
-    const context = {}
-    runInNewContext(await build(entry, { root, overrides }), context)
-    return context.result
+    const entry = join(root, 'worker.js');
+    await writeFile(entry, source);
+    const context = {};
+    runInNewContext(await build(entry, { root, overrides }), context);
+    return context.result;
   }
 
-  await writeFile(join(root, 'adapter.mjs'), "export default 'adapter'")
+  await writeFile(join(root, 'adapter.mjs'), "export default 'adapter'");
   for (const [name, build, condition] of [
     ['Rspack', builds.rspack, 'import'],
     ['esbuild', builds.esbuild, 'node'],
   ]) {
     await t.test(`${name} replaces a package with only the ${condition} export`, async () => {
-      const manifest = { exports: { [condition]: './index.mjs' } }
-      await install(root, 'legacy', manifest, { 'index.mjs': "export default 'original'" })
+      const manifest = { exports: { [condition]: './index.mjs' } };
+      await install(root, 'legacy', manifest, { 'index.mjs': "export default 'original'" });
       const result = await run(build, "import value from 'legacy'; globalThis.result = value", {
         legacy: './adapter.mjs',
-      })
-      assert.equal(result, 'adapter')
-    })
+      });
+      assert.equal(result, 'adapter');
+    });
   }
 
-  const main = { main: 'index.cjs' }
-  await install(root, 'original', main, { 'index.cjs': "module.exports = 'original'" })
+  const main = { main: 'index.cjs' };
+  await install(root, 'original', main, { 'index.cjs': "module.exports = 'original'" });
 
   await t.test(
     'esbuild resolves a require-only replacement for a CommonJS dependency',
     async () => {
-      await install(root, 'consumer', main, { 'index.cjs': "module.exports = require('original')" })
-      const manifest = { exports: { require: './index.cjs' } }
+      await install(root, 'consumer', main, {
+        'index.cjs': "module.exports = require('original')",
+      });
+      const manifest = { exports: { require: './index.cjs' } };
       await install(root, 'require-only', manifest, {
         'index.cjs': "module.exports = 'require adapter'",
-      })
+      });
       const result = await run(
         builds.esbuild,
         "import value from 'consumer'; globalThis.result = value",
         {
           original: 'require-only',
         },
-      )
-      assert.equal(result, 'require adapter')
+      );
+      assert.equal(result, 'require adapter');
     },
-  )
+  );
 
   await t.test('esbuild distinguishes import and require edges to the same package', async () => {
-    const manifest = { exports: { import: './module.mjs', require: './module.cjs' } }
+    const manifest = { exports: { import: './module.mjs', require: './module.cjs' } };
     await install(root, 'dual', manifest, {
       'module.mjs': "export default 'import branch'",
       'module.cjs': "module.exports = 'require branch'",
-    })
+    });
     const source = `
       import value from 'original'
       globalThis.result = [value, require('original')]
-    `
-    const result = await run(builds.esbuild, source, { original: 'dual' })
-    assert.deepEqual(Array.from(result), ['import branch', 'require branch'])
-  })
-})
+    `;
+    const result = await run(builds.esbuild, source, { original: 'dual' });
+    assert.deepEqual(Array.from(result), ['import branch', 'require branch']);
+  });
+});
