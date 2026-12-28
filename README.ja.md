@@ -46,7 +46,7 @@ npx phinbel build src/worker.ts -o dist/worker.mjs --strict
 
 `safe` は検証済みルールと明示的な置換を適用します。`strict` は既知の非互換が残ると失敗します。`audit` は置換前の依存関係を調査します。`exclude`、`overrides`、組み込みルールの順で優先します。別パッケージへの置換は API の互換性を確認の上で指定してください。
 
-CLI では Workers 向けのエントリーを持たないパッケージも `overrides` で置換できます。元のファイルを特定できない場合は、JSON の `resolved` が省略され、`version` が `unknown` になります。置換先は esbuild と webpack では `import` と `require` の条件に合わせて選択します。読み込み方法が分からない場合は `import`、`require` の順に試します。
+CLI では Workers 向けのエントリーを持たないパッケージも `overrides` で置換できます。元のファイルを特定できない場合は、JSON の `resolved` が省略され、`version` が `unknown` になります。置換先は esbuild と webpack では `import` と `require` の条件に合わせて選択します。置換先に `main` と `module` のみが定義されているときは、`require` で `main`、`import` で `module` を優先します。読み込み方法が分からない場合は `import`、`require` の順に試します。
 
 ## バンドラーと Next.js
 
@@ -63,7 +63,9 @@ export default {
 };
 ```
 
-Cloudflare 向けの本番サーバービルドで Next.js Adapter API の `modifyConfig` を拡張し、成果物の生成は Upwind に委ねます。Turbopack は React Server 用のエントリーも判定し、元のモジュール形式に合わせて ESM または CommonJS で置換先を読み込みます。上書きの対象は Turbopack が解決できる JavaScript または TypeScript のパッケージルートで、JSX と TSX にも対応します。明示的な置換は Upwind の既定の外部化設定に優先します。アプリ側で `serverExternalPackages` に指定したパッケージを置換する場合は、その指定を外してください。外部化された親パッケージは必要に応じて `transpilePackages` に追加してください。
+Cloudflare 向けの本番サーバービルドで Next.js Adapter API の `modifyConfig` を拡張し、成果物の生成は Upwind に委ねます。Turbopack は React Server と Edge ランタイム用のエントリーも判定し、元のモジュール形式に合わせて ESM または CommonJS で置換先を読み込みます。上書きの対象は Turbopack が解決できる JavaScript または TypeScript のパッケージルートで、JSX と TSX にも対応します。明示的な置換は Upwind の既定の外部化設定に優先します。アプリ側で `serverExternalPackages` に指定したパッケージを置換する場合は、その指定を外してください。外部化された親パッケージは必要に応じて `transpilePackages` に追加してください。
+
+Next.js 16.5.3 の Edge ランタイムでは、Turbopack の App Router と webpack の Pages Router API ルートで置換を検証しています。ルートハンドラーだけの App Router 構成で `next build --webpack` を使うと、クライアント参照マニフェストが見つからず Edge ルートのビルドに失敗することがあります。Next.js 単体でも再現したため、この構成では Turbopack を使ってください。
 
 [詳しい設定と制約](README.md) · [バンドラー別のテスト](test/bundlers.test.mjs) · [貢献ガイド](CONTRIBUTING.md) · [脆弱性の報告](SECURITY.md)
 

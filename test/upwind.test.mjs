@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { extname, join } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -171,6 +171,15 @@ for (const [source, manifest, entry, contents] of [
     "export default 'original'",
   ],
   [
+    'edge-dep',
+    {
+      name: 'edge-dep',
+      exports: { 'edge-light': './src/edge.mjs', default: './src/index.mjs' },
+    },
+    'edge.mjs',
+    "export default 'edge'",
+  ],
+  [
     'unnamed-ui',
     { main: './src/index' },
     'index.tsx',
@@ -186,6 +195,8 @@ for (const [source, manifest, entry, contents] of [
     await mkdir(dir, { recursive: true });
     await writeFile(join(pkg, 'package.json'), JSON.stringify(manifest));
     await writeFile(join(dir, entry), contents);
+    if (manifest.exports)
+      await writeFile(join(pkg, manifest.exports.default), "export default 'node'");
     await writeFile(join(root, 'adapter.mjs'), "export default 'adapted'");
     const config = await withPhinbel(
       { name: 'host' },
@@ -198,7 +209,7 @@ for (const [source, manifest, entry, contents] of [
         input,
       );
     }
-    const subpath = 'child' + entry.slice('index'.length);
+    const subpath = 'child' + extname(entry);
     await writeFile(join(dir, subpath), contents);
     assert.equal(transform(subpath, contents), contents);
     const forwarder = transform(entry, contents);
@@ -386,7 +397,7 @@ for (const bundler of ['turbopack', 'webpack']) {
         `
       import upwind from '@stayingupwind/adapter'
       import { withPhinbel } from 'phinbel/upwind'
-      export default withPhinbel(upwind, { overrides: ${JSON.stringify({ bcrypt: './fallback.cjs', ...esmOverrides })} })
+      export default withPhinbel(upwind, { overrides: ${JSON.stringify({ bcrypt: './fallback.cjs', 'edge-dep': './edge-worker.mjs', ...esmOverrides })} })
     `,
       );
       await writeFile(
@@ -405,6 +416,47 @@ for (const bundler of ['turbopack', 'webpack']) {
         join(dep, 'impls/js_crc32c.js'),
         await readFile(require.resolve('fast-crc32c/impls/js_crc32c.js')),
       );
+      // Exercise a real Edge compilation. The unresolved imports are only
+      // reachable if Next keeps an original entry instead of the override.
+      const edge = join(root, 'node_modules/edge-dep');
+      await mkdir(edge);
+      await writeFile(
+        join(edge, 'package.json'),
+        JSON.stringify({
+          name: 'edge-dep',
+          exports: { 'edge-light': './edge.mjs', default: './node.mjs' },
+        }),
+      );
+      for (const file of ['edge.mjs', 'node.mjs']) {
+        await writeFile(
+          join(edge, file),
+          "import './must-be-replaced.js'; export default 'original'",
+        );
+      }
+      await writeFile(join(root, 'edge-worker.mjs'), "export default 'phinbel-edge-replacement'");
+      // Exercise both routers. In Next 16.5.3 a webpack app with only
+      // route handlers can lack the Edge client reference manifest.
+      if (bundler === 'turbopack') {
+        await mkdir(join(root, 'app/edge'), { recursive: true });
+        await writeFile(
+          join(root, 'app/edge/route.js'),
+          `
+          import value from 'edge-dep'
+          export const runtime = 'edge'
+          export function GET() { return new Response(value) }
+        `,
+        );
+      } else {
+        await mkdir(join(root, 'pages/api'), { recursive: true });
+        await writeFile(
+          join(root, 'pages/api/edge.js'),
+          `
+          import value from 'edge-dep'
+          export const config = { runtime: 'edge' }
+          export default function handler() { return new Response(value) }
+        `,
+        );
+      }
       await mkdir(join(root, 'app/checksum'), { recursive: true });
       await writeFile(
         join(root, 'app/checksum/route.js'),

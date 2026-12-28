@@ -158,7 +158,9 @@ const extensions = ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.jsx', '.tsx'
 function workerResolver(kind: ImportKind) {
   return enhancedResolve.create.sync({
     conditionNames: ['workerd', 'worker', 'browser', 'module', kind, 'production'],
-    mainFields: ['browser', 'module', 'main'],
+    // Package fields predate conditional exports. A require() caller can
+    // expect module.exports itself (e.g. a function), not an ESM namespace.
+    mainFields: kind === 'require' ? ['browser', 'main', 'module'] : ['browser', 'module', 'main'],
     // Object-form browser fields redirect individual files, including main.
     aliasFields: ['browser'],
     extensions,
@@ -180,16 +182,19 @@ function resolveWorker(root: string, target: string, kind?: ImportKind) {
   }
 }
 
-const resolveImport = enhancedResolve.create.sync({
-  conditionNames: ['node', 'import', 'production'],
-  extensions,
-});
-
-// Next selects the root export under react-server in the App Router. Keep
-// both dependency kinds separate so an unrelated subpath never qualifies.
-const resolveServerEntries = ['import', 'require'].map((kind) =>
+// Next may select a separate root for an Edge route or a Server Component.
+// Probe each condition set separately and compare the actual file so unrelated
+// subpaths never qualify. A Node require is already covered by lookup().
+const resolveServerEntries = [
+  ['node', 'import'],
+  ...['import', 'require'].flatMap((kind) => [
+    ['react-server', 'node', kind],
+    ['edge-light', kind],
+    ['react-server', 'edge-light', kind],
+  ]),
+].map((conditions) =>
   enhancedResolve.create.sync({
-    conditionNames: ['react-server', 'node', kind, 'production'],
+    conditionNames: [...conditions, 'production'],
     extensions,
   }),
 );
@@ -307,7 +312,7 @@ export function createResolver(options: Options = {}) {
     if (overrides.has(pkg.source) || unsupported.has(pkg.source)) {
       const isEntry =
         lookup(pkg.source, file) === file ||
-        [resolveImport, worker.import, worker.require, ...resolveServerEntries].some((resolve) => {
+        [worker.import, worker.require, ...resolveServerEntries].some((resolve) => {
           try {
             return resolve(pkg.dir, pkg.source) === file;
           } catch {

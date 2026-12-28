@@ -91,7 +91,7 @@ npx phinbel build src/worker.ts -o dist/worker.mjs --strict
 
 - `safe` applies tested rules and explicit overrides and reports known unsupported dependencies. `strict` also fails on these findings. `audit` reports proposed changes while traversing the original graph.
 - `exclude` takes precedence over `overrides`, which take precedence over built-ins. Overrides map exact imports to project files or installed packages. Resolve them relative to `root` (the current working directory by default), using Worker export conditions and the replacement package’s browser mappings. The application owns compatibility for these mappings.
-- An explicit mapping can redirect a package even if it has no Worker export. In that case a finding can omit `resolved` and show `version: "unknown"`. esbuild and webpack select replacement exports by `import` or `require`. When the host provides no dependency kind, Phinbel tries `import` first and falls back to `require`.
+- An explicit mapping can redirect a package even if it has no Worker export. In that case a finding can omit `resolved` and show `version: "unknown"`. esbuild and webpack select replacement exports by `import` or `require`. For packages with only `main` and `module` fields, `require` prefers `main` and `import` prefers `module`. When the host provides no dependency kind, Phinbel tries `import` first and falls back to `require`.
 - Pass the same options directly to a bundler plugin. In JS, use `onFinding(finding)` to collect decisions. The CLI reads JSON. The plugins use their explicit arguments.
 
 ## Next.js with Upwind
@@ -122,7 +122,9 @@ export default withPhinbel(upwind, {
 
 Run `next build` or `next build --webpack`. Phinbel composes the Next.js Adapter API's `modifyConfig` hook for Cloudflare production builds. Upwind retains its capabilities and `onBuildComplete` hook and writes the deployment bundle. Node targets, browser builds and development are left alone.
 
-Turbopack uses a loader for selected package entry files in `node_modules`. Overrides there require a resolvable JavaScript or TypeScript package root, including JSX or TSX. A project override takes precedence over Upwind's default externalization. Remove the package from your own `serverExternalPackages` before overriding it. The loader recognizes React Server entries and forwards the original entry’s ESM or CommonJS exports. Direct imports of the same physical entry share the rewrite. For an externalized parent, add the parent to Next's `transpilePackages` so the bundler can see its dependencies. A strict check cannot inspect externalized code or arbitrary computed imports.
+Turbopack uses a loader for selected package entry files in `node_modules`. Overrides there require a resolvable JavaScript or TypeScript package root, including JSX or TSX. A project override takes precedence over Upwind's default externalization. Remove the package from your own `serverExternalPackages` before overriding it. The loader recognizes React Server and Edge runtime entries and forwards the original entry’s ESM or CommonJS exports. Direct imports of the same physical entry share the rewrite. For an externalized parent, add the parent to Next's `transpilePackages` so the bundler can see its dependencies. A strict check cannot inspect externalized code or arbitrary computed imports.
+
+**Next.js 16.5.3 and Edge routes.** We test the Edge runtime with the App Router on Turbopack and a Pages Router API route on webpack. In a minimal App Router project containing only route handlers, `next build --webpack` can fail to collect Edge route data because the client reference manifest is missing. We reproduced this with Next.js alone. Use Turbopack for that configuration.
 
 ## Development
 

@@ -369,6 +369,20 @@ test('explicit overrides respect package export conditions', async (t) => {
     assert.equal(await run(builds.esbuild, source, { original: 'mapped' }), 'browser');
   });
 
+  await t.test('esbuild prefers module for import and callable main for require', async () => {
+    const manifest = { main: 'index.cjs', module: 'index.mjs' };
+    await install(root, 'dual-fields', manifest, {
+      'index.cjs': "module.exports = () => 'main'",
+      'index.mjs': "export default () => 'module'",
+    });
+    const source = `
+      import value from 'original'
+      globalThis.result = [value(), require('original')()]
+    `;
+    const result = await run(builds.esbuild, source, { original: 'dual-fields' });
+    assert.deepEqual(Array.from(result), ['module', 'main']);
+  });
+
   await t.test('esbuild distinguishes import and require edges to the same package', async () => {
     const manifest = { exports: { import: './module.mjs', require: './module.cjs' } };
     await install(root, 'dual', manifest, {
