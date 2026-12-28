@@ -89,3 +89,33 @@ test('callable Nano ID releases retain lengths and alphabets without a Node rand
   }
   assert.throws(() => two(-1), RangeError);
 });
+
+test('fixed-width adapters keep the low bytes with the native sign convention', async () => {
+  const legacy = adapter('bigint-buffer', '0.1.2');
+  assert.deepEqual(legacy.ToBEBuffer(0x1234n, 1), Buffer.of(0x34));
+  assert.equal(legacy.LEToBigInt(Buffer.of(1, 2)), 0x0201n);
+
+  // Expected bytes were compared with the published Linux x64 addons.
+  for (const api of [
+    adapter('bigint-buffer', '1.1.5'),
+    adapter('@trufflesuite/bigint-buffer', '1.1.10'),
+  ]) {
+    assert.deepEqual(api.toBufferBE(0x1234n, 1), Buffer.of(0x34));
+    assert.deepEqual(api.toBufferLE(0x1234n, 1), Buffer.of(0x34));
+    assert.deepEqual(api.toBufferBE(-0x12345n, 2), Buffer.of(0x23, 0x45));
+    assert.deepEqual(api.toBufferLE(-0x12345n, 2), Buffer.of(0x45, 0x23));
+    assert.deepEqual(api.toBufferBE(0x123n, 4), Buffer.of(0, 0, 1, 0x23));
+    assert.deepEqual(api.toBufferBE(0x1234n, 0), Buffer.alloc(0));
+    assert.equal(api.toBigIntLE(Buffer.alloc(0)), 0n);
+  }
+  const typed = adapter('@vekexasia/bigint-buffer2', '1.1.1');
+  const view = new Uint8Array(4);
+  typed.toBufferLEInto(-0x12345n, view.subarray(1, 3));
+  assert.deepEqual([...view], [0, 0xbb, 0xdc, 0]);
+  assert.equal(typed.toBigIntLESigned(view.subarray(1, 3)), -0x2345n);
+  assert.deepEqual(typed.default.toBufferBE(-0x12345n, 2), Uint8Array.of(0xdc, 0xbb));
+  assert.equal(typed.fallback.toBigIntBESigned(Uint8Array.of(0xff)), -1n);
+  await typed.initNative();
+  assert.equal(typed.getImplementation(), 'js');
+  await assert.rejects(typed.setImplementation('native'), /not available/);
+});

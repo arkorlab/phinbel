@@ -57,36 +57,37 @@ npx phinbel add
 node --input-type=module -e "import { rules } from 'phinbel/core'; console.table(rules.filter(r => r.name === 'nanoid'))"
 ```
 
-| パッケージ                    | 確認した版の範囲        | 方式           | 置換先または API                             |
-| ----------------------------- | ----------------------- | -------------- | -------------------------------------------- |
-| `crc-native`                  | 1.0.0–1.1.9             | 互換パッケージ | `crc-universal/fallback.js`                  |
-| `@node-rs/crc32`              | 0.1.1–1.10.8            | アダプター     | `crc32, crc32c`                              |
-| `sse4_crc32`                  | 1.0.0–7.0.0             | アダプター     | `calculate, CRC32 / fromStream`              |
-| `utf-8-validate`              | 1.0.0–1.2.2             | アダプター     | `Validation.isValidUTF8`                     |
-| `@aws-sdk/util-utf8-node`     | 0.1.0-preview.1–3.259.0 | アダプター     | `UTF-8`                                      |
-| `@aws-sdk/util-base64-node`   | 0.1.0-preview.1–3.209.0 | アダプター     | `Base64`                                     |
-| `@aws-sdk/util-utf8`          | 3.215.0–3.374.0         | アダプター     | `UTF-8`                                      |
-| `@aws-sdk/util-base64`        | 3.202.0–3.374.0         | アダプター     | `Base64`                                     |
-| `@smithy/util-utf8`           | 1.0.0–4.5.2             | アダプター     | `UTF-8`                                      |
-| `@smithy/util-base64`         | 1.0.0–4.6.2             | アダプター     | `Base64`                                     |
-| `fast-crc32c`                 | 0.1.0–2.0.0             | 同梱           | `crc32c.js / impls/js_crc32c.js`             |
-| `@chainsafe/fast-crc32c`      | 3.0.0–4.2.0             | 同梱           | `impls/js_crc32c.js`                         |
-| `@owncoral/fast-crc32c`       | 2.0.0                   | 同梱           | `impls/js_crc32c.js`                         |
-| `bufferutil`                  | 1.0.0–4.3.0             | 同梱           | `fallback.js`                                |
-| `@audc/bufferutil`            | 4.1.0-ac.1–4.1.0-ac.2   | 同梱           | `fallback.js`                                |
-| `utf-8-validate`              | 2.0.0–6.2.0             | 同梱           | `fallback.js`                                |
-| `crc-universal`               | 1.0.0–1.0.5             | 同梱           | `browser.js / fallback.js`                   |
-| `crc32-universal`             | 1.0.1                   | 同梱           | `crc32.js`                                   |
-| `keccak`                      | 1.0.0–3.0.4             | 同梱           | `js.js`                                      |
-| `bigint-buffer`               | 0.1.0–1.1.5             | 同梱           | `browser.js`                                 |
-| `@trufflesuite/bigint-buffer` | 1.1.6–1.1.10            | 同梱           | `dist/browser.js`                            |
-| `@vekexasia/bigint-buffer2`   | 1.0.0–1.1.1             | 同梱           | `dist/browser.cjs.js / dist/browser.esm.mjs` |
-| `uuid`                        | 7.0.0-beta.0–14.0.3     | 同梱           | `Web Crypto`                                 |
-| `@lukeed/csprng`              | 1.0.0–1.1.0             | 同梱           | `Web Crypto`                                 |
-| `get-random-values`           | 1.0.0–5.0.1             | アダプター     | `crypto.getRandomValues`                     |
-| `nanoid`                      | 0.1.0–2.1.11            | アダプター     | `nanoid(size)`                               |
-| `nanoid`                      | 3.1.17–6.0.2            | 同梱           | `Web Crypto`                                 |
+| パッケージ                    | 確認した版の範囲        | 方式           | 置換先または API                 |
+| ----------------------------- | ----------------------- | -------------- | -------------------------------- |
+| `crc-native`                  | 1.0.0–1.1.9             | 互換パッケージ | `crc-universal/fallback.js`      |
+| `@node-rs/crc32`              | 0.1.1–1.10.8            | アダプター     | `crc32, crc32c`                  |
+| `sse4_crc32`                  | 1.0.0–7.0.0             | アダプター     | `calculate, CRC32 / fromStream`  |
+| `utf-8-validate`              | 1.0.0–1.2.2             | アダプター     | `Validation.isValidUTF8`         |
+| `@aws-sdk/util-utf8-node`     | 0.1.0-preview.1–3.259.0 | アダプター     | `UTF-8`                          |
+| `@aws-sdk/util-base64-node`   | 0.1.0-preview.1–3.209.0 | アダプター     | `Base64`                         |
+| `@aws-sdk/util-utf8`          | 3.215.0–3.374.0         | アダプター     | `UTF-8`                          |
+| `@aws-sdk/util-base64`        | 3.202.0–3.374.0         | アダプター     | `Base64`                         |
+| `@smithy/util-utf8`           | 1.0.0–4.5.2             | アダプター     | `UTF-8`                          |
+| `@smithy/util-base64`         | 1.0.0–4.6.2             | アダプター     | `Base64`                         |
+| `fast-crc32c`                 | 0.1.0–2.0.0             | 同梱           | `crc32c.js / impls/js_crc32c.js` |
+| `@chainsafe/fast-crc32c`      | 3.0.0–4.2.0             | 同梱           | `impls/js_crc32c.js`             |
+| `@owncoral/fast-crc32c`       | 2.0.0                   | 同梱           | `impls/js_crc32c.js`             |
+| `bufferutil`                  | 1.0.0–4.3.0             | 同梱           | `fallback.js`                    |
+| `@audc/bufferutil`            | 4.1.0-ac.1–4.1.0-ac.2   | 同梱           | `fallback.js`                    |
+| `utf-8-validate`              | 2.0.0–6.2.0             | 同梱           | `fallback.js`                    |
+| `crc-universal`               | 1.0.0–1.0.5             | 同梱           | `browser.js / fallback.js`       |
+| `crc32-universal`             | 1.0.1                   | 同梱           | `crc32.js`                       |
+| `keccak`                      | 1.0.0–3.0.4             | 同梱           | `js.js`                          |
+| `bigint-buffer`               | 0.1.0–1.1.5             | アダプター     | `Buffer`                         |
+| `@trufflesuite/bigint-buffer` | 1.1.6–1.1.10            | アダプター     | `Buffer`                         |
+| `@vekexasia/bigint-buffer2`   | 1.0.0–1.1.1             | アダプター     | `Uint8Array`                     |
+| `uuid`                        | 7.0.0-beta.0–14.0.3     | 同梱           | `Web Crypto`                     |
+| `@lukeed/csprng`              | 1.0.0–1.1.0             | 同梱           | `Web Crypto`                     |
+| `get-random-values`           | 1.0.0–5.0.1             | アダプター     | `crypto.getRandomValues`         |
+| `nanoid`                      | 0.1.0–2.1.11            | アダプター     | `nanoid(size)`                   |
+| `nanoid`                      | 3.1.17–6.0.2            | 同梱           | `Web Crypto`                     |
 
+- 固定幅の BigInt 変換では下位バイトを残します。`bigint-buffer` と Truffle 版は絶対値、`@vekexasia/bigint-buffer2` は2の補数を使います。
 - `sse4_crc32` はソフトウェアで計算します。1〜5 系は逐次更新用の `CRC32` クラス、6〜7 系は `fromStream` に対応します。SDK 用のアダプターも Base64 のパディング検査や文字列入力の扱いをバージョンに合わせます。
 - `nanoid` 0〜2 系では関数を直接呼び出す CommonJS API、既定の長さ、ID に使う記号を維持します。3.1.17〜3.3.0 では本番用 ESM ファイルを含む版が対象です。この範囲の CommonJS エントリーは自動置換の対象外です。Web Crypto の `getRandomValues` は1回につき 65,536 バイトまでです。
 - `fast-crc32c` の3パッケージ、`bufferutil` 1〜2 系、`utf-8-validate` 2〜3 系、`keccak`、`bigint-buffer`、`@trufflesuite/bigint-buffer` はグローバルの `Buffer` を使うため、`nodejs_compat` を有効にしてください。`keccak` は `readable-stream` が使う Node.js 組み込みモジュール、`sse4_crc32` 6〜7 系は `node:stream` も必要です。互換性日付を 2025-10-01 として検証しています。互換機能がない環境では `nodeCompat: false` で要件を満たさない場合に報告します。Workers 側の設定は変更しません。

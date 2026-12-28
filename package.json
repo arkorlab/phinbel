@@ -37,7 +37,7 @@
     "./package.json": "./package.json"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && esbuild \"src/adapters/encoding/*.ts\" --bundle --platform=neutral --packages=external --format=cjs --target=es2023 --outdir=dist/adapters/encoding --out-extension:.js=.cjs --log-level=warning",
+    "build": "tsc -p tsconfig.json && esbuild \"src/adapters/encoding/*.ts\" src/adapters/bigint2.ts --bundle --platform=neutral --packages=external --format=cjs --target=es2023 --outbase=src/adapters --outdir=dist/adapters --out-extension:.js=.cjs --log-level=warning",
     "test": "npm run build && node --test test/*.test.mjs",
     "prepack": "npm run build",
     "test:releases": "npm run build && node --test test/releases.mjs",

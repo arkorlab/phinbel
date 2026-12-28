@@ -48,20 +48,26 @@ const crc = {
   reason: 'Use the bundled JS crc32 function without resolving crc-native.',
 } as const;
 
-const bigint = {
-  strategy: 'bundled',
-  entry: 'dist/node.js',
-  replacement: 'dist/browser.js',
-  needsBuffer: true,
-  reason: 'Use the bundled JS BigInt conversions without probing for native bindings.',
-} as const;
+// Both libraries publish a browser implementation, but it keeps the high
+// bytes on overflow. Preserve the native width semantics on both roots.
+function bigint(name: string, versions: string[], legacy = false, dir = 'dist'): RuleGroup[] {
+  return ['node.js', 'browser.js'].map((file) => ({
+    name,
+    versions,
+    entry: dir + '/' + file,
+    strategy: 'adapter',
+    replacement: legacy ? 'adapters/bigint-legacy.cjs' : 'adapters/bigint-buffer.cjs',
+    needsBuffer: true,
+    reason: 'Keep the low bytes of the magnitude when writing a fixed-width Buffer.',
+  }));
+}
 
 const bigint2 = {
   name: '@vekexasia/bigint-buffer2',
   versions: [...patches('1.0', 0, 5), '1.1.0', '1.1.1'],
-  strategy: 'bundled',
+  strategy: 'adapter',
   needsBuffer: false,
-  reason: 'Use the matching JS BigInt conversions without probing for native bindings.',
+  reason: 'Use typed arrays with the native two’s-complement truncation behavior.',
 } as const;
 
 const nodeRsBrowser = ['1.9.1', '1.9.2', ...patches('1.10', 0, 4), ...patches('1.10', 6, 8)];
@@ -402,21 +408,13 @@ export const ruleGroups: readonly RuleGroup[] = [
     needsBuffer: true,
     reason: 'Use the bundled JS Keccak implementation without loading the native bindings.',
   },
-  {
-    ...bigint,
-    name: 'bigint-buffer',
-    versions: ['0.1.0'],
-    entry: 'build/src/node.js',
-    replacement: 'build/src/browser.js',
-  },
-  {
-    ...bigint,
-    name: 'bigint-buffer',
-    versions: [...patches('0.1', 2, 5), '1.0.1', ...patches('1.1', 0, 2), '1.1.5'],
-  },
-  { ...bigint, name: '@trufflesuite/bigint-buffer', versions: patches('1.1', 6, 10) },
-  { ...bigint2, entry: 'dist/node.cjs.js', replacement: 'dist/browser.cjs.js' },
-  { ...bigint2, entry: 'dist/node.esm.mjs', replacement: 'dist/browser.esm.mjs' },
+  ...bigint('bigint-buffer', ['0.1.0'], true, 'build/src'),
+  ...bigint('bigint-buffer', patches('0.1', 2, 5), true),
+  ...bigint('bigint-buffer', ['1.0.1', ...patches('1.1', 0, 2), '1.1.5']),
+  ...bigint('@trufflesuite/bigint-buffer', patches('1.1', 6, 10)),
+  { ...bigint2, entry: 'dist/node.cjs.js', replacement: 'adapters/bigint2.cjs' },
+  { ...bigint2, entry: 'dist/node.esm.mjs', replacement: 'adapters/bigint2.js' },
+  { ...bigint2, entry: 'dist/browser.esm.mjs', replacement: 'adapters/bigint2.js' },
   { ...csprng, entry: 'node/index.js', replacement: 'browser/index.js' },
   { ...csprng, entry: 'node/index.mjs', replacement: 'browser/index.mjs' },
   {

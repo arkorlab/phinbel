@@ -81,7 +81,12 @@ async function exercise(name, version, api) {
     case 'bigint-buffer':
     case '@trufflesuite/bigint-buffer':
     case '@vekexasia/bigint-buffer2': {
-      const bytes = (api.toBufferLE ?? api.ToLEBuffer)(0x1234n, 4);
+      const le = api.toBufferLE ?? api.ToLEBuffer;
+      const be = api.toBufferBE ?? api.ToBEBuffer;
+      equal(be(0x12345n, 2).join(','), '35,69');
+      equal(le(0x12345n, 2).join(','), '69,35');
+      equal(be(-0x12345n, 1)[0], name === '@vekexasia/bigint-buffer2' ? 187 : 69);
+      const bytes = le(0x1234n, 4);
       equal(bytes.join(','), '52,18,0,0');
       equal((api.toBigIntLE ?? api.LEToBigInt)(bytes), 0x1234n);
       break;

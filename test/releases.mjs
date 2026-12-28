@@ -36,6 +36,7 @@ function entryFiles(pkg) {
   const files = [
     pkg.main ?? 'index.js',
     pkg.module,
+    pkg.browser?.[pkg.main],
     pkg.browser?.['./' + (pkg.main ?? 'index.js').replace(/^\.\//, '')],
     typeof pkg.browser === 'string' && pkg.browser,
     ...targets(pkg.exports?.['.'] ?? pkg.exports),

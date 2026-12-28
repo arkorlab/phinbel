@@ -60,36 +60,37 @@ The table shows the first and last verified releases. Phinbel matches each impor
 node --input-type=module -e "import { rules } from 'phinbel/core'; console.table(rules.filter(r => r.name === 'nanoid'))"
 ```
 
-| Package                       | Tested releases         | Strategy | Target or API                                |
-| ----------------------------- | ----------------------- | -------- | -------------------------------------------- |
-| `crc-native`                  | 1.0.0–1.1.9             | Package  | `crc-universal/fallback.js`                  |
-| `@node-rs/crc32`              | 0.1.1–1.10.8            | Adapter  | `crc32, crc32c`                              |
-| `sse4_crc32`                  | 1.0.0–7.0.0             | Adapter  | `calculate, CRC32 / fromStream`              |
-| `utf-8-validate`              | 1.0.0–1.2.2             | Adapter  | `Validation.isValidUTF8`                     |
-| `@aws-sdk/util-utf8-node`     | 0.1.0-preview.1–3.259.0 | Adapter  | `UTF-8`                                      |
-| `@aws-sdk/util-base64-node`   | 0.1.0-preview.1–3.209.0 | Adapter  | `Base64`                                     |
-| `@aws-sdk/util-utf8`          | 3.215.0–3.374.0         | Adapter  | `UTF-8`                                      |
-| `@aws-sdk/util-base64`        | 3.202.0–3.374.0         | Adapter  | `Base64`                                     |
-| `@smithy/util-utf8`           | 1.0.0–4.5.2             | Adapter  | `UTF-8`                                      |
-| `@smithy/util-base64`         | 1.0.0–4.6.2             | Adapter  | `Base64`                                     |
-| `fast-crc32c`                 | 0.1.0–2.0.0             | Bundled  | `crc32c.js / impls/js_crc32c.js`             |
-| `@chainsafe/fast-crc32c`      | 3.0.0–4.2.0             | Bundled  | `impls/js_crc32c.js`                         |
-| `@owncoral/fast-crc32c`       | 2.0.0                   | Bundled  | `impls/js_crc32c.js`                         |
-| `bufferutil`                  | 1.0.0–4.3.0             | Bundled  | `fallback.js`                                |
-| `@audc/bufferutil`            | 4.1.0-ac.1–4.1.0-ac.2   | Bundled  | `fallback.js`                                |
-| `utf-8-validate`              | 2.0.0–6.2.0             | Bundled  | `fallback.js`                                |
-| `crc-universal`               | 1.0.0–1.0.5             | Bundled  | `browser.js / fallback.js`                   |
-| `crc32-universal`             | 1.0.1                   | Bundled  | `crc32.js`                                   |
-| `keccak`                      | 1.0.0–3.0.4             | Bundled  | `js.js`                                      |
-| `bigint-buffer`               | 0.1.0–1.1.5             | Bundled  | `browser.js`                                 |
-| `@trufflesuite/bigint-buffer` | 1.1.6–1.1.10            | Bundled  | `dist/browser.js`                            |
-| `@vekexasia/bigint-buffer2`   | 1.0.0–1.1.1             | Bundled  | `dist/browser.cjs.js / dist/browser.esm.mjs` |
-| `uuid`                        | 7.0.0-beta.0–14.0.3     | Bundled  | `Web Crypto`                                 |
-| `@lukeed/csprng`              | 1.0.0–1.1.0             | Bundled  | `Web Crypto`                                 |
-| `get-random-values`           | 1.0.0–5.0.1             | Adapter  | `crypto.getRandomValues`                     |
-| `nanoid`                      | 0.1.0–2.1.11            | Adapter  | `nanoid(size)`                               |
-| `nanoid`                      | 3.1.17–6.0.2            | Bundled  | `Web Crypto`                                 |
+| Package                       | Tested releases         | Strategy | Target or API                    |
+| ----------------------------- | ----------------------- | -------- | -------------------------------- |
+| `crc-native`                  | 1.0.0–1.1.9             | Package  | `crc-universal/fallback.js`      |
+| `@node-rs/crc32`              | 0.1.1–1.10.8            | Adapter  | `crc32, crc32c`                  |
+| `sse4_crc32`                  | 1.0.0–7.0.0             | Adapter  | `calculate, CRC32 / fromStream`  |
+| `utf-8-validate`              | 1.0.0–1.2.2             | Adapter  | `Validation.isValidUTF8`         |
+| `@aws-sdk/util-utf8-node`     | 0.1.0-preview.1–3.259.0 | Adapter  | `UTF-8`                          |
+| `@aws-sdk/util-base64-node`   | 0.1.0-preview.1–3.209.0 | Adapter  | `Base64`                         |
+| `@aws-sdk/util-utf8`          | 3.215.0–3.374.0         | Adapter  | `UTF-8`                          |
+| `@aws-sdk/util-base64`        | 3.202.0–3.374.0         | Adapter  | `Base64`                         |
+| `@smithy/util-utf8`           | 1.0.0–4.5.2             | Adapter  | `UTF-8`                          |
+| `@smithy/util-base64`         | 1.0.0–4.6.2             | Adapter  | `Base64`                         |
+| `fast-crc32c`                 | 0.1.0–2.0.0             | Bundled  | `crc32c.js / impls/js_crc32c.js` |
+| `@chainsafe/fast-crc32c`      | 3.0.0–4.2.0             | Bundled  | `impls/js_crc32c.js`             |
+| `@owncoral/fast-crc32c`       | 2.0.0                   | Bundled  | `impls/js_crc32c.js`             |
+| `bufferutil`                  | 1.0.0–4.3.0             | Bundled  | `fallback.js`                    |
+| `@audc/bufferutil`            | 4.1.0-ac.1–4.1.0-ac.2   | Bundled  | `fallback.js`                    |
+| `utf-8-validate`              | 2.0.0–6.2.0             | Bundled  | `fallback.js`                    |
+| `crc-universal`               | 1.0.0–1.0.5             | Bundled  | `browser.js / fallback.js`       |
+| `crc32-universal`             | 1.0.1                   | Bundled  | `crc32.js`                       |
+| `keccak`                      | 1.0.0–3.0.4             | Bundled  | `js.js`                          |
+| `bigint-buffer`               | 0.1.0–1.1.5             | Adapter  | `Buffer`                         |
+| `@trufflesuite/bigint-buffer` | 1.1.6–1.1.10            | Adapter  | `Buffer`                         |
+| `@vekexasia/bigint-buffer2`   | 1.0.0–1.1.1             | Adapter  | `Uint8Array`                     |
+| `uuid`                        | 7.0.0-beta.0–14.0.3     | Bundled  | `Web Crypto`                     |
+| `@lukeed/csprng`              | 1.0.0–1.1.0             | Bundled  | `Web Crypto`                     |
+| `get-random-values`           | 1.0.0–5.0.1             | Adapter  | `crypto.getRandomValues`         |
+| `nanoid`                      | 0.1.0–2.1.11            | Adapter  | `nanoid(size)`                   |
+| `nanoid`                      | 3.1.17–6.0.2            | Bundled  | `Web Crypto`                     |
 
+- Fixed-width BigInt conversions keep the low bytes. `bigint-buffer` and its Truffle fork use the magnitude and `@vekexasia/bigint-buffer2` uses two’s complement.
 - `sse4_crc32` runs in software. Versions 1–5 expose the incremental `CRC32` class and 6–7 provide `fromStream`. The SDK adapters preserve version-specific behavior such as Base64 padding checks and string inputs.
 - `nanoid` 0–2 keeps its callable CommonJS API, default lengths and version-specific URL alphabet. Releases 3.1.17–3.3.0 use the production ESM build where available. The CommonJS entry in those releases has no automatic rule. Web Crypto limits each `getRandomValues` call to 65,536 bytes.
 - Enable `nodejs_compat` to provide global `Buffer` for the three `fast-crc32c` packages, `bufferutil` 1–2, `utf-8-validate` 2–3, `keccak`, `bigint-buffer` and `@trufflesuite/bigint-buffer`. `keccak` also needs Node built-ins used by `readable-stream` and `sse4_crc32` 6–7 needs `node:stream`. We test with compatibility date 2025-10-01. Set `nodeCompat: false` to report unmet requirements on other targets. Phinbel leaves Cloudflare settings unchanged.

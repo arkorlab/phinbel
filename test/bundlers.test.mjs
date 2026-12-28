@@ -449,7 +449,7 @@ test('webpack and Rspack preserve both module formats of the same installed vers
         { nodeCompat: false, onFinding: (row) => files.add(basename(row.replacement)) },
         { conditionNames: ['node', '...'] },
       );
-      assert.deepEqual(files, new Set(['browser.cjs.js', 'browser.esm.mjs']));
+      assert.deepEqual(files, new Set(['bigint2.cjs', 'bigint2.js']));
       const context = {};
       runInNewContext(code, context);
       assert.deepEqual(Array.from(context.result), ['js', 0x3412n]);
