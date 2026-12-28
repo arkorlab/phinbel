@@ -22,6 +22,8 @@ npx phinbel build src/worker.ts -o dist/worker.mjs --strict
 
 `check` はアプリを実行せずに、置換後の依存関係をメモリー上で解析します。`build` は ES モジュールを生成します。どちらも作業ディレクトリーの `phinbel.json` を読み込みます。`--strict` を指定すると設定ファイルのモードより優先されます。CLI は `events` などの組み込みモジュール名について、インストール済みの互換パッケージと `browser` 設定を先に確認します。明示的な `node:` の読み込みは実行環境に委ねます。デプロイは行いません。
 
+ビルドの失敗で依存経路を取得できなかった場合、CLI は必要に応じてメモリー上で再解析します。エラーと警告には初回の結果を使います。
+
 ## 置換の範囲
 
 | 対象                 | 選択する実装              |
@@ -61,7 +63,7 @@ export default {
 };
 ```
 
-Cloudflare 向けの本番サーバービルドで Next.js Adapter API の `modifyConfig` を拡張し、成果物の生成は Upwind に委ねます。Turbopack は React Server 用のエントリーも判定し、元のモジュール形式に合わせて ESM または CommonJS で置換先を読み込みます。上書きの対象は Turbopack が解決できる JavaScript または TypeScript のパッケージルートです。明示的な置換は Upwind の既定の外部化設定に優先します。アプリ側で `serverExternalPackages` に指定したパッケージを置換する場合は、その指定を外してください。外部化された親パッケージは必要に応じて `transpilePackages` に追加してください。
+Cloudflare 向けの本番サーバービルドで Next.js Adapter API の `modifyConfig` を拡張し、成果物の生成は Upwind に委ねます。Turbopack は React Server 用のエントリーも判定し、元のモジュール形式に合わせて ESM または CommonJS で置換先を読み込みます。上書きの対象は Turbopack が解決できる JavaScript または TypeScript のパッケージルートで、JSX と TSX にも対応します。明示的な置換は Upwind の既定の外部化設定に優先します。アプリ側で `serverExternalPackages` に指定したパッケージを置換する場合は、その指定を外してください。外部化された親パッケージは必要に応じて `transpilePackages` に追加してください。
 
 [詳しい設定と制約](README.md) · [バンドラー別のテスト](test/bundlers.test.mjs) · [貢献ガイド](CONTRIBUTING.md) · [脆弱性の報告](SECURITY.md)
 

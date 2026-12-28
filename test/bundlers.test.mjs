@@ -324,6 +324,16 @@ test('explicit overrides respect package export conditions', async (t) => {
     },
   );
 
+  await t.test('esbuild uses the browser mapping of a replacement package entry', async () => {
+    const manifest = { main: 'node.js', browser: { './node.js': './browser.js' } };
+    await install(root, 'mapped', manifest, {
+      'node.js': "throw new Error('Node-only implementation')",
+      'browser.js': "module.exports = 'browser'",
+    });
+    const source = "import value from 'original'; globalThis.result = value";
+    assert.equal(await run(builds.esbuild, source, { original: 'mapped' }), 'browser');
+  });
+
   await t.test('esbuild distinguishes import and require edges to the same package', async () => {
     const manifest = { exports: { import: './module.mjs', require: './module.cjs' } };
     await install(root, 'dual', manifest, {

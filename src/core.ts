@@ -131,11 +131,14 @@ function packageAt(file: string) {
 // Explicit replacements live in the application, even when the import came
 // from a nested dependency. Prefer Worker and browser exports over Node's.
 type ImportKind = 'import' | 'require';
+type EntryKind = ImportKind | (() => ImportKind);
 
 function workerResolver(kind: ImportKind) {
   return enhancedResolve.create.sync({
     conditionNames: ['workerd', 'worker', 'browser', 'module', kind, 'production'],
     mainFields: ['browser', 'module', 'main'],
+    // Object-form browser fields redirect individual files, including main.
+    aliasFields: ['browser'],
     extensions: ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.json'],
   });
 }
@@ -196,7 +199,7 @@ export function createResolver(options: Options = {}) {
     importer: string,
     resolved: string | undefined,
     pkg: ReturnType<typeof packageAt>,
-    kind?: ImportKind,
+    kind?: EntryKind,
   ) {
     const version = pkg?.version ?? 'unknown';
     function report(action: Finding['action'], reason: string, replacement?: string) {
@@ -226,7 +229,9 @@ export function createResolver(options: Options = {}) {
 
     const override = overrides.get(source);
     if (override) {
-      const target = resolveWorker(root, override, kind);
+      // A loader may need to parse the source to determine its module kind.
+      // Only request that analysis when selecting a replacement export.
+      const target = resolveWorker(root, override, typeof kind === 'function' ? kind() : kind);
       if (!target || !isAbsolute(target) || target === resolved) {
         throw new Error(
           '[phinbel] Cannot replace ' + source + ' with ' + override + ' from ' + root,
@@ -269,7 +274,7 @@ export function createResolver(options: Options = {}) {
   }
 
   // Loader integrations receive the already-selected file instead of an import.
-  function resolveEntry(file: string, kind?: ImportKind) {
+  function resolveEntry(file: string, kind?: EntryKind) {
     const pkg = packageAt(file);
     if (!pkg || !has(pkg.name)) return;
     if (overrides.has(pkg.name) || unsupported.has(pkg.name)) {

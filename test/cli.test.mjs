@@ -201,6 +201,30 @@ test('strict check follows the replacement graph and skips the unbundleable orig
   assert.deepEqual(row.trail, ['index.js', 'shim.cjs']);
 });
 
+test('failed check and strict build retain importer trails through a replacement', (t) => {
+  const { root, add, run } = project(t);
+  add('index.js', "import './route.js'");
+  add('route.js', "import 'consumer'");
+  add('node_modules/consumer/package.json', '{"name":"consumer","main":"index.cjs"}');
+  add('node_modules/consumer/index.cjs', "module.exports = require('legacy')");
+  add('phinbel.json', '{"overrides":{"legacy":"./shim.cjs"}}');
+  add('shim.cjs', "module.exports = require('better-sqlite3')");
+  add('node_modules/better-sqlite3/package.json', '{"name":"better-sqlite3","main":"index.cjs"}');
+  add('node_modules/better-sqlite3/index.cjs', "module.exports = require('./missing.node')");
+
+  for (const args of [['check'], ['build', 'index.js', '--strict', '-o', 'out.mjs']]) {
+    const report = JSON.parse(run(1, ...args, '--json'));
+    assert.equal(report.findings.length, 2);
+    const row = report.findings.find((item) => item.source === 'better-sqlite3');
+    assert.deepEqual(
+      row.trail.map((path) => path.split(sep).join('/')),
+      ['index.js', 'route.js', 'node_modules/consumer/index.cjs', 'shim.cjs'],
+    );
+    assert.match(report.errors.join(' '), args[0] === 'check' ? /missing\.node/ : /better-sqlite3/);
+  }
+  assert.equal(existsSync(join(root, 'out.mjs')), false);
+});
+
 test('--strict overrides audit mode consistently for check and build', (t) => {
   const { root, add, run } = project(t);
   add('index.js', "import 'legacy'");

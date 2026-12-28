@@ -77,17 +77,35 @@ const workerBuiltins: Plugin = {
   },
 };
 
+type Parents = Map<string, string | undefined>;
+
+// A rejected build has no metafile. On the diagnostic retry, remember the
+// first incoming edge before esbuild loads each file, even if loading fails.
+function recordParents(parents: Parents): Plugin {
+  return {
+    name: 'phinbel-diagnostic-trails',
+    setup(ctx) {
+      const probe = Symbol('phinbel-trace');
+      ctx.onResolve({ filter: /.*/ }, async ({ path, pluginData, ...context }) => {
+        // Skip nested resolver probes from this plugin, Phinbel and workerBuiltins.
+        if (pluginData !== undefined) return;
+        const result = await ctx.resolve(path, { ...context, pluginData: probe });
+        if (result.namespace === 'file' && !result.external && !parents.has(result.path)) {
+          parents.set(result.path, context.importer || undefined);
+        }
+        return result;
+      });
+    },
+  };
+}
+
 // Traverse the actual bundle graph once. A single shortest path per input
 // avoids exponential output for shared dependencies and handles cycles.
-function traces(meta: Metafile | undefined, entry: string) {
-  const entryPoint = Object.values(meta?.outputs ?? {}).find(
-    (output) => output.entryPoint,
-  )?.entryPoint;
+function bundleParents(meta: Metafile, entry: string): Parents {
+  const entryPoint = Object.values(meta.outputs).find((output) => output.entryPoint)?.entryPoint;
   const root = resolve(entryPoint ?? entry);
   const parents = new Map<string, string | undefined>([[root, undefined]]);
-  const inputs = new Map(
-    Object.entries(meta?.inputs ?? {}).map(([path, info]) => [resolve(path), info]),
-  );
+  const inputs = new Map(Object.entries(meta.inputs).map(([path, info]) => [resolve(path), info]));
   for (const path of parents.keys()) {
     for (const edge of inputs.get(path)?.imports ?? []) {
       if (edge.external) continue;
@@ -95,6 +113,10 @@ function traces(meta: Metafile | undefined, entry: string) {
       if (!parents.has(child)) parents.set(child, path);
     }
   }
+  return parents;
+}
+
+function traces(parents: Parents) {
   return (finding: Finding) => {
     const trail: string[] = [];
     let path: string | undefined = resolve(finding.importer);
@@ -143,14 +165,14 @@ async function main() {
   const config = readConfig(values.config);
   const mode = values.strict ? 'strict' : (config.mode ?? 'safe');
   const findings: Finding[] = [];
-  let metafile: Metafile | undefined;
+  let parents: Parents = new Map();
   let warnings: string[] = [];
   let errors: string[] = [];
-  try {
+  async function bundle(diagnostics?: Plugin) {
     const { phinbel } = await import('./index.js');
-    const result = await build({
+    return build({
       entryPoints: [resolve(entry)],
-      ...(checking ? { write: false, outdir: '.phinbel-check' } : { outfile }),
+      ...(checking || diagnostics ? { write: false, outdir: '.phinbel-check' } : { outfile }),
       format: 'esm',
       platform: 'browser',
       target: 'es2022',
@@ -159,19 +181,29 @@ async function main() {
       metafile: true,
       logLevel: 'silent',
       plugins: [
+        ...(diagnostics ? [diagnostics] : []),
         phinbel.esbuild({
           ...config,
           // Trace the same graph as build but defer strict failures until we
           // have all findings and their importer paths.
           mode: checking && mode === 'strict' ? 'safe' : mode,
-          onFinding: (finding) => findings.push(finding),
+          onFinding: (finding) => {
+            if (!diagnostics) findings.push(finding);
+          },
         }),
         workerBuiltins,
       ],
     });
-    metafile = result.metafile;
+  }
+  try {
+    const result = await bundle();
+    parents = bundleParents(result.metafile, entry);
     warnings = format(result.warnings, 'warning');
   } catch (error) {
+    if (findings.some((finding) => finding.importer !== resolve(entry))) {
+      // Reproduce the graph in memory, retaining only the original diagnostics.
+      await bundle(recordParents(parents)).catch(() => {});
+    }
     if (error instanceof Error && 'errors' in error && Array.isArray(error.errors)) {
       errors = error.errors.length ? format(error.errors, 'error') : [message(error)];
       if ('warnings' in error && Array.isArray(error.warnings))
@@ -182,7 +214,7 @@ async function main() {
   }
 
   const rows = findings
-    .map(traces(metafile, entry))
+    .map(traces(parents))
     .sort((a, b) => a.importer.localeCompare(b.importer) || a.source.localeCompare(b.source));
   if (mode === 'strict' && rows.some((row) => row.action === 'unsupported') && !errors.length) {
     errors.push('Unsupported dependency detected in strict mode');

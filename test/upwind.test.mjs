@@ -64,6 +64,7 @@ test('Turbopack skips excluded subpaths before validating active overrides', asy
 const esmOverrides = {
   'server-dep': './server.cjs',
   'named-dep': './named.mjs',
+  'typed-cjs': './invoke.cjs',
   redis: './worker.mjs',
 };
 const turboGlob = (source) => `**/node_modules/${source}/**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx}`;
@@ -119,7 +120,19 @@ async function esmFixture(root) {
       main: 'index.js',
     }),
   );
-  await writeFile(join(named, 'index.js'), "export const value = 'missed'");
+  await writeFile(join(named, 'index.js'), 'export function value() { return <div>missed</div> }');
+  await writeFile(
+    join(named, 'child.js'),
+    "export const child = 'child'; export function View() { return <div>child</div> }",
+  );
+  const cjs = join(root, 'node_modules/typed-cjs');
+  await mkdir(cjs, { recursive: true });
+  await writeFile(
+    join(cjs, 'package.json'),
+    JSON.stringify({ name: 'typed-cjs', main: 'index.ts' }),
+  );
+  await writeFile(join(cjs, 'index.ts'), "module.exports = (): string => 'missed'");
+  await writeFile(join(root, 'invoke.cjs'), "module.exports = () => 'invoked'");
   await writeFile(join(root, 'named.mjs'), "export const value = 'named'");
 }
 
@@ -147,6 +160,36 @@ test('Turbopack forwards default and named-only ES module exports without touchi
     );
     await writeFile(resourcePath, forwarder);
     assert.deepEqual({ ...(await import(pathToFileURL(resourcePath).href)) }, expected);
+  }
+});
+
+test('Turbopack normalizes JSX roots, skips subpaths and preserves TS CommonJS calls', async (t) => {
+  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
+  const root = await mkdtemp(join(process.cwd(), 'upwind-fixture-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await esmFixture(root);
+  const config = await withPhinbel(
+    { name: 'host' },
+    { root, overrides: esmOverrides },
+  ).modifyConfig({}, context);
+  function transform(source, file, contents) {
+    const [entry] = config.turbopack.rules[turboGlob(source)].loaders;
+    const resourcePath = join(root, 'node_modules', source, file);
+    return require(entry.loader).call({ resourcePath, getOptions: () => entry.options }, contents);
+  }
+  const jsx = await readFile(join(root, 'node_modules/named-dep/child.js'), 'utf8');
+  assert.equal(transform('named-dep', 'child.js', jsx), jsx);
+  // A subpath can contain syntax that a different project loader handles.
+  assert.equal(transform('named-dep', 'child.js', '@unparsed'), '@unparsed');
+  const dir = join(root, 'node_modules/typed-cjs');
+  for (const [name, source] of [
+    ['assignment', "module.exports = (): string => 'missed'"],
+    ['export-equals', "const fn = (): string => 'missed'; export = fn"],
+  ]) {
+    const output = transform('typed-cjs', 'index.ts', source);
+    const js = join(dir, name + '.cjs');
+    await writeFile(js, output);
+    assert.equal(require(js)(), 'invoked');
   }
 });
 
@@ -324,11 +367,13 @@ for (const bundler of ['turbopack', 'webpack']) {
       import server from 'server-dep'
       import extra from 'server-dep/extra'
       import { value } from 'named-dep'
+      import { child } from 'named-dep/child.js'
+      import invoke from 'typed-cjs'
       import { client } from 'redis'
       import { helper } from 'redis/helper'
       export const dynamic = 'force-static'
       export function GET() {
-        return new Response([pair[0].calculate('123456789').toString(16), pair[1], server, value, extra, client, helper].join(':'))
+        return new Response([pair[0].calculate('123456789').toString(16), pair[1], server, value, extra, client, helper, child, invoke()].join(':'))
       }
     `,
       );
@@ -359,7 +404,7 @@ for (const bundler of ['turbopack', 'webpack']) {
       assert.ok(body, 'Next.js generated the checksum route');
       assert.equal(
         await readFile(join(server, body), 'utf8'),
-        'e3069283:override:server:named:extra:worker:helper',
+        'e3069283:override:server:named:extra:worker:helper:child:invoked',
       );
       const bundle = JSON.parse(await readFile(join(root, '.arkor/bundle.json'), 'utf8'));
       assert.ok(Object.keys(bundle.functions).length);
