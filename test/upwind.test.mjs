@@ -476,7 +476,7 @@ async function checkClientPage(root) {
 
 // Cache Components is incompatible with the Edge runtime in the route fixture.
 test(
-  'next build --turbopack preserves client boundaries and rewrites next-js and extensionless entries',
+  'next build --turbopack preserves client boundaries and rewrites conditional and extensionless entries',
   {
     skip: process.env.PHINBEL_UPWIND_E2E !== '1',
     timeout: 240_000,
@@ -490,26 +490,34 @@ test(
         import Widget from 'client-widget'
         import condition from 'condition-probe'
         import value from 'conditional-dep'
+        import bundled from 'module-probe'
+        import selected from 'module-dep'
         import extension from 'extension-probe'
         import entry from 'extension-dep'
         import sibling from 'extension-dep/helper.js'
         export default function Page() {
           return <main>
             <Widget /><p>{condition}</p><p>{value}</p>
+            <p>{bundled}</p><p>{selected}</p>
             <p>{extension}</p><p>{entry}</p><p>{sibling}</p>
           </main>
         }
       `,
     );
-    // The unmodified probe proves Next selected the next-js branch.
-    for (const name of ['conditional-dep', 'condition-probe']) {
+    // Each control package proves that Next selected the branch in question.
+    for (const [name, condition] of [
+      ['conditional-dep', 'next-js'],
+      ['condition-probe', 'next-js'],
+      ['module-dep', 'module'],
+      ['module-probe', 'module'],
+    ]) {
       const dir = join(root, 'node_modules', name);
       await mkdir(dir);
       await writeFile(
         join(dir, 'package.json'),
-        JSON.stringify({ name, exports: { 'next-js': './next.mjs', default: './default.mjs' } }),
+        JSON.stringify({ name, exports: { [condition]: './next.mjs', default: './default.mjs' } }),
       );
-      await writeFile(join(dir, 'next.mjs'), `export default '${name}-next-js'`);
+      await writeFile(join(dir, 'next.mjs'), `export default '${name}-${condition}'`);
       await writeFile(join(dir, 'default.mjs'), `export default '${name}-default'`);
     }
     // Next transpiles both packages, but Phinbel only overrides extension-dep.
@@ -522,6 +530,7 @@ test(
     }
     await writeFile(join(root, 'node_modules/extension-dep/helper.js'), "export default 'helper'");
     await writeFile(join(root, 'worker.mjs'), "export default 'worker-override'");
+    await writeFile(join(root, 'bundled.mjs'), "export default 'module-override'");
     await writeFile(join(root, 'extension.mjs'), "export default 'extension-override'");
     await buildNext(
       t,
@@ -531,17 +540,19 @@ test(
         'client-widget': './widget.js',
         'conditional-dep': './worker.mjs',
         'extension-dep': './extension.mjs',
+        'module-dep': './bundled.mjs',
       },
       {
         cacheComponents: true,
         partialPrefetching: true,
-        transpilePackages: ['extension-probe'],
+        transpilePackages: ['extension-probe', 'module-probe'],
       },
     );
     const html = await checkClientPage(root);
     assert.match(html, /<p>condition-probe-next-js<\/p>/);
     assert.match(html, /<p>worker-override<\/p>/);
     assert.doesNotMatch(html, /conditional-dep-(next-js|default)/);
+    assert.match(html, /<p>module-probe-module<\/p><p>module-override<\/p>/);
     assert.match(html, /<p>extension-probe-ts<\/p>/);
     assert.match(html, /<p>extension-override<\/p><p>helper<\/p>/);
   },

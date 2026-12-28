@@ -213,9 +213,13 @@ const nextExtensions = ['.tsx', '.ts', '.jsx', '.js', '.mjs', '.node', '.json'];
 
 function serverResolvers(extensions: string[]) {
   function probe(kind: ImportKind, ...conditions: string[]) {
+    const edge = conditions.includes('edge-light');
     return fileResolver({
-      conditionNames: [...conditions, kind, 'production'],
-      mainFields: kind === 'require' ? ['main', 'module'] : ['module', 'main'],
+      // "module" is both an active export condition and a legacy entry
+      // field in Turbopack. Edge also enables browser mappings.
+      conditionNames: [...conditions, kind, 'module', 'production'],
+      mainFields: edge ? ['browser', 'module', 'main'] : ['module', 'main'],
+      aliasFields: edge ? ['browser'] : [],
       extensions,
     });
   }
@@ -224,8 +228,8 @@ function serverResolvers(extensions: string[]) {
   const ordinary = kinds.flatMap((kind) => [
     probe(kind, 'node'),
     probe(kind, 'react-server', 'node'),
-    probe(kind, 'edge-light'),
-    probe(kind, 'react-server', 'edge-light'),
+    probe(kind, 'edge-light', 'browser'),
+    probe(kind, 'react-server', 'edge-light', 'browser'),
   ]);
   // Cache Components adds next-js on eligible Node routes only.
   const cached = [
@@ -378,9 +382,8 @@ export function createResolver(options: Options = {}) {
         }
       });
       if (!isEntry) {
-        // A tsconfig can make a .js request select a .ts source. Ask the
-        // host to verify the actual entry instead of guessing from the stem.
-        if (!/\.[cm]?tsx?$/.test(file)) return;
+        // A project alias or tsconfig can select a different entry. Allow
+        // any source format when the host confirms this exact root file.
         return context.resolveRoot?.(pkg.dir, pkg.source).then(
           (selected) => (selected === file ? select() : undefined),
           () => undefined,

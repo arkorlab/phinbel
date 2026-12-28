@@ -143,3 +143,29 @@ test('Turbopack must confirm an explicit .js entry resolves to its TypeScript si
   assert.equal(await transform('entry.ts', source, host('entry.js')), source);
   assert.equal(await transform('helper.ts', source, host('entry.ts')), source);
 });
+
+test('Turbopack recognizes module in exports independently of the legacy module field', async (t) => {
+  const { dir, loader } = await fixture(t, {
+    exports: { module: './bundled.mjs', default: './node.cjs' },
+  });
+  const source = "export default 'original'";
+  await writeFile(join(dir, 'bundled.mjs'), source);
+  await writeFile(join(dir, 'node.cjs'), "module.exports = 'node'");
+  const replace = await loader(false);
+  assert.match(replace('bundled.mjs', source), /worker\.mjs/);
+});
+
+test('Turbopack can verify a JavaScript root selected by the host', async (t) => {
+  const { dir, loader } = await fixture(t, { main: 'index.js' });
+  const source = "export default 'original'";
+  for (const file of ['index.js', 'custom.mjs', 'child.mjs'])
+    await writeFile(join(dir, file), source);
+  const replace = await loader(false);
+  const host = () => async () => join(dir, 'custom.mjs');
+  assert.match(await replace('custom.mjs', source, host), /worker\.mjs/);
+  assert.equal(await replace('child.mjs', source, host), source);
+  const unmatched = () => async () => {
+    throw new Error('no matching export');
+  };
+  assert.equal(await replace('child.mjs', source, unmatched), source);
+});
