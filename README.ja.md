@@ -82,17 +82,18 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 | `@trufflesuite/bigint-buffer` | 1.1.6–1.1.10            | アダプター     | `Buffer`                         |
 | `@vekexasia/bigint-buffer2`   | 1.0.0–1.1.1             | アダプター     | `Uint8Array`                     |
 | `uuid`                        | 7.0.0-beta.0–14.0.3     | 同梱           | `Web Crypto`                     |
-| `@lukeed/csprng`              | 1.0.0–1.1.0             | 同梱           | `Web Crypto`                     |
+| `@lukeed/csprng`              | 1.0.0–1.1.0             | アダプター     | `random(size)` → `Buffer`        |
 | `get-random-values`           | 1.0.0–5.0.1             | アダプター     | `crypto.getRandomValues`         |
 | `nanoid`                      | 0.1.0–2.1.11            | アダプター     | `nanoid(size)`                   |
 | `nanoid`                      | 3.0.0–3.3.0             | アダプター     | 旧版の生成関数                   |
 | `nanoid`                      | 3.1.17–6.0.2            | 同梱           | `Web Crypto`                     |
 
+- `@lukeed/csprng` の Node.js 向けエントリーと `bigint-buffer` および Truffle 版は、実行環境に `Buffer` がなければアダプター内の互換実装を使って `Buffer` を返します。`@lukeed/csprng` のブラウザー向けエントリーはそのまま使います。
 - 固定幅の BigInt 変換では下位バイトを残します。`bigint-buffer` と Truffle 版は絶対値、`@vekexasia/bigint-buffer2` は2の補数を使います。
 - `sse4_crc32` はソフトウェアで計算します。1〜5 系は逐次更新用の `CRC32` クラス、6〜7 系は `fromStream` に対応します。
-- AWS SDK と Smithy のアダプターは Base64 のパディング検査や文字列入力の扱いをバージョンに合わせます。UTF-8 の先頭の BOM はブラウザー向けでは取り除き、Node.js 向けでは残します。どちらを使うかはバンドラーの `browser` マッピングとエクスポート条件に従います。
+- AWS SDK と Smithy のアダプターは Base64 のパディング検査や文字列入力の扱いをバージョンに合わせます。UTF-8 の先頭の BOM はブラウザー向けでは取り除き、Node.js 向けでは残します。どちらを使うかはバンドラーの `browser` マッピングとエクスポート条件に従います。Smithy 4.3 以降では、依存先の `@smithy/core` が 3.27.0 以上なら `toUint8Array` は入力の `Uint8Array` をそのまま返します。
 - `nanoid` 0〜2 系では関数を直接呼び出す CommonJS API、既定の長さ、ID に使う記号を維持します。3.0.0〜3.3.0 では同梱の本番用 ESM ファイルが使える場合は優先します。その他のエントリーではアダプターが各版の `urlAlphabet` と、3.3 未満で生成関数の作成時に長さを固定する挙動を維持します。3.1.14 は公開版の `exports` が不正で解決できないため対象外です。Web Crypto の `getRandomValues` は1回につき 65,536 バイトまでです。
-- `fast-crc32c` の3パッケージ、`bufferutil` 1〜2 系、`utf-8-validate` 2〜3 系、`keccak`、`bigint-buffer`、`@trufflesuite/bigint-buffer` はグローバルの `Buffer` を使うため、`nodejs_compat` を有効にしてください。`keccak` は `readable-stream` が使う Node.js 組み込みモジュール、`sse4_crc32` 6〜7 系は `node:stream` も必要です。互換性日付を 2025-10-01 として検証しています。互換機能がない環境では `nodeCompat: false` で要件を満たさない場合に報告します。Workers 側の設定は変更しません。
+- `fast-crc32c` の3パッケージ、`bufferutil` 1〜2 系、`utf-8-validate` 2〜3 系、`keccak` はグローバルの `Buffer` を使うため、`nodejs_compat` を有効にしてください。`keccak` は `readable-stream` が使う Node.js 組み込みモジュール、`sse4_crc32` 6〜7 系は `node:stream` も必要です。互換性日付を 2025-10-01 として検証しています。互換機能がない環境では `nodeCompat: false` で要件を満たさない場合に報告します。Workers 側の設定は変更しません。
 
 `bcrypt`、`better-sqlite3`、`sharp` は要確認として報告します。未登録のパッケージはそのまま通します。実際に Worker にリクエストを送り、利用する API の動作を確認してください。
 

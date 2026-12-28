@@ -391,6 +391,44 @@ test('ID generators and SDK helpers run without Node built-ins or Phinbel option
   });
 });
 
+test('Node entries retain Buffer methods in Workers with and without nodejs_compat', async () => {
+  const result = await build({
+    stdin: {
+      resolveDir: import.meta.dirname,
+      contents: `
+        import {random} from '@lukeed/csprng'
+        const {random: commonjs} = require('@lukeed/csprng')
+        const {toBufferBE} = require('@trufflesuite/bigint-buffer')
+        import {toUint8Array} from '@smithy/util-utf8'
+        export default {fetch() {
+          const bytes = random(16)
+          const id = toBufferBE(0x1234n, 3)
+          return Response.json([
+            /^[0-9a-f]{32}$/.test(bytes.toString('hex')),
+            commonjs(65537).length, id.toString('hex'),
+            toUint8Array(id) === id,
+            globalThis.Buffer?.isBuffer(bytes) ?? null,
+            globalThis.Buffer?.isBuffer(id) ?? null,
+          ])
+        }}
+      `,
+    },
+    platform: 'neutral',
+    conditions: ['workerd', 'node'],
+    mainFields: ['main'],
+    bundle: true,
+    format: 'esm',
+    write: false,
+    plugins: [phinbel.esbuild()],
+  });
+  for (const native of [true, null]) {
+    assert.deepEqual(await request(result.outputFiles[0].text, native ? undefined : []), {
+      status: 200,
+      body: JSON.stringify([true, 65537, '001234', true, native, native]),
+    });
+  }
+});
+
 test('SDK UTF-8 adapters match the host decoder for BOM-prefixed JSON', async () => {
   const options = {
     stdin: {

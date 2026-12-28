@@ -91,6 +91,40 @@ test('each nested version selects only its own entries and respects runtime requ
   }
 });
 
+test('Smithy uses the serde version installed beside each copy of util-utf8', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'phinbel-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const resolver = createResolver({ root });
+  const name = '@smithy/util-utf8';
+  const rows = rules.filter((r) => r.name === name && r.version === '4.3.0');
+  assert.equal(rows.length, 2);
+  for (const version of ['3.24.0', '3.26.0', '3.27.0', '3.44.0']) {
+    const modules = join(root, version, 'node_modules');
+    const pkg = join(modules, name);
+    const core = join(modules, '@smithy/core');
+    await mkdir(pkg, { recursive: true });
+    await mkdir(core);
+    await writeFile(join(pkg, 'package.json'), JSON.stringify({ name, version: '4.3.0' }));
+    const manifest = join(core, 'package.json');
+    await writeFile(manifest, JSON.stringify({ name: '@smithy/core', version }));
+    for (const row of rows) {
+      const file = join(pkg, row.entry);
+      const dependencies = { fileDependencies: new Set() };
+      const target = resolver.resolve(name, importer, file, undefined, dependencies);
+      assert.ok(dependencies.fileDependencies.has(manifest));
+      assert.equal(resolver.resolveEntry(file), target);
+      const { toUint8Array } = require(target);
+      const bytes = Buffer.of(1, 2, 3, 4).subarray(1, 3);
+      const view = toUint8Array(bytes);
+      const preserves = version === '3.27.0' || version === '3.44.0';
+      assert.equal(view === bytes, preserves);
+      assert.equal(Buffer.isBuffer(view), preserves);
+      assert.equal(view.buffer, bytes.buffer);
+      assert.deepEqual([...view], [2, 3]);
+    }
+  }
+});
+
 test('built-in dependencies and adapters are independent of the application root', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'phinbel-'));
   t.after(() => rm(root, { recursive: true, force: true }));

@@ -11,6 +11,8 @@ interface RuleGroup {
   /** Relative to the source package, a Phinbel dependency, or a shipped adapter. */
   strategy: 'bundled' | 'package' | 'adapter';
   replacement: string;
+  /** Some entries delegate their API to a separately versioned dependency. */
+  variant?: { dependency: string; versions: readonly string[]; replacement: string };
   needsBuffer: boolean;
   needsStream?: boolean;
   reason: string;
@@ -57,7 +59,7 @@ function bigint(name: string, versions: string[], legacy = false, dir = 'dist'):
     entry: dir + '/' + file,
     strategy: 'adapter',
     replacement: legacy ? 'adapters/bigint-legacy.cjs' : 'adapters/bigint-buffer.cjs',
-    needsBuffer: true,
+    needsBuffer: false,
     reason: 'Keep the low bytes of the magnitude when writing a fixed-width Buffer.',
   }));
 }
@@ -96,10 +98,10 @@ const randomValues = {
 
 const csprng = {
   name: '@lukeed/csprng',
-  strategy: 'bundled',
+  strategy: 'adapter',
   versions: ['1.0.0', '1.0.1', '1.1.0'],
   needsBuffer: false,
-  reason: 'Select the Web Crypto random byte generator for the original module format.',
+  reason: 'Fill a Buffer with Web Crypto while preserving the Node randomBytes API.',
 } as const;
 
 const nanoid = {
@@ -431,8 +433,8 @@ export const ruleGroups: readonly RuleGroup[] = [
   { ...bigint2, entry: 'dist/node.cjs.js', replacement: 'adapters/bigint2.cjs' },
   { ...bigint2, entry: 'dist/node.esm.mjs', replacement: 'adapters/bigint2.js' },
   { ...bigint2, entry: 'dist/browser.esm.mjs', replacement: 'adapters/bigint2.js' },
-  { ...csprng, entry: 'node/index.js', replacement: 'browser/index.js' },
-  { ...csprng, entry: 'node/index.mjs', replacement: 'browser/index.mjs' },
+  { ...csprng, entry: 'node/index.js', replacement: 'adapters/csprng.cjs' },
+  { ...csprng, entry: 'node/index.mjs', replacement: 'adapters/csprng.js' },
   {
     ...randomValues,
     versions: ['1.0.0', '1.0.1', '1.1.0', '1.1.1'],
@@ -570,7 +572,14 @@ export const ruleGroups: readonly RuleGroup[] = [
     '@smithy/util-utf8',
     [...patches('4.3', 0, 7), ...patches('4.4', 0, 16), ...patches('4.5', 0, 2)],
     'utf8-serde',
-  ),
+  ).map((rule) => ({
+    ...rule,
+    variant: {
+      dependency: '@smithy/core',
+      versions: [...patches('3.24', 0, 7), '3.25.0', '3.25.1', '3.26.0'],
+      replacement: rule.replacement.replace('utf8-serde.', 'utf8-serde-view.'),
+    },
+  })),
   ...encoding(
     '@smithy/util-base64',
     [

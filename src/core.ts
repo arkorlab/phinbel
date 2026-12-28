@@ -344,13 +344,23 @@ export function createResolver(options: Options = {}) {
       );
     }
     if (rule.strategy === 'bundled' && entry === rule.replacement) return;
+    // Resolve a delegated API from the package using it. Two copies of
+    // the same entry can rely on different versions of that dependency.
+    let replacement = rule.replacement;
+    if (rule.variant) {
+      const { dependency, versions } = rule.variant;
+      const manifest = lookup(dependency + '/package.json', resolved);
+      const provider = manifest && packageAt(manifest, dependencies);
+      if (provider && provider.name === dependency && versions.includes(provider.version))
+        replacement = rule.variant.replacement;
+    }
     // Built-in replacements travel with Phinbel. Never resolve these from an
     // application root or install anything while traversing the module graph.
     const target =
       rule.strategy === 'package'
-        ? lookup(rule.replacement, import.meta.filename)
-        : join(rule.strategy === 'adapter' ? import.meta.dirname : pkg.dir, rule.replacement);
-    if (!target) return report('unsupported', 'Missing Phinbel dependency: ' + rule.replacement);
+        ? lookup(replacement, import.meta.filename)
+        : join(rule.strategy === 'adapter' ? import.meta.dirname : pkg.dir, replacement);
+    if (!target) return report('unsupported', 'Missing Phinbel dependency: ' + replacement);
     if (!statSync(target, { throwIfNoEntry: false })?.isFile()) {
       dependencies?.missingDependencies?.add(target);
       return report('unsupported', 'Expected fallback is missing: ' + rule.replacement);

@@ -88,12 +88,19 @@ async function exercise(name, version, entry, api) {
       equal(be(-0x12345n, 1)[0], name === '@vekexasia/bigint-buffer2' ? 187 : 69);
       const bytes = le(0x1234n, 4);
       equal(bytes.join(','), '52,18,0,0');
+      if (name !== '@vekexasia/bigint-buffer2') equal(bytes.toString('hex'), '34120000');
       equal((api.toBigIntLE ?? api.LEToBigInt)(bytes), 0x1234n);
       break;
     }
-    case '@lukeed/csprng':
-      equal(api.random(17).byteLength, 17);
+    case '@lukeed/csprng': {
+      const bytes = api.random(17);
+      equal(bytes.byteLength, 17);
+      equal(/^[0-9a-f]{34}$/.test(bytes.toString('hex')), true);
+      if (globalThis.Buffer) equal(Buffer.isBuffer(bytes), true);
+      equal(api.random(65537).byteLength, 65537);
+      throws(() => api.random(-1), RangeError);
       break;
+    }
     case 'get-random-values': {
       const view = new Uint8Array(32);
       const result = api(view);
@@ -138,8 +145,10 @@ async function exercise(name, version, entry, api) {
       const serde = name === '@smithy/util-utf8' && /^4\.[345]\./.test(version);
       const browser = serde || (name !== '@aws-sdk/util-utf8-node' && entry === 'dist-es/index.js');
       equal(api.toUtf8(api.fromUtf8('\ufeff☕')), browser ? '☕' : '\ufeff☕');
-      if (name !== '@aws-sdk/util-utf8-node')
+      if (name !== '@aws-sdk/util-utf8-node') {
         equal(api.toUint8Array('☕').join(','), '226,152,149');
+        equal(api.toUint8Array(data) === data, serde);
+      }
       break;
     }
     case '@aws-sdk/util-base64-node':
