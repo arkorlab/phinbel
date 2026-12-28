@@ -84,6 +84,7 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 | `bigint-buffer`               | 0.1.0–1.1.5             | Adapter  | `Buffer`                         |
 | `@trufflesuite/bigint-buffer` | 1.1.6–1.1.10            | Adapter  | `Buffer`                         |
 | `@vekexasia/bigint-buffer2`   | 1.0.0–1.1.1             | Adapter  | `Uint8Array`                     |
+| `uuid`                        | 1.4.0–3.4.0             | Adapter  | `uuid()`, `v1`, `v4`             |
 | `uuid`                        | 7.0.0-beta.0–14.0.3     | Bundled  | `Web Crypto`                     |
 | `@lukeed/csprng`              | 1.0.0–1.1.0             | Adapter  | `random(size)` → `Buffer`        |
 | `get-random-values`           | 1.0.0–5.0.1             | Adapter  | `crypto.getRandomValues`         |
@@ -92,6 +93,7 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 | `nanoid`                      | 3.1.17–6.0.2            | Bundled  | `Web Crypto`                     |
 
 - The Node entries of `@lukeed/csprng`, plus `bigint-buffer` and its Truffle fork, return a `Buffer`. Phinbel uses the runtime’s `Buffer` when present and a local shim otherwise. It leaves the browser entry of `@lukeed/csprng` unchanged.
+- `uuid` 1–3 keeps the callable root, `uuid('binary')`, output arrays and offsets. Versions 1–2 also expose `parse` and `unparse`. Direct subpaths such as `uuid/v4` remain outside the rule.
 - Fixed-width BigInt conversions keep the low bytes. `bigint-buffer` and its Truffle fork use the magnitude and `@vekexasia/bigint-buffer2` uses two’s complement.
 - `sse4_crc32` runs in software. Versions 1–5 expose the incremental `CRC32` class and 6–7 provide `fromStream`.
 - AWS SDK and Smithy adapters preserve each version’s Base64 padding checks and string input support. The browser UTF-8 decoder strips a leading byte order mark (BOM). The Node.js decoder preserves it. The bundler’s browser mappings and export conditions select the decoder. For Smithy 4.3+, `toUint8Array` preserves the input byte array starting with `@smithy/core` 3.27.0.

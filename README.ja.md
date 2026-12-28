@@ -81,6 +81,7 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 | `bigint-buffer`               | 0.1.0–1.1.5             | アダプター     | `Buffer`                         |
 | `@trufflesuite/bigint-buffer` | 1.1.6–1.1.10            | アダプター     | `Buffer`                         |
 | `@vekexasia/bigint-buffer2`   | 1.0.0–1.1.1             | アダプター     | `Uint8Array`                     |
+| `uuid`                        | 1.4.0–3.4.0             | アダプター     | `uuid()`, `v1`, `v4`             |
 | `uuid`                        | 7.0.0-beta.0–14.0.3     | 同梱           | `Web Crypto`                     |
 | `@lukeed/csprng`              | 1.0.0–1.1.0             | アダプター     | `random(size)` → `Buffer`        |
 | `get-random-values`           | 1.0.0–5.0.1             | アダプター     | `crypto.getRandomValues`         |
@@ -89,6 +90,7 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 | `nanoid`                      | 3.1.17–6.0.2            | 同梱           | `Web Crypto`                     |
 
 - `@lukeed/csprng` の Node.js 向けエントリーと `bigint-buffer` および Truffle 版は、実行環境に `Buffer` がなければアダプター内の互換実装を使って `Buffer` を返します。`@lukeed/csprng` のブラウザー向けエントリーはそのまま使います。
+- `uuid` 1〜3 系では `uuid()`、`uuid('binary')`、出力先の配列と書き込み位置の指定に対応します。1〜2 系では `parse` と `unparse` も使えます。`uuid/v4` などのサブパスは置換の対象外です。
 - 固定幅の BigInt 変換では下位バイトを残します。`bigint-buffer` と Truffle 版は絶対値、`@vekexasia/bigint-buffer2` は2の補数を使います。
 - `sse4_crc32` はソフトウェアで計算します。1〜5 系は逐次更新用の `CRC32` クラス、6〜7 系は `fromStream` に対応します。
 - AWS SDK と Smithy のアダプターは Base64 のパディング検査や文字列入力の扱いをバージョンに合わせます。UTF-8 の先頭の BOM はブラウザー向けでは取り除き、Node.js 向けでは残します。どちらを使うかはバンドラーの `browser` マッピングとエクスポート条件に従います。Smithy 4.3 以降では、依存先の `@smithy/core` が 3.27.0 以上なら `toUint8Array` は入力の `Uint8Array` をそのまま返します。

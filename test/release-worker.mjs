@@ -135,6 +135,25 @@ async function exercise(name, version, entry, api) {
       break;
     case 'uuid':
       equal(api.v4()[14], '4');
+      if (parseInt(version) < 7) {
+        equal(api, api.v4);
+        const bytes = api('binary');
+        equal(bytes.length, 16);
+        equal(bytes[6] >> 4, 4);
+        equal(
+          api.v1({ msecs: 12345, nsecs: 567, clockseq: 0x1234, node: [0, 1, 2, 3, 4, 5] }),
+          '1adcf4c7-1dd2-11b2-9234-000102030405',
+        );
+        if (version.startsWith('1.')) {
+          equal(api.BufferClass, version === '1.4.2' ? Array : (globalThis.Buffer ?? Array));
+          equal(bytes.constructor, api.BufferClass);
+        } else equal(Array.isArray(bytes), true);
+        if (parseInt(version) < 3) {
+          const id = api();
+          equal(api.unparse(api.parse(id)), id);
+        }
+        break;
+      }
       equal(api.v5('cloudflare.com', api.v5.DNS), '9c48b9a3-111b-562f-9a58-f48abcaef99e');
       break;
     case '@aws-sdk/util-utf8-node':

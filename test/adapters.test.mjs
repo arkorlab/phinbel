@@ -113,6 +113,36 @@ test('callable Nano ID releases retain lengths and alphabets without a Node rand
   assert.throws(() => two(-1), RangeError);
 });
 
+test('callable uuid roots preserve byte output, offsets and v1 clock state', () => {
+  for (const version of ['1.4.0', '1.4.2', '2.0.3', '3.0.0', '3.4.0']) {
+    const uuid = adapter('uuid', version);
+    const one = version.startsWith('1.');
+    assert.equal(uuid.v4, uuid);
+    assert.equal(uuid.BufferClass, one ? Buffer : undefined);
+    assert.equal(uuid('binary').constructor, one ? Buffer : Array);
+    const random = () => Uint8Array.from({ length: 16 }, (_, i) => i);
+    const v4 = '00010203-0405-4607-8809-0a0b0c0d0e0f';
+    assert.equal(uuid({ rng: random }), v4);
+    const target = new Array(18).fill(255);
+    assert.equal(uuid.v4({ random: random() }, target, 1), target);
+    assert.deepEqual(target, [255, 0, 1, 2, 3, 4, 5, 70, 7, 136, 9, 10, 11, 12, 13, 14, 15, 255]);
+    if (!version.startsWith('3.')) {
+      assert.equal(uuid.unparse(target, 1), v4);
+      const buf = Buffer.alloc(18, 255);
+      assert.equal(uuid.parse(v4.toUpperCase(), buf, 1), buf);
+      assert.deepEqual([...buf], target);
+      assert.equal(uuid.unparse(uuid.parse('abc')), 'ab000000-0000-0000-0000-000000000000');
+    } else assert.equal(uuid.parse, undefined);
+    const options = { msecs: 12345, nsecs: 567, clockseq: 0x1234, node: [0, 1, 2, 3, 4, 5] };
+    assert.equal(uuid.v1(options), '1adcf4c7-1dd2-11b2-9234-000102030405');
+    const buf = new Uint8Array(17);
+    assert.equal(uuid.v1({ msecs: 12345, node: options.node }, buf, 1), buf);
+    assert.equal(Buffer.from(buf).toString('hex'), '001adcf4c81dd211b29234000102030405');
+    assert.match(uuid.v1({ msecs: 12344 }), /-9235-/);
+    assert.throws(() => uuid.v1({ ...options, nsecs: 10000 }));
+  }
+});
+
 test('fixed-width adapters keep the low bytes with the native sign convention', async () => {
   const legacy = adapter('bigint-buffer', '0.1.2');
   assert.deepEqual(legacy.ToBEBuffer(0x1234n, 1), Buffer.of(0x34));

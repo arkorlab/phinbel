@@ -149,6 +149,13 @@ const uuid = {
   needsBuffer: false,
   reason: 'Use the package’s Web Crypto entry without importing Node crypto.',
 } as const;
+const uuidCallable = {
+  name: 'uuid',
+  entry: 'uuid.js',
+  strategy: 'adapter',
+  needsBuffer: false,
+  reason: 'Keep the callable uuid root, byte outputs and legacy v1 clock using Web Crypto.',
+} as const;
 const uuid7 = ['7.0.0-beta.0', ...patches('7.0', 0, 3), '7.0.2-beta.0'];
 const uuid8 = [
   '8.0.0-beta.0',
@@ -508,6 +515,16 @@ export const ruleGroups: readonly RuleGroup[] = [
     replacement: 'index.browser.js',
   },
   { ...nanoid, versions: nanoidDual, entry: 'index.cjs', replacement: 'index.browser.cjs' },
+  { ...uuidCallable, versions: ['1.4.0', '1.4.1'], replacement: 'adapters/uuid/1.cjs' },
+  { ...uuidCallable, versions: ['1.4.2'], replacement: 'adapters/uuid/1.4.2.cjs' },
+  { ...uuidCallable, versions: patches('2.0', 0, 3), replacement: 'adapters/uuid/2.cjs' },
+  { ...uuidCallable, versions: ['3.0.0'], replacement: 'adapters/uuid/3.cjs' },
+  {
+    ...uuidCallable,
+    versions: ['3.0.1', '3.1.0', '3.2.0', '3.2.1', '3.3.0', '3.3.2', '3.3.3', '3.4.0'],
+    entry: 'index.js',
+    replacement: 'adapters/uuid/3.cjs',
+  },
   {
     ...uuid,
     versions: [...uuid7, ...uuid8],

@@ -316,9 +316,10 @@ test('no-argument factories bundle package replacements and adapters through dep
       const {crc32c} = require('@node-rs/crc32')
       const {fromUtf8} = require('@aws-sdk/util-utf8-node')
       const {customAlphabet} = require('nanoid')
+      const uuid = require('uuid')
       module.exports = bytes => [
         crc32(bytes), crc32c(bytes.subarray(3), crc32c(bytes.subarray(0, 3))),
-        fromUtf8('☕')[0], customAlphabet('x', 4)(2)
+        fromUtf8('☕')[0], customAlphabet('x', 4)(2), uuid()[14], uuid.v1()[14]
       ]
     `,
     },
@@ -331,6 +332,12 @@ test('no-argument factories bundle package replacements and adapters through dep
       'index.js': "throw new Error('old Node entry')",
       'index.browser.js': "throw new Error('old browser entry')",
     },
+  );
+  await install(
+    consumer,
+    'uuid',
+    { version: '3.4.0' },
+    { 'index.js': "throw new Error('Node crypto')" },
   );
   const entry = join(root, 'worker.mjs');
   await writeFile(
@@ -356,6 +363,8 @@ test('no-argument factories bundle package replacements and adapters through dep
         0xe3069283,
         226,
         'xxxx',
+        '4',
+        '1',
         1826273797,
         '4piV',
         '☕',
