@@ -141,9 +141,13 @@ async function esmFixture(root) {
     JSON.stringify({
       name: 'named-dep',
       type: 'module',
-      main: 'index.js',
+      browser: 'browser.js',
+      module: 'index.js',
+      main: 'main.cjs',
     }),
   );
+  await writeFile(join(named, 'browser.js'), "export const value = 'browser'");
+  await writeFile(join(named, 'main.cjs'), "exports.value = 'main'");
   await writeFile(join(named, 'index.js'), 'export function value() { return <div>missed</div> }');
   await writeFile(
     join(named, 'child.js'),

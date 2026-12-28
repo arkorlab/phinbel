@@ -50,10 +50,12 @@ function readConfig(file?: string): Options {
 
 // An external require() in an ES module becomes a dynamic require shim that
 // cannot run on Workers. Bridge static CommonJS calls with a real ESM import.
-const workerBuiltins: Plugin = {
+const workerBuiltins = (nodeCompat = true): Plugin => ({
   name: 'phinbel-worker-builtins',
   setup(ctx) {
     const probe = Symbol('phinbel-browser-resolution');
+    const unavailable = (id: string) =>
+      `${id} is unavailable with nodeCompat: false. Enable nodejs_compat and set nodeCompat to true, or use a browser shim.`;
     ctx.onResolve({ filter: /^[a-z_]/ }, async ({ path, pluginData, ...context }) => {
       if (pluginData === probe) return;
       let id = path;
@@ -65,17 +67,26 @@ const workerBuiltins: Plugin = {
         if (!browser.errors.length) return;
         id = 'node:' + path;
       }
+      if (!nodeCompat && id.startsWith('node:')) {
+        // Preserve optional dependencies: throw only if a guarded call runs.
+        if (context.kind === 'require-call' || context.kind === 'dynamic-import')
+          return { path: id, namespace: 'phinbel-unavailable' };
+        return { errors: [{ text: unavailable(id) }] };
+      }
       return context.kind === 'require-call'
         ? { path: id, namespace: 'phinbel-builtin' }
         : { path: id, external: true };
     });
+    ctx.onLoad({ filter: /.*/, namespace: 'phinbel-unavailable' }, ({ path }) => ({
+      contents: `throw Object.assign(new Error(${JSON.stringify(unavailable(path))}), { code: 'MODULE_NOT_FOUND' })`,
+    }));
     ctx.onLoad({ filter: /.*/, namespace: 'phinbel-builtin' }, ({ path }) => {
       // Workers modules expose named exports. Node's default is its CommonJS API.
       const binding = path.startsWith('node:') ? 'value' : '* as value';
       return { contents: `import ${binding} from ${JSON.stringify(path)}; module.exports = value` };
     });
   },
-};
+});
 
 type Parents = Map<string, string | undefined>;
 
@@ -191,7 +202,7 @@ async function main() {
             if (!diagnostics) findings.push(finding);
           },
         }),
-        workerBuiltins,
+        workerBuiltins(config.nodeCompat),
       ],
     });
   }

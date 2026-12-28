@@ -73,8 +73,10 @@ npx phinbel build src/worker.ts -o dist/worker.mjs --strict
 ```
 
 - `check` builds the reachable graph in memory, following replacements, without executing the application. Omit the entry to look for `src/index` or `index` in JS or TS. The JSON report includes findings, one importer trail per finding, warnings and errors. If a build fails without a dependency graph, the CLI can make a second pass in memory to recover the trails. The reported diagnostics come from the original build.
-- `build` uses esbuild to write an ES module. It leaves Worker APIs and explicit `node:` imports for the runtime. For bare built-in names such as `events`, it first checks installed shims and browser mappings. It does not deploy, inject Wrangler polyfills or change your compatibility flags.
+- `build` uses esbuild to write an ES module. By default it leaves Worker APIs and explicit `node:` imports for the runtime. For bare built-in names such as `events`, it first checks installed shims and browser mappings. It does not deploy, inject Wrangler polyfills or change your compatibility flags.
 - Both accept `--config path.json`, `--json` and `--strict`. The flag `--strict` takes precedence over the configured mode for both commands. The default config is `phinbel.json` in the working directory. Exit codes are 0 for success, 1 for build or strict failures and 2 for invalid arguments or configuration.
+
+Set `nodeCompat: false` for a Worker without Node.js compatibility. The CLI rejects static ES imports of unavailable Node built-ins. A CommonJS `require()` or dynamic `import()` fails only when called, so a dependency can catch the error and load a JavaScript fallback. An unconditional call still fails at runtime.
 
 ### Configuration
 

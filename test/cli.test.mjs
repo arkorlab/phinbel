@@ -87,7 +87,7 @@ test('build bridges CommonJS Worker built-ins with ESM namespace imports', (t) =
   assert.doesNotMatch(code, /Dynamic require of/);
 });
 
-test('bare built-ins prefer browser shims in workerd without Node compatibility', async (t) => {
+test('workerd without Node compatibility uses browser shims and catches optional requires', async (t) => {
   const { Miniflare } = await import('miniflare');
   const { root, add, run } = project(t);
   add('phinbel.json', '{"nodeCompat":false}');
@@ -106,7 +106,15 @@ test('bare built-ins prefer browser shims in workerd without Node compatibility'
   add(
     'node_modules/consumer/index.cjs',
     `
-    module.exports = [require('events'), require('path'), Object.keys(require('fs')).length]
+    if (globalThis.useNode) require('node:fs')
+    let path
+    try {
+      path = require('node:path')
+    } catch (error) {
+      if (error.code !== 'MODULE_NOT_FOUND') throw error
+      path = require('path')
+    }
+    module.exports = [require('events'), path, Object.keys(require('fs')).length]
   `,
   );
   add('node_modules/consumer/browser.cjs', "module.exports = 'mapped'");
@@ -117,7 +125,7 @@ test('bare built-ins prefer browser shims in workerd without Node compatibility'
   add('node_modules/consumer/node_modules/events/index.cjs', "module.exports = 'installed'");
   run(0, 'build', 'worker.js', '-o', 'bundle.mjs');
   const contents = readFileSync(join(root, 'bundle.mjs'), 'utf8');
-  assert.doesNotMatch(contents, /node:(events|path|fs)/);
+  assert.doesNotMatch(contents, /from ["']node:/);
   const worker = new Miniflare({
     enableDevRegistry: false,
     workers: [
@@ -133,6 +141,15 @@ test('bare built-ins prefer browser shims in workerd without Node compatibility'
   t.after(() => worker.dispose());
   const response = await worker.dispatchFetch('https://example.test/');
   assert.deepEqual(await response.json(), ['installed', 'mapped', 0]);
+});
+
+test('static Node imports fail with instructions when Node compatibility is disabled', (t) => {
+  const { root, add, run } = project(t);
+  add('phinbel.json', '{"nodeCompat":false}');
+  add('worker.js', "import { basename } from 'node:path'; export default basename");
+  const result = JSON.parse(run(1, 'build', 'worker.js', '-o', 'bundle.mjs', '--json'));
+  assert.match(result.errors.join(' '), /node:path.*nodeCompat: false.*nodejs_compat/);
+  assert.equal(existsSync(join(root, 'bundle.mjs')), false);
 });
 
 test('config overrides work for nested imports and can be selected explicitly', async (t) => {

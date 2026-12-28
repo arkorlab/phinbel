@@ -17,7 +17,11 @@ interface HostResolver {
     context: string,
     request: string,
     dependencies: object,
-    callback: (error: Error | null, result?: string | false) => void,
+    callback: (
+      error: Error | null,
+      result?: string | false,
+      resource?: { path?: string | false; query?: string; fragment?: string },
+    ) => void,
   ): void;
 }
 
@@ -45,9 +49,12 @@ export const phinbel = createUnplugin<Options | undefined, false>((options = {},
     const importer = contextInfo.issuer;
     if (!importer || !resolver.has(request)) return;
     const original = await new Promise<string | null | false>((done) => {
-      host.resolve(contextInfo, context, request, dependencies, (error, path) => {
-        // false is an ignored module. A failed probe still permits an exact override.
-        done(error ? null : (path ?? null));
+      host.resolve(contextInfo, context, request, dependencies, (error, result, resource) => {
+        // The serialized result escapes literal hashes. Only the resource path
+        // is a filesystem path. Leave ignored and qualified imports to the host.
+        if (error) return done(null);
+        if (result === false || resource?.query || resource?.fragment) return done(false);
+        done(resource?.path ?? result ?? null);
       });
     });
     if (original === false) return;
@@ -58,7 +65,13 @@ export const phinbel = createUnplugin<Options | undefined, false>((options = {},
           ? 'import'
           : undefined;
     const target = resolver.resolve(request, importer, original, kind);
-    if (target) data.request = target;
+    if (target) {
+      // Both request parsers accept NUL escapes, even though Rspack serializes
+      // resolver results with a zero-width space. enhanced-resolve already
+      // encodes explicit overrides and preserves their query and fragment.
+      const encoded = options.overrides && Object.hasOwn(options.overrides, request);
+      data.request = encoded ? target : target.replaceAll('#', '\0#');
+    }
   }
 
   if (meta.framework === 'webpack' || meta.framework === 'rspack' || meta.framework === 'rsbuild') {

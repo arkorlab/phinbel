@@ -195,6 +195,9 @@ const resolveServerEntries = [
 ].map((conditions) =>
   enhancedResolve.create.sync({
     conditionNames: [...conditions, 'production'],
+    // A Next.js server entry may be the module field even when Worker
+    // probes choose browser and Node's require resolver chooses main.
+    mainFields: ['module', 'main'],
     extensions,
   }),
 );

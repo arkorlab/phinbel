@@ -275,7 +275,7 @@ test('bundlers replace transitive CommonJS dependencies and preserve other impor
   });
 });
 
-test('esbuild selects the CRC fallback under a directory containing #', async (t) => {
+test('bundlers select the CRC fallback under a directory containing #', async (t) => {
   const root = await mkdtemp(join(import.meta.dirname, 'bundlers-ticket#42-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const pkg = join(root, 'node_modules', 'fast-crc32c');
@@ -285,15 +285,19 @@ test('esbuild selects the CRC fallback under a directory containing #', async (t
     entry,
     "import crc from 'fast-crc32c'; globalThis.result = crc.calculate('123456789')",
   );
-  const replacements = [];
-  const code = await builds.esbuild(entry, {
-    root,
-    onFinding: (f) => replacements.push(f.replacement),
-  });
-  assert.deepEqual(replacements, [join(pkg, 'impls/js_crc32c.js')]);
-  const context = { Buffer };
-  runInNewContext(code, context);
-  assert.equal(context.result, 0xe3069283);
+  for (const name of ['esbuild', 'webpack', 'rspack']) {
+    await t.test(name, async () => {
+      const replacements = [];
+      const code = await builds[name](entry, {
+        root,
+        onFinding: (f) => replacements.push(f.replacement),
+      });
+      assert.deepEqual(replacements, [join(pkg, 'impls/js_crc32c.js')]);
+      const context = { Buffer };
+      runInNewContext(code, context);
+      assert.equal(context.result, 0xe3069283);
+    });
+  }
 });
 
 test('explicit overrides respect package export conditions', async (t) => {
