@@ -74,9 +74,28 @@ npx phinbel build src/worker.ts -o dist/worker.mjs --strict
 
 - `check` builds the reachable graph in memory, following replacements, without executing the application. Omit the entry to look for `src/index` or `index` in JS or TS. The JSON report includes findings, one importer trail per finding, warnings and errors. If a build fails without a dependency graph, the CLI can make a second pass in memory to recover the trails. The reported diagnostics come from the original build.
 - `build` uses esbuild to write an ES module. By default it leaves Worker APIs and explicit `node:` imports for the runtime. For bare built-in names such as `events`, it first checks installed shims and browser mappings. It does not deploy, inject Wrangler polyfills or change your compatibility flags.
-- Both accept `--config path.json`, `--json` and `--strict`. The flag `--strict` takes precedence over the configured mode for both commands. The default config is `phinbel.json` in the working directory. Exit codes are 0 for success, 1 for build or strict failures and 2 for invalid arguments or configuration.
+- Both accept `--config path.json`, `--json` and `--strict`. The flag `--strict` takes precedence over the configured mode for both commands. The default config is `phinbel.json` in the working directory. Exit codes are 0 for success, 1 for a failed check, build or installation and 2 for invalid arguments or configuration.
 
 Set `nodeCompat: false` for a Worker without Node.js compatibility. The CLI rejects static ES imports of unavailable Node built-ins. A CommonJS `require()` or dynamic `import()` fails only when called, so a dependency can catch the error and load a JavaScript fallback. An unconditional call still fails at runtime.
+
+### Add replacement dependencies
+
+For example, to use `bcryptjs` for imports of `bcrypt`, including imports from another dependency, put this in `phinbel.json` after checking that the APIs you use are compatible.
+
+```json
+{ "overrides": { "bcrypt": "bcryptjs" } }
+```
+
+```sh
+npx phinbel add --dry-run --json
+npx phinbel add
+```
+
+`add` scans all configured overrides except those in `exclude`, even in audit mode. It needs no app entry. It collects package roots such as `@scope/shim` from `@scope/shim/worker` and follows static imports through local JS and TS adapters without running them. Computed imports are outside this scan. The built-in rules use files already in the original package.
+
+Review the package names with `--dry-run` first. The JSON report lists planned `packages`, actual `added` packages, `skipped` names and `errors`. Only `add` without `--dry-run` runs a package manager. It saves new packages in `dependencies` under `root` (defaulting to the working directory) and updates the lockfile. A dev-only dependency moves with its existing specifier. Existing runtime, optional and peer declarations are left alone.
+
+Use `--config path.json` to select another config. Phinbel looks for `packageManager` or a lockfile in the package and its parents, defaulting to npm. To select a manager explicitly, pass `--package-manager npm`, `pnpm`, `yarn` or `bun`. The manager chooses versions for new packages. The install skips lifecycle scripts.
 
 ### Configuration
 

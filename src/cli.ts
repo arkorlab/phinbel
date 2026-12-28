@@ -12,19 +12,23 @@ const help = `Phinbel for Cloudflare Workers
 
   phinbel check [entry] [--strict] [--json] [--config file]
   phinbel build <entry> --outfile <file> [--strict] [--json] [--config file]
+  phinbel add [--dry-run] [--package-manager name] [--json] [--config file]
 
 check   Trace reachable imports with esbuild without executing or writing the app.
         Defaults to src/index or index (.ts, .js, .mts, .mjs, .tsx, .jsx, .cts, .cjs).
 build   Bundle a Worker as an ES module with compatible replacements.
+add     Save packages needed by configured replacements in dependencies.
 
   -o, --outfile <file>   Output file for build
   -c, --config <file>    JSON options (default: ./phinbel.json if present)
       --strict           Fail on known unsupported dependencies
+      --dry-run          Preview add without running the package manager
+      --package-manager  Select npm, pnpm, yarn or bun for add
       --json             Emit a JSON report
   -h, --help             Print this help
   -v, --version          Print the installed version
 
-Exit status: 0 success, 1 build or strict check failed, 2 usage or config error.`;
+Exit status: 0 success, 1 check, build or add failed, 2 usage or config error.`;
 
 function defaultEntry() {
   for (const stem of ['src/index', 'index']) {
@@ -154,6 +158,8 @@ async function main() {
       config: { type: 'string', short: 'c' },
       outfile: { type: 'string', short: 'o' },
       strict: { type: 'boolean' },
+      'dry-run': { type: 'boolean' },
+      'package-manager': { type: 'string' },
       json: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
       version: { type: 'boolean', short: 'v' },
@@ -166,7 +172,33 @@ async function main() {
   if (values.help || process.argv.length === 2) return console.log(help);
 
   const [command, input] = positionals;
-  if (command !== 'check' && command !== 'build') throw new Error('Expected check or build');
+  if (command === 'add') {
+    if (input !== undefined || values.strict || values.outfile !== undefined) {
+      throw new Error('add does not accept an entry, --strict or --outfile');
+    }
+    const { addReplacements } = await import('./add.js');
+    const report = await addReplacements(
+      readConfig(values.config),
+      values['dry-run'] ?? false,
+      values['package-manager'],
+    );
+    if (values.json) console.log(JSON.stringify(report));
+    else {
+      const names = report.dryRun ? report.packages : report.added;
+      if (names.length) {
+        const label = report.dryRun ? 'Would add' : 'Added';
+        console.log(`${label} with ${report.packageManager}: ${names.join(', ')}`);
+      } else if (!report.errors.length) console.log('No replacement dependencies to add.');
+      if (report.skipped.length) console.log('Skipped: ' + report.skipped.join(', '));
+      for (const error of report.errors) console.error(error);
+    }
+    if (report.errors.length) process.exitCode = 1;
+    return;
+  }
+  if (command !== 'check' && command !== 'build') throw new Error('Expected check, build or add');
+  if (values['dry-run'] || values['package-manager'] !== undefined) {
+    throw new Error('--dry-run and --package-manager are only valid for add');
+  }
   if (positionals.length > 2) throw new Error('Expected only one entry file');
   const checking = command === 'check';
   const outfile = values.outfile;
