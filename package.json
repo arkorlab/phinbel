@@ -30,6 +30,7 @@
   },
   "dependencies": {
     "enhanced-resolve": "^5.27.3",
+    "es-module-lexer": "^3.0.6",
     "esbuild": "^0.28.2",
     "unplugin": "^3.8.0"
   },

@@ -52,15 +52,17 @@ const workerBuiltins: Plugin = {
   name: 'phinbel-worker-builtins',
   setup(ctx) {
     ctx.onResolve({ filter: /^[a-z_]/ }, ({ path, kind }) => {
-      if (!isBuiltin(path) && !path.startsWith('node:')) return
-      const id = path.startsWith('node:') ? path : 'node:' + path
+      const id = isBuiltin(path) && !path.startsWith('node:') ? 'node:' + path : path
+      if (!/^(node|cloudflare|workerd):/.test(id)) return
       return kind === 'require-call'
         ? { path: id, namespace: 'phinbel-builtin' }
         : { path: id, external: true }
     })
-    ctx.onLoad({ filter: /.*/, namespace: 'phinbel-builtin' }, ({ path }) => ({
-      contents: `import value from ${JSON.stringify(path)}; module.exports = value`,
-    }))
+    ctx.onLoad({ filter: /.*/, namespace: 'phinbel-builtin' }, ({ path }) => {
+      // Workers modules expose named exports. Node's default is its CommonJS API.
+      const binding = path.startsWith('node:') ? 'value' : '* as value'
+      return { contents: `import ${binding} from ${JSON.stringify(path)}; module.exports = value` }
+    })
   },
 }
 
@@ -128,16 +130,7 @@ async function main() {
   if (!checking && (!input || !outfile)) throw new Error('build requires an entry and --outfile')
   const entry = input || defaultEntry()
   const config = readConfig(values.config)
-  const strict = values.strict || config.mode === 'strict'
-  // A check must traverse the replacements that would ship. Collect all
-  // unsupported imports before failing a strict check, including their paths.
-  const mode = checking
-    ? config.mode === 'audit'
-      ? 'audit'
-      : 'safe'
-    : strict
-      ? 'strict'
-      : (config.mode ?? 'safe')
+  const mode = values.strict ? 'strict' : (config.mode ?? 'safe')
   const findings: Finding[] = []
   let metafile: Metafile | undefined
   let warnings: string[] = []
@@ -151,14 +144,15 @@ async function main() {
       platform: 'browser',
       target: 'es2022',
       conditions: ['workerd', 'worker', 'module'],
-      external: ['cloudflare:*', 'workerd:*'],
       bundle: true,
       metafile: true,
       logLevel: 'silent',
       plugins: [
         phinbel.esbuild({
           ...config,
-          mode,
+          // Trace the same graph as build but defer strict failures until we
+          // have all findings and their importer paths.
+          mode: checking && mode === 'strict' ? 'safe' : mode,
           onFinding: (finding) => findings.push(finding),
         }),
         workerBuiltins,
@@ -179,7 +173,7 @@ async function main() {
   const rows = findings
     .map(traces(metafile, entry))
     .sort((a, b) => a.importer.localeCompare(b.importer) || a.source.localeCompare(b.source))
-  if (strict && rows.some((row) => row.action === 'unsupported') && !errors.length) {
+  if (mode === 'strict' && rows.some((row) => row.action === 'unsupported') && !errors.length) {
     errors.push('Unsupported dependency detected in strict mode')
   }
   if (values.json) {

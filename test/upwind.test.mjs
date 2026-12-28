@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import test from 'node:test'
+import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import upwind from '@stayingupwind/adapter'
 import adapter, { withPhinbel } from 'phinbel/upwind'
@@ -44,6 +45,79 @@ test('Turbopack checks the resolved package entry only on production server buil
   assert.equal(call(resolved, { phinbel: '{"exclude":["fast-crc32c"]}' }), 'original')
   assert.equal(call(resolved, { phinbel: '{"mode":"audit"}' }), 'original')
   assert.equal(call(require.resolve('fast-crc32c/impls/js_crc32c.js')), 'original')
+})
+
+test('Turbopack skips excluded subpaths before validating active overrides', async (t) => {
+  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' })
+  const overrides = { '@scope/lib/sub': './adapter.cjs' }
+  const host = { name: 'host' }
+  const config = await withPhinbel(host, { overrides, exclude: ['@scope/lib/sub'] }).modifyConfig(
+    {},
+    context,
+  )
+  assert.ok(!config.transpilePackages.includes('@scope/lib'))
+  assert.ok(!Object.keys(config.turbopack.rules).some((glob) => glob.includes('@scope/lib')))
+  await assert.rejects(withPhinbel(host, { overrides }).modifyConfig({}, context), /package root/)
+})
+
+const esmOverrides = { 'server-dep': './server.cjs', 'named-dep': './named.mjs' }
+
+async function esmFixture(root) {
+  const server = join(root, 'node_modules/server-dep')
+  const named = join(root, 'node_modules/named-dep')
+  await mkdir(server, { recursive: true })
+  await mkdir(named, { recursive: true })
+  await writeFile(
+    join(server, 'package.json'),
+    JSON.stringify({
+      name: 'server-dep',
+      exports: {
+        '.': { 'react-server': './server.mjs', default: './index.mjs' },
+        './extra': './extra.mjs',
+      },
+    }),
+  )
+  await writeFile(join(server, 'server.mjs'), "const v = 'missed'; export { v as default }")
+  await writeFile(join(server, 'index.mjs'), "export default 'missed'")
+  await writeFile(join(server, 'extra.mjs'), "export default 'extra'")
+  await writeFile(join(root, 'server.cjs'), "module.exports = 'server'")
+  await writeFile(
+    join(named, 'package.json'),
+    JSON.stringify({
+      name: 'named-dep',
+      type: 'module',
+      main: 'index.js',
+    }),
+  )
+  await writeFile(join(named, 'index.js'), "export const value = 'missed'")
+  await writeFile(join(root, 'named.mjs'), "export const value = 'named'")
+}
+
+test('Turbopack forwards default and named-only ES module exports without touching subpaths', async (t) => {
+  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' })
+  const root = await mkdtemp(join(process.cwd(), 'upwind-fixture-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await esmFixture(root)
+  const config = await withPhinbel(
+    { name: 'host' },
+    { root, overrides: esmOverrides },
+  ).modifyConfig({}, context)
+  for (const [source, file, expected] of [
+    ['server-dep', 'server.mjs', { default: 'server' }],
+    ['server-dep', 'index.mjs', { default: 'server' }],
+    ['server-dep', 'extra.mjs', { default: 'extra' }],
+    ['named-dep', 'index.js', { value: 'named' }],
+  ]) {
+    const glob = `**/node_modules/${source}/**/*.{js,cjs,mjs}`
+    const [entry] = config.turbopack.rules[glob].loaders
+    const resourcePath = join(root, 'node_modules', source, file)
+    const forwarder = require(entry.loader).call(
+      { resourcePath, getOptions: () => entry.options },
+      await readFile(resourcePath, 'utf8'),
+    )
+    await writeFile(resourcePath, forwarder)
+    assert.deepEqual({ ...(await import(pathToFileURL(resourcePath).href)) }, expected)
+  }
 })
 
 test('overrides undo default externalization and reject explicit conflicts', async (t) => {
@@ -95,6 +169,7 @@ for (const bundler of ['turbopack', 'webpack']) {
     async (t) => {
       const root = await mkdtemp(join(process.cwd(), 'upwind-fixture-'))
       t.after(() => rm(root, { recursive: true, force: true }))
+      await esmFixture(root)
       const consumer = join(root, 'node_modules/consumer')
       const dep = join(consumer, 'node_modules/fast-crc32c')
       await mkdir(join(dep, 'impls'), { recursive: true })
@@ -128,7 +203,7 @@ for (const bundler of ['turbopack', 'webpack']) {
         `
       import upwind from '@stayingupwind/adapter'
       import { withPhinbel } from 'phinbel/upwind'
-      export default withPhinbel(upwind, { overrides: { bcrypt: './fallback.cjs' } })
+      export default withPhinbel(upwind, { overrides: ${JSON.stringify({ bcrypt: './fallback.cjs', ...esmOverrides })} })
     `,
       )
       await writeFile(
@@ -152,9 +227,12 @@ for (const bundler of ['turbopack', 'webpack']) {
         join(root, 'app/checksum/route.js'),
         `
       import pair from 'consumer'
+      import server from 'server-dep'
+      import extra from 'server-dep/extra'
+      import { value } from 'named-dep'
       export const dynamic = 'force-static'
       export function GET() {
-        return new Response(pair[0].calculate('123456789').toString(16) + ':' + pair[1])
+        return new Response([pair[0].calculate('123456789').toString(16), pair[1], server, value, extra].join(':'))
       }
     `,
       )
@@ -183,7 +261,10 @@ for (const bundler of ['turbopack', 'webpack']) {
         file.endsWith('checksum.body'),
       )
       assert.ok(body, 'Next.js generated the checksum route')
-      assert.equal(await readFile(join(server, body), 'utf8'), 'e3069283:override')
+      assert.equal(
+        await readFile(join(server, body), 'utf8'),
+        'e3069283:override:server:named:extra',
+      )
       const bundle = JSON.parse(await readFile(join(root, '.arkor/bundle.json'), 'utf8'))
       assert.ok(Object.keys(bundle.functions).length)
     },

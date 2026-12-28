@@ -69,6 +69,24 @@ test('build applies replacements, workerd exports and CommonJS builtin imports',
   assert.equal((await import(pathToFileURL(join(root, 'dist/app.mjs')))).default, 'e3069283')
 })
 
+test('build bridges CommonJS Worker built-ins with ESM namespace imports', (t) => {
+  const { root, add, run } = project(t)
+  add('worker.js', "export { default } from './consumer.cjs'")
+  add(
+    'consumer.cjs',
+    `
+    const { WorkerEntrypoint } = require('cloudflare:workers')
+    const runtime = require('workerd:fixture')
+    module.exports = { WorkerEntrypoint, runtime }
+  `,
+  )
+  run(0, 'build', 'worker.js', '-o', 'worker.mjs')
+  const code = readFileSync(join(root, 'worker.mjs'), 'utf8')
+  assert.match(code, /import \* as \w+ from "cloudflare:workers"/)
+  assert.match(code, /import \* as \w+ from "workerd:fixture"/)
+  assert.doesNotMatch(code, /Dynamic require of/)
+})
+
 test('config overrides work for nested imports and can be selected explicitly', async (t) => {
   const { root, add, run } = project(t)
   add('worker.js', "export {default} from 'consumer'")
@@ -133,4 +151,29 @@ test('strict check follows the replacement graph and skips the unbundleable orig
   const row = report.findings.find((f) => f.source === 'bcrypt')
   assert.equal(row.action, 'unsupported')
   assert.deepEqual(row.trail, ['index.js', 'shim.cjs'])
+})
+
+test('--strict overrides audit mode consistently for check and build', (t) => {
+  const { root, add, run } = project(t)
+  add('index.js', "import 'legacy'")
+  add('node_modules/legacy/package.json', '{"name":"legacy","version":"1.0.0","main":"index.cjs"}')
+  add('node_modules/legacy/index.cjs', 'module.exports = {}')
+  add('phinbel.json', '{"mode":"audit","overrides":{"legacy":"./shim.cjs"}}')
+  add('shim.cjs', "module.exports = require('bcrypt')")
+  add('node_modules/bcrypt/package.json', '{"name":"bcrypt","version":"6.0.0","main":"index.cjs"}')
+  add('node_modules/bcrypt/index.cjs', 'module.exports = {}')
+
+  const audit = JSON.parse(run(0, 'check', '--json'))
+  assert.deepEqual(
+    audit.findings.map((row) => row.source),
+    ['legacy'],
+  )
+  for (const args of [['check'], ['build', 'index.js', '-o', 'out.mjs']]) {
+    const report = JSON.parse(run(1, ...args, '--strict', '--json'))
+    assert.equal(report.mode, 'strict')
+    assert.ok(
+      report.findings.some((row) => row.source === 'bcrypt' && row.action === 'unsupported'),
+    )
+  }
+  assert.equal(existsSync(join(root, 'out.mjs')), false)
 })

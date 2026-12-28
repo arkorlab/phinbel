@@ -1,13 +1,22 @@
-import { dirname } from 'node:path'
 import { createUnplugin } from 'unplugin'
 import { createResolver, type Options } from './core.js'
 
 export { createResolver, rules, validateOptions, type Finding, type Options } from './core.js'
 
-interface ResolvedModule {
+interface ModuleRequest {
   request: string
+  context: string
   contextInfo: { issuer?: string }
-  createData?: { resource?: string; request?: string; userRequest?: string; context?: string }
+}
+
+interface HostResolver {
+  resolve(
+    contextInfo: object,
+    context: string,
+    request: string,
+    dependencies: object,
+    callback: (error: Error | null, result?: string | false) => void,
+  ): void
 }
 
 // Rollup-compatible hosts expose this.resolve; unplugin's common context does not.
@@ -16,27 +25,32 @@ interface RollupContext {
     source: string,
     importer: string,
     options: object,
-  ) => Promise<{ id: string; external?: unknown } | null>
+  ) => Promise<{
+    id: string
+    external?: unknown
+    meta?: { commonjs?: { resolved?: { id?: string } } }
+  } | null>
 }
 
 export const phinbel = createUnplugin<Options | undefined, false>((options = {}, meta) => {
   const resolver = createResolver(options)
   const name = 'phinbel'
 
-  // Work on the resolved file to preserve each host's aliases, package exports
-  // and the exact version selected for this importer.
-  function afterResolve(data: ResolvedModule) {
-    const importer = data.contextInfo.issuer
-    const file = data.createData
-    if (!importer || !file?.resource || !resolver.has(data.request)) return
-    const original = file.resource
-    const target = resolver.resolve(data.request, importer, original)
-    if (!target) return
-    file.resource = target
-    file.context = dirname(target)
-    for (const key of ['request', 'userRequest'] as const) {
-      const request = file[key]
-      if (request?.endsWith(original)) file[key] = request.slice(0, -original.length) + target
+  // Probe with the host's resolver, then change the request *before* module
+  // rules run. The replacement may require a different parser or loader.
+  async function redirect(data: ModuleRequest, host: HostResolver, dependencies: object) {
+    const { request, contextInfo, context } = data
+    const importer = contextInfo.issuer
+    if (!importer || !resolver.has(request)) return
+    const original = await new Promise<string | undefined>((done) => {
+      host.resolve(contextInfo, context, request, dependencies, (error, path) => {
+        // Let the normal resolution pipeline handle missing and ignored modules.
+        done((!error && path) || undefined)
+      })
+    })
+    if (original) {
+      const target = resolver.resolve(request, importer, original)
+      if (target) data.request = target
     }
   }
 
@@ -45,12 +59,27 @@ export const phinbel = createUnplugin<Options | undefined, false>((options = {},
       name,
       webpack(compiler) {
         compiler.hooks.normalModuleFactory.tap(name, (factory) => {
-          factory.hooks.afterResolve.tap(name, afterResolve)
+          factory.hooks.resolve.tapPromise(name, async (data) => {
+            if (!resolver.has(data.request)) return
+            const host = factory.getResolver('normal', {
+              ...data.resolveOptions,
+              dependencyType: data.dependencyType,
+            })
+            await redirect(data, host, {
+              fileDependencies: data.fileDependencies,
+              missingDependencies: data.missingDependencies,
+              contextDependencies: data.contextDependencies,
+            })
+          })
         })
       },
       rspack(compiler) {
         compiler.hooks.normalModuleFactory.tap(name, (factory) => {
-          factory.hooks.afterResolve.tap(name, afterResolve)
+          factory.hooks.resolve.tapPromise(name, async (data) => {
+            if (resolver.has(data.request)) {
+              await redirect(data, factory.getResolver('normal', {}), {})
+            }
+          })
         })
       },
     }
@@ -104,7 +133,10 @@ export const phinbel = createUnplugin<Options | undefined, false>((options = {},
       const host = this as unknown as RollupContext
       const original = await host.resolve(source, importer, { ...context, skipSelf: true })
       if (!original || original.external) return
-      return resolver.resolve(source, importer, original.id)
+      // @rollup/plugin-commonjs can return a virtual import proxy. Its
+      // metadata retains the entry that was selected before wrapping.
+      const file = original.meta?.commonjs?.resolved?.id ?? original.id
+      return resolver.resolve(source, importer, file)
     },
   }
 })

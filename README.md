@@ -74,7 +74,7 @@ npx phinbel build src/worker.ts -o dist/worker.mjs --strict
 
 - `check` builds the reachable graph in memory, following replacements, without executing the application. Omit the entry to look for `src/index` or `index` in JS or TS. The JSON report includes findings, one importer trail per finding, warnings and errors.
 - `build` uses esbuild to write an ES module. It leaves Worker APIs and Node built-ins for the runtime. It does not deploy, inject Wrangler polyfills or change your compatibility flags.
-- Both accept `--config path.json`, `--json` and `--strict`. The default config is `phinbel.json` in the working directory. Exit codes are 0 for success, 1 for build or strict failures and 2 for invalid arguments or configuration.
+- Both accept `--config path.json`, `--json` and `--strict`. The flag `--strict` takes precedence over the configured mode for both commands. The default config is `phinbel.json` in the working directory. Exit codes are 0 for success, 1 for build or strict failures and 2 for invalid arguments or configuration.
 
 ### Configuration
 
@@ -121,7 +121,7 @@ export default withPhinbel(upwind, {
 
 Run `next build` or `next build --webpack`. Phinbel composes the Next.js Adapter API's `modifyConfig` hook for Cloudflare production builds. Upwind retains its capabilities and `onBuildComplete` hook and writes the deployment bundle. Node targets, browser builds and development are left alone.
 
-Turbopack uses a loader for selected package entry files in `node_modules`. Overrides there are package-root only and use a CommonJS forwarding module. Direct imports of the same physical entry share the rewrite. For an externalized parent, add the parent to Next's `transpilePackages` so the bundler can see its dependencies. A strict check cannot inspect externalized code or arbitrary computed imports.
+Turbopack uses a loader for selected package entry files in `node_modules`. Overrides there are package-root only. The loader recognizes React Server entries and forwards the original entry’s ESM or CommonJS exports. Direct imports of the same physical entry share the rewrite. For an externalized parent, add the parent to Next's `transpilePackages` so the bundler can see its dependencies. A strict check cannot inspect externalized code or arbitrary computed imports.
 
 ## Development
 

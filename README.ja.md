@@ -20,7 +20,7 @@ npx phinbel check src/worker.ts --json
 npx phinbel build src/worker.ts -o dist/worker.mjs --strict
 ```
 
-`check` はアプリを実行せずに、置換後の依存関係をメモリー上で解析します。`build` は ES モジュールを生成します。どちらも作業ディレクトリーの `phinbel.json` を読み込みます。デプロイは行いません。
+`check` はアプリを実行せずに、置換後の依存関係をメモリー上で解析します。`build` は ES モジュールを生成します。どちらも作業ディレクトリーの `phinbel.json` を読み込みます。`--strict` を指定すると設定ファイルのモードより優先されます。デプロイは行いません。
 
 ## 置換の範囲
 
@@ -59,6 +59,6 @@ export default {
 }
 ```
 
-Cloudflare 向けの本番サーバービルドで Next.js Adapter API の `modifyConfig` を拡張し、成果物の生成は Upwind に委ねます。Turbopack はパッケージのエントリーファイル単位で置換します。外部化された親パッケージは必要に応じて `transpilePackages` に追加してください。
+Cloudflare 向けの本番サーバービルドで Next.js Adapter API の `modifyConfig` を拡張し、成果物の生成は Upwind に委ねます。Turbopack は React Server 用のエントリーも判定し、元のモジュール形式に合わせて ESM または CommonJS で置換先を読み込みます。上書きできるのはパッケージのルートです。外部化された親パッケージは必要に応じて `transpilePackages` に追加してください。
 
 [詳しい設定と制約](README.md) · [バンドラー別のテスト](test/bundlers.test.mjs) · [ライセンス](LICENSE)

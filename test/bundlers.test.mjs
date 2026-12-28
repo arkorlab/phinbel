@@ -40,6 +40,8 @@ async function fixture(root) {
       { version: '1.0.0', type: 'module', main: 'index.js' },
       { 'index.js': source },
     )
+  const cjs = (dir, name, source) =>
+    install(dir, name, { version: '1.0.0', main: 'index.cjs' }, { 'index.cjs': source })
 
   await install(
     root,
@@ -102,8 +104,18 @@ async function fixture(root) {
     },
   )
 
-  const parent = await esm(root, 'parent', "export { default } from 'original'")
-  await esm(parent, 'original', "export default 'original'")
+  // The replacement's module format must determine the parser in both directions.
+  const parent = await esm(
+    root,
+    'parent',
+    `
+    export { default } from 'original'
+    export { default as reversed } from 'esm-source'
+  `,
+  )
+  await cjs(parent, 'original', "module.exports = 'original'")
+  await esm(parent, 'esm-source', "export default 'unreplaced'")
+  await cjs(root, 'cjs-target', "module.exports = 'CommonJS replacement'")
   await esm(parent, 'replacement', "export default 'shadowed'")
   await install(
     root,
@@ -125,8 +137,8 @@ async function fixture(root) {
     import sibling from 'sibling'
     import deep from 'deep'
     import conditional from 'conditional'
-    import override from 'parent'
-    globalThis.result = [...compute('123456789'), sibling, deep, conditional, override]
+    import override, { reversed } from 'parent'
+    globalThis.result = [...compute('123456789'), sibling, deep, conditional, override, reversed]
   `,
   )
   return entry
@@ -214,7 +226,7 @@ test('bundlers replace transitive CommonJS dependencies and preserve other impor
   const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const entry = await fixture(root)
-  const options = { root, overrides: { original: 'replacement' } }
+  const options = { root, overrides: { original: 'replacement', 'esm-source': 'cjs-target' } }
 
   for (const [name, build] of Object.entries(builds)) {
     await t.test(name, async () => {
@@ -225,7 +237,10 @@ test('bundlers replace transitive CommonJS dependencies and preserve other impor
           if (action === 'replace') replacements.add(source)
         },
       })
-      assert.deepEqual(replacements, new Set(['fast-crc32c', 'bufferutil', 'original']))
+      assert.deepEqual(
+        replacements,
+        new Set(['fast-crc32c', 'bufferutil', 'original', 'esm-source']),
+      )
       // No Node module resolver is available to rescue an externalized package.
       const context = { Buffer }
       runInNewContext(code, context)
@@ -237,6 +252,7 @@ test('bundlers replace transitive CommonJS dependencies and preserve other impor
         'subpath',
         'workerd entry',
         'replacement',
+        'CommonJS replacement',
       ])
     })
   }

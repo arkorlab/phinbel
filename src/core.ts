@@ -138,6 +138,12 @@ const resolveImport = enhancedResolve.create.sync({
   conditionNames: ['node', 'import', 'production'],
 })
 
+// Next selects the root export under react-server in the App Router. Keep
+// both dependency kinds separate so an unrelated subpath never qualifies.
+const resolveServerEntries = ['import', 'require'].map((kind) =>
+  enhancedResolve.create.sync({ conditionNames: ['react-server', 'node', kind, 'production'] }),
+)
+
 function lookup(source: string, importer: string) {
   try {
     return createRequire(importer).resolve(source)
@@ -239,7 +245,7 @@ export function createResolver(options: Options = {}) {
     if (overrides.has(pkg.name) || unsupported.has(pkg.name)) {
       const isEntry =
         lookup(pkg.name, file) === file ||
-        [resolveImport, resolveWorker].some((resolve) => {
+        [resolveImport, resolveWorker, ...resolveServerEntries].some((resolve) => {
           try {
             return resolve(pkg.dir, pkg.name) === file
           } catch {

@@ -74,11 +74,26 @@ test('Cloudflare Vite and CLI bundles run the three fallback implementations in 
     body: JSON.stringify(['e3069283', '303030303434343c38', true, false]),
   }
   const cli = join(import.meta.dirname, '../dist/cli.js')
+  // Exercise a CommonJS dependency of the CLI input using a Workers-only builtin.
+  const cliEntry = join(root, 'cli-entry.js')
+  await writeFile(
+    join(dir, 'runtime.cjs'),
+    `const {WorkerEntrypoint} = require('cloudflare:workers')
+    if (typeof WorkerEntrypoint !== 'function') throw new Error('Missing WorkerEntrypoint')`,
+  )
+  await writeFile(
+    cliEntry,
+    "import './node_modules/consumer/runtime.cjs'; export {default} from './worker.js'",
+  )
   async function buildCli(mode) {
     await writeFile(join(root, 'phinbel.json'), JSON.stringify({ mode }))
-    await promisify(execFile)(process.execPath, [cli, 'build', 'worker.js', '-o', 'bundle.mjs'], {
-      cwd: root,
-    })
+    await promisify(execFile)(
+      process.execPath,
+      [cli, 'build', 'cli-entry.js', '-o', 'bundle.mjs'],
+      {
+        cwd: root,
+      },
+    )
     return readFile(join(root, 'bundle.mjs'), 'utf8')
   }
   const baseline = await request(await buildCli('audit'))

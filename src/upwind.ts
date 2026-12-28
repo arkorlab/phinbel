@@ -42,11 +42,12 @@ function installTurbopack(config: NextBuildConfig, options: UpwindOptions) {
   const packages = new Set([...unsupported.keys(), ...Object.keys(options.overrides ?? {})])
   const entries = new Set<string>()
   for (const name of packages) {
+    if (options.exclude?.includes(name)) continue
     if (name.split('/').length !== (name.startsWith('@') ? 2 : 1)) {
       throw new Error(`[phinbel] Turbopack overrides must target a package root: ${name}`)
     }
     // The loader verifies this is the actual entry before replacing it.
-    if (!options.exclude?.includes(name)) entries.add(`${name}/**/*.{js,cjs,mjs}`)
+    entries.add(`${name}/**/*.{js,cjs,mjs}`)
   }
   for (const { name, entry } of rules) {
     if (!packages.has(name) && !options.exclude?.includes(name)) entries.add(`${name}/${entry}`)
