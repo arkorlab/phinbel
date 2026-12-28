@@ -23,17 +23,23 @@ function create(binary: () => Output = () => []) {
     const msecs = options?.msecs ?? Date.now();
     const nsecs = options?.nsecs ?? (lastTime === msecs ? lastTick + 1 : 0);
     if (nsecs >= 10000) throw new Error("uuid.v1(): Can't create more than 10M uuids/sec");
-    seed ??= crypto.getRandomValues(new Uint8Array(16));
-    sequence ??= ((seed[6] << 8) | seed[7]) & 0x3fff;
+    let clockseq = options?.clockseq ?? sequence;
+    if (!options?.node || clockseq === undefined) {
+      seed ??= crypto.getRandomValues(new Uint8Array(16));
+      clockseq ??= ((seed[6] << 8) | seed[7]) & 0x3fff;
+    }
     const regressed = msecs < lastTime || (msecs === lastTime && nsecs < lastTick);
-    sequence = options?.clockseq ?? (sequence + Number(regressed)) & 0x3fff;
+    if (regressed && options?.clockseq === undefined) clockseq = (clockseq + 1) & 0x3fff;
+    sequence = clockseq;
     lastTime = msecs;
     lastTick = nsecs;
     const params = {
       msecs,
       nsecs,
-      clockseq: sequence,
-      random: seed,
+      clockseq,
+      // uuid always requests 16 bytes, but reads none when node and
+      // clockseq are specified. Avoid a random call during module setup.
+      random: seed ?? new Uint8Array(16),
       node: options?.node && Uint8Array.from(options.node),
     };
     return out ? write(uuid.v1(params, new Uint8Array(16)), out, offset) : uuid.v1(params);

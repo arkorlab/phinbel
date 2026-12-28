@@ -391,6 +391,35 @@ test('ID generators and SDK helpers run without Node built-ins or Phinbel option
   });
 });
 
+test('a fully specified legacy uuid.v1 can run at Worker startup', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'worker-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const pkg = join(root, 'node_modules', 'uuid');
+  await mkdir(pkg, { recursive: true });
+  await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: 'uuid', version: '3.4.0' }));
+  await writeFile(join(pkg, 'index.js'), "throw new Error('unexpected Node entry')");
+  const result = await build({
+    stdin: {
+      resolveDir: root,
+      contents: `
+        import uuid from 'uuid'
+        const id = uuid.v1({node:[0,1,2,3,4,5], clockseq:0x1234, msecs:12345, nsecs:567})
+        export default {fetch() {
+          return Response.json([id, uuid.v1()[14], uuid()[14]])
+        }}
+      `,
+    },
+    bundle: true,
+    format: 'esm',
+    write: false,
+    plugins: [phinbel.esbuild()],
+  });
+  assert.deepEqual(await request(result.outputFiles[0].text, []), {
+    status: 200,
+    body: JSON.stringify(['1adcf4c7-1dd2-11b2-9234-000102030405', '1', '4']),
+  });
+});
+
 test('Node entries retain Buffer methods in Workers with and without nodejs_compat', async () => {
   const result = await build({
     stdin: {
