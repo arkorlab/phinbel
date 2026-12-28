@@ -127,14 +127,17 @@ function installedName(dir: string) {
   }
 }
 
-function packageAt(file: string) {
+function packageAt(file: string, dependencies?: enhancedResolve.ResolveContext) {
   let dir = dirname(file);
   while (basename(dir) !== 'node_modules' && dirname(dir) !== dir) {
     let pkg: unknown;
+    const manifest = join(dir, 'package.json');
     try {
-      pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+      pkg = JSON.parse(readFileSync(manifest, 'utf8'));
+      dependencies?.fileDependencies?.add(manifest);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      dependencies?.missingDependencies?.add(manifest);
     }
     const name = record(pkg) && text(pkg.name) ? pkg.name : undefined;
     // npm aliases and nameless packages still have an import specifier.
@@ -153,6 +156,7 @@ function packageAt(file: string) {
 type ImportKind = 'import' | 'require';
 type EntryKind = ImportKind | (() => ImportKind);
 interface EntryContext {
+  dependencies?: enhancedResolve.ResolveContext;
   cacheComponents?: boolean;
   resolveExtensions?: string[];
   skip?: () => boolean;
@@ -169,8 +173,8 @@ function fileResolver(options: enhancedResolve.ResolveOptionsOptionalFS) {
     fileSystem: fs,
     useSyncFileSystemCalls: true,
   });
-  return (root: string, source: string) => {
-    const id = resolver.resolveSync({}, root, source);
+  return (root: string, source: string, dependencies?: enhancedResolve.ResolveContext) => {
+    const id = resolver.resolveSync({}, root, source, dependencies);
     if (!id) return false;
     // resolveSync serializes a webpack request. Decode literal hashes before
     // comparing entries or reporting paths, keeping resource suffixes distinct.
@@ -192,14 +196,19 @@ function workerResolver(kind: ImportKind) {
 }
 const worker = { import: workerResolver('import'), require: workerResolver('require') };
 
-function resolveWorker(root: string, target: string, kind?: ImportKind) {
-  if (kind) return worker[kind](root, target);
+function resolveWorker(
+  root: string,
+  target: string,
+  kind?: ImportKind,
+  dependencies?: enhancedResolve.ResolveContext,
+) {
+  if (kind) return worker[kind](root, target, dependencies);
   // Some hosts expose only the file, without the dependency category.
   try {
-    return worker.import(root, target);
+    return worker.import(root, target, dependencies);
   } catch (error) {
     try {
-      return worker.require(root, target);
+      return worker.require(root, target, dependencies);
     } catch {
       throw error;
     }
@@ -283,6 +292,7 @@ export function createResolver(options: Options = {}) {
     resolved: string | undefined,
     pkg: ReturnType<typeof packageAt>,
     kind?: EntryKind,
+    dependencies?: enhancedResolve.ResolveContext,
   ) {
     const version = pkg?.version ?? 'unknown';
     function report(action: Finding['action'], reason: string, replacement?: string) {
@@ -314,7 +324,12 @@ export function createResolver(options: Options = {}) {
     if (override) {
       // A loader may need to parse the source to determine its module kind.
       // Only request that analysis when selecting a replacement export.
-      const target = resolveWorker(root, override, typeof kind === 'function' ? kind() : kind);
+      const target = resolveWorker(
+        root,
+        override,
+        typeof kind === 'function' ? kind() : kind,
+        dependencies,
+      );
       if (!target || !isAbsolute(target) || target === resolved) {
         throw new Error(
           '[phinbel] Cannot replace ' + source + ' with ' + override + ' from ' + root,
@@ -337,8 +352,10 @@ export function createResolver(options: Options = {}) {
     }
     const target = join(pkg.dir, rule.replacement);
     if (!statSync(target, { throwIfNoEntry: false })?.isFile()) {
+      dependencies?.missingDependencies?.add(target);
       return report('unsupported', 'Expected fallback is missing: ' + rule.replacement);
     }
+    dependencies?.fileDependencies?.add(target);
     return report('replace', rule.reason, target);
   }
 
@@ -365,18 +382,18 @@ export function createResolver(options: Options = {}) {
   ): string | undefined | Promise<string | undefined>;
   function resolveEntry(file: string, kind?: EntryKind, context: EntryContext = {}) {
     if (!fileId(file)) return;
-    const pkg = packageAt(file);
+    const pkg = packageAt(file, context.dependencies);
     if (!pkg || !has(pkg.source)) return;
     const select = () => {
       if (context.skip?.()) return;
-      return decide(pkg.source, file, file, pkg, kind);
+      return decide(pkg.source, file, file, pkg, kind, context.dependencies);
     };
     if (overrides.has(pkg.source) || unsupported.has(pkg.source)) {
       const { ordinary, cached } = serverEntries(context.resolveExtensions);
       const entries = context.cacheComponents ? cached : ordinary;
       const isEntry = entries.some((resolve) => {
         try {
-          return resolve(pkg.dir, pkg.source) === file;
+          return resolve(pkg.dir, pkg.source, context.dependencies) === file;
         } catch {
           return false;
         }

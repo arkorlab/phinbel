@@ -27,9 +27,9 @@ async function fixture(t, manifest) {
       key.includes('/node_modules/ui/'),
     )[1];
     const [entry] = rule.loaders;
-    return (file, source, getResolve) =>
+    return (file, source, getResolve, context) =>
       require(entry.loader).call(
-        { resourcePath: join(dir, file), getOptions: () => entry.options, getResolve },
+        { resourcePath: join(dir, file), getOptions: () => entry.options, getResolve, ...context },
         source,
       );
   }
@@ -101,6 +101,30 @@ test('Cache Components recognizes conditional roots only when enabled and preser
   for (const transform of [on, off]) {
     assert.match(transform('index.mjs', source), /worker\.mjs/);
     assert.equal(transform('child.mjs', source), source);
+  }
+});
+
+test('Turbopack tracks manifests and missing candidates without watching whole directories', async (t) => {
+  const { dir, loader } = await fixture(t, { main: 'index.mjs' });
+  const source = "export default 'source'";
+  await writeFile(join(dir, 'index.mjs'), source);
+  const adapter = join(dir, '../adapter');
+  await mkdir(adapter);
+  await writeFile(join(adapter, 'package.json'), '{"main":"./worker"}');
+  await writeFile(join(adapter, 'worker.ts'), source);
+  const files = new Set();
+  const missing = new Set();
+  const transform = await loader(false, 'adapter');
+  const result = transform('index.mjs', source, undefined, {
+    addDependency: (file) => files.add(file),
+    addMissingDependency: (file) => missing.add(file),
+  });
+  assert.match(result, /adapter\/worker\.ts/);
+  assert.ok(files.has(join(dir, 'package.json')));
+  assert.ok(files.has(join(adapter, 'package.json')));
+  assert.ok(missing.has(join(adapter, 'worker.js')));
+  for (const directory of [adapter, dir, join(dir, '..'), join(dir, '../..')]) {
+    assert.ok(!files.has(directory) && !missing.has(directory));
   }
 });
 

@@ -9,6 +9,8 @@ import boundary = require('./next-boundary.js');
 
 interface LoaderContext {
   resourcePath: string;
+  addDependency?(file: string): void;
+  addMissingDependency?(file: string): void;
   getResolve?(): (dir: string, name: string) => Promise<string | false>;
   getOptions(): { phinbel: string; cacheComponents?: boolean; resolveExtensions?: string[] };
 }
@@ -48,15 +50,27 @@ function loader(this: LoaderContext, contents: string) {
   // Only analyze selected package roots. The glob also covers subpaths.
   let entry: Entry | undefined;
   const inspect = () => (entry ??= analyze(this.resourcePath, contents));
+  const files = new Set<string>();
+  const missing = new Set<string>();
   const replacement = core
     .createResolver(options)
     .resolveEntry(this.resourcePath, () => inspect().kind, {
+      dependencies: { fileDependencies: files, missingDependencies: missing },
       cacheComponents,
       resolveExtensions,
       resolveRoot: this.getResolve?.(),
       skip: () => boundary.isClientEntry(this.resourcePath, contents),
     });
   const forward = (target: string | undefined) => {
+    // A relative forwarder hides package exports from Turbopack. Register the
+    // actual resolver inputs, including higher-priority candidates that may
+    // appear later. enhanced-resolve also reports ancestor directories as files.
+    for (const file of files) {
+      if (fs.statSync(file, { throwIfNoEntry: false })?.isFile()) this.addDependency?.(file);
+    }
+    for (const file of missing) {
+      if (!fs.existsSync(file)) this.addMissingDependency?.(file);
+    }
     if (!target) return contents;
 
     // Absolute paths in JS source are server-root URLs in Turbopack. A static

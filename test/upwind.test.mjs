@@ -415,11 +415,14 @@ async function buildNext(t, root, bundler, overrides, config = {}) {
       import { createRequire } from 'node:module'
       export default {
         adapterPath: createRequire(import.meta.url).resolve('./adapter.mjs'),
-        experimental: { cpus: 1 },
-        ...${JSON.stringify(config)}
+        ...${JSON.stringify({ ...config, experimental: { cpus: 1, ...config.experimental } })}
       }
     `,
   );
+  await runNextBuild(t, root, bundler);
+}
+
+async function runNextBuild(t, root, bundler) {
   await promisify(execFile)(
     process.execPath,
     [require.resolve('next/dist/bin/next'), 'build', root, '--' + bundler],
@@ -476,10 +479,10 @@ async function checkClientPage(root) {
 
 // Cache Components is incompatible with the Edge runtime in the route fixture.
 test(
-  'next build --turbopack preserves client boundaries and rewrites conditional and extensionless entries',
+  'next build --turbopack preserves client boundaries and refreshes cached conditional overrides',
   {
     skip: process.env.PHINBEL_UPWIND_E2E !== '1',
-    timeout: 240_000,
+    timeout: 480_000,
   },
   async (t) => {
     const root = await mkdtemp(join(process.cwd(), 'upwind-fixture-'));
@@ -529,7 +532,21 @@ test(
       await writeFile(join(dir, 'index.js'), `export default '${name}-js'`);
     }
     await writeFile(join(root, 'node_modules/extension-dep/helper.js'), "export default 'helper'");
-    await writeFile(join(root, 'worker.mjs'), "export default 'worker-override'");
+    const target = join(root, 'node_modules/worker-adapter');
+    await mkdir(target);
+    for (const version of ['v1', 'v2']) {
+      await writeFile(join(target, version + '.js'), `export default 'worker-${version}'`);
+    }
+    const selectWorker = (version) =>
+      writeFile(
+        join(target, 'package.json'),
+        JSON.stringify({
+          name: 'worker-adapter',
+          type: 'module',
+          exports: { workerd: `./${version}.js`, default: './v1.js' },
+        }),
+      );
+    await selectWorker('v1');
     await writeFile(join(root, 'bundled.mjs'), "export default 'module-override'");
     await writeFile(join(root, 'extension.mjs'), "export default 'extension-override'");
     await buildNext(
@@ -538,23 +555,31 @@ test(
       'turbopack',
       {
         'client-widget': './widget.js',
-        'conditional-dep': './worker.mjs',
+        'conditional-dep': 'worker-adapter',
         'extension-dep': './extension.mjs',
         'module-dep': './bundled.mjs',
       },
       {
         cacheComponents: true,
         partialPrefetching: true,
+        experimental: { turbopackFileSystemCacheForBuild: true },
         transpilePackages: ['extension-probe', 'module-probe'],
       },
     );
     const html = await checkClientPage(root);
     assert.match(html, /<p>condition-probe-next-js<\/p>/);
-    assert.match(html, /<p>worker-override<\/p>/);
+    assert.match(html, /<p>worker-v1<\/p>/);
     assert.doesNotMatch(html, /conditional-dep-(next-js|default)/);
     assert.match(html, /<p>module-probe-module<\/p><p>module-override<\/p>/);
     assert.match(html, /<p>extension-probe-ts<\/p>/);
     assert.match(html, /<p>extension-override<\/p><p>helper<\/p>/);
+
+    // Reuse the production cache with both files intact. Only package.json changes.
+    await selectWorker('v2');
+    await runNextBuild(t, root, 'turbopack');
+    const rebuilt = await checkClientPage(root);
+    assert.match(rebuilt, /<p>worker-v2<\/p>/);
+    assert.doesNotMatch(rebuilt, /worker-v1/);
   },
 );
 
