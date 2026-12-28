@@ -21,6 +21,15 @@
     "README.ja.md"
   ],
   "type": "module",
+  "browser": {
+    "./dist/adapters/encoding/decoder.js": "./dist/adapters/encoding/decoder.browser.js"
+  },
+  "imports": {
+    "#phinbel/utf8": {
+      "browser": "./dist/adapters/encoding/decoder.browser.js",
+      "default": "./dist/adapters/encoding/utf8.js"
+    }
+  },
   "exports": {
     ".": "./dist/index.js",
     "./config": "./dist/config.js",
@@ -37,7 +46,7 @@
     "./package.json": "./package.json"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && esbuild \"src/adapters/encoding/*.ts\" src/adapters/bigint2.ts --bundle --platform=neutral --packages=external --format=cjs --target=es2023 --outbase=src/adapters --outdir=dist/adapters --out-extension:.js=.cjs --log-level=warning",
+    "build": "tsc -p tsconfig.json && esbuild \"src/adapters/encoding/*.ts\" src/adapters/bigint2.ts --bundle --external:#phinbel/utf8 --platform=neutral --packages=external --format=cjs --target=es2023 --outbase=src/adapters --outdir=dist/adapters --out-extension:.js=.cjs --log-level=warning",
     "test": "npm run build && node --test test/*.test.mjs",
     "prepack": "npm run build",
     "test:releases": "npm run build && node --test test/releases.mjs",

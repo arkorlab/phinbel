@@ -546,17 +546,11 @@ export const ruleGroups: readonly RuleGroup[] = [
   ...encoding('@aws-sdk/util-base64', ['3.202.0', '3.208.0', ...awsShared], 'base64'),
   ...encoding('@smithy/util-utf8', [...smithyEarly, '2.0.2'], 'utf8-array'),
   ...encoding('@smithy/util-base64', smithyEarly, 'base64'),
+  ...encoding('@smithy/util-utf8', [...smithyString, '4.2.1', '4.2.2'], 'utf8-string'),
   ...encoding(
     '@smithy/util-utf8',
-    [
-      ...smithyString,
-      '4.2.1',
-      '4.2.2',
-      ...patches('4.3', 0, 7),
-      ...patches('4.4', 0, 16),
-      ...patches('4.5', 0, 2),
-    ],
-    'utf8-string',
+    [...patches('4.3', 0, 7), ...patches('4.4', 0, 16), ...patches('4.5', 0, 2)],
+    'utf8-serde',
   ),
   ...encoding(
     '@smithy/util-base64',

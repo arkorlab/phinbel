@@ -88,7 +88,8 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 | `nanoid`                      | 3.1.17–6.0.2            | 同梱           | `Web Crypto`                     |
 
 - 固定幅の BigInt 変換では下位バイトを残します。`bigint-buffer` と Truffle 版は絶対値、`@vekexasia/bigint-buffer2` は2の補数を使います。
-- `sse4_crc32` はソフトウェアで計算します。1〜5 系は逐次更新用の `CRC32` クラス、6〜7 系は `fromStream` に対応します。SDK 用のアダプターも Base64 のパディング検査や文字列入力の扱いをバージョンに合わせます。
+- `sse4_crc32` はソフトウェアで計算します。1〜5 系は逐次更新用の `CRC32` クラス、6〜7 系は `fromStream` に対応します。
+- AWS SDK と Smithy のアダプターは Base64 のパディング検査や文字列入力の扱いをバージョンに合わせます。UTF-8 の先頭の BOM はブラウザー向けでは取り除き、Node.js 向けでは残します。どちらを使うかはバンドラーの `browser` マッピングとエクスポート条件に従います。
 - `nanoid` 0〜2 系では関数を直接呼び出す CommonJS API、既定の長さ、ID に使う記号を維持します。3.1.17〜3.3.0 では本番用 ESM ファイルを含む版が対象です。この範囲の CommonJS エントリーは自動置換の対象外です。Web Crypto の `getRandomValues` は1回につき 65,536 バイトまでです。
 - `fast-crc32c` の3パッケージ、`bufferutil` 1〜2 系、`utf-8-validate` 2〜3 系、`keccak`、`bigint-buffer`、`@trufflesuite/bigint-buffer` はグローバルの `Buffer` を使うため、`nodejs_compat` を有効にしてください。`keccak` は `readable-stream` が使う Node.js 組み込みモジュール、`sse4_crc32` 6〜7 系は `node:stream` も必要です。互換性日付を 2025-10-01 として検証しています。互換機能がない環境では `nodeCompat: false` で要件を満たさない場合に報告します。Workers 側の設定は変更しません。
 

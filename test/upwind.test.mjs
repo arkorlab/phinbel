@@ -819,6 +819,7 @@ for (const bundler of ['turbopack', 'webpack']) {
       import pair from 'consumer'
       import bigint, { toBigIntBE } from '@vekexasia/bigint-buffer2'
       import { toBase64 } from '@smithy/util-base64'
+      import { toUtf8 } from '@smithy/util-utf8'
       import { fromUtf8 } from '@aws-sdk/util-utf8-node'
       import server from 'server-dep'
       import extra from 'server-dep/extra'
@@ -835,7 +836,7 @@ for (const bundler of ['turbopack', 'webpack']) {
         const adapted = pair[3].crc32c('56789', pair[3].crc32c('1234'))
         return new Response([
           toBigIntBE(bytes).toString(16), bigint.getImplementation(), pair[1],
-          direct.toString(16), adapted.toString(16), toBase64(fromUtf8('☕')),
+          direct.toString(16), adapted.toString(16), toBase64(toUtf8(fromUtf8('☕'))),
           server, value, extra, client, helper, child, invoke()
         ].join(':'))
       }

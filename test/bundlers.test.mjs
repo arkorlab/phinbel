@@ -326,7 +326,11 @@ test('no-argument factories bundle package replacements and adapters through dep
     import compute from 'consumer'
     import {crc32} from '@node-rs/crc32'
     import {toBase64} from '@smithy/util-base64'
-    globalThis.result = [...compute(new TextEncoder().encode('123456789')), crc32('☕'), toBase64('☕')]
+    import {toUtf8} from '@smithy/util-utf8'
+    globalThis.result = [
+      ...compute(new TextEncoder().encode('123456789')), crc32('☕'), toBase64('☕'),
+      toUtf8(Uint8Array.of(226, 152, 149))
+    ]
   `,
   );
   for (const [name, build] of Object.entries(builds)) {
@@ -340,6 +344,7 @@ test('no-argument factories bundle package replacements and adapters through dep
         226,
         1826273797,
         '4piV',
+        '☕',
       ]);
     });
   }

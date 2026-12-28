@@ -17,7 +17,7 @@ function throws(fn, type = Error) {
 const Bytes = globalThis.Buffer ?? Uint8Array;
 const encoder = new TextEncoder();
 
-async function exercise(name, version, api) {
+async function exercise(name, version, entry, api) {
   const data = Bytes.from(encoder.encode('123456789'));
   switch (name) {
     case 'fast-crc32c':
@@ -121,11 +121,16 @@ async function exercise(name, version, api) {
       break;
     case '@aws-sdk/util-utf8-node':
     case '@aws-sdk/util-utf8':
-    case '@smithy/util-utf8':
-      equal(api.toUtf8(api.fromUtf8('\ufeff☕')), '\ufeff☕');
+    case '@smithy/util-utf8': {
+      // The CLI uses the browser platform. Older SDKs map only the ESM
+      // decoder, while Smithy 4.3+ uses a browser export for both formats.
+      const serde = name === '@smithy/util-utf8' && /^4\.[345]\./.test(version);
+      const browser = serde || (name !== '@aws-sdk/util-utf8-node' && entry === 'dist-es/index.js');
+      equal(api.toUtf8(api.fromUtf8('\ufeff☕')), browser ? '☕' : '\ufeff☕');
       if (name !== '@aws-sdk/util-utf8-node')
         equal(api.toUint8Array('☕').join(','), '226,152,149');
       break;
+    }
     case '@aws-sdk/util-base64-node':
     case '@aws-sdk/util-base64':
     case '@smithy/util-base64':
@@ -150,7 +155,7 @@ export function worker(cases) {
     async fetch() {
       for (const [{ name, version, entry }, api] of cases) {
         try {
-          await exercise(name, version, api);
+          await exercise(name, version, entry, api);
         } catch (error) {
           return new Response(name + '@' + version + '/' + entry + ' ' + error.stack, {
             status: 500,

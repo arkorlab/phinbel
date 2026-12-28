@@ -390,3 +390,36 @@ test('ID generators and SDK helpers run without Node built-ins or Phinbel option
     ]),
   });
 });
+
+test('SDK UTF-8 adapters match the host decoder for BOM-prefixed JSON', async () => {
+  const options = {
+    stdin: {
+      resolveDir: import.meta.dirname,
+      contents: `
+        import {toUtf8 as aws} from '@aws-sdk/util-utf8'
+        import {toUtf8 as smithy} from '@smithy/util-utf8'
+        const {toUtf8: commonjs} = require('@smithy/util-utf8')
+        export default {fetch() {
+          const bytes = Uint8Array.of(0xef, 0xbb, 0xbf, 123, 125)
+          return Response.json([aws(bytes), smithy(bytes), commonjs(bytes)])
+        }}
+      `,
+    },
+    bundle: true,
+    write: false,
+    format: 'esm',
+    conditions: ['workerd'],
+    mainFields: ['module', 'main'],
+  };
+  for (const [platform, plugins, expected] of [
+    ['browser', [], '{}'],
+    ['browser', [phinbel.esbuild()], '{}'],
+    ['neutral', [phinbel.esbuild()], '\ufeff{}'],
+  ]) {
+    const result = await build({ ...options, platform, plugins });
+    assert.deepEqual(await request(result.outputFiles[0].text, []), {
+      status: 200,
+      body: JSON.stringify([expected, expected, expected]),
+    });
+  }
+});

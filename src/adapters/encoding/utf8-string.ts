@@ -1,4 +1,4 @@
-import { toUtf8 as decode } from './utf8.js';
+import { toUtf8 as decode } from './utf8-array.js';
 
 export { fromUtf8, toUint8Array } from './utf8-array.js';
 
