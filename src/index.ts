@@ -1,6 +1,7 @@
 import { createUnplugin } from 'unplugin';
 
 import { createResolver, type Options } from './core.js';
+import { applyRspack } from './rspack.js';
 
 export { createResolver, rules, validateOptions, type Finding, type Options } from './core.js';
 
@@ -66,9 +67,7 @@ export const phinbel = createUnplugin<Options | undefined, false>((options = {},
           : undefined;
     const target = resolver.resolve(request, importer, original, kind);
     if (target) {
-      // Both request parsers accept NUL escapes, even though Rspack serializes
-      // resolver results with a zero-width space. enhanced-resolve already
-      // encodes explicit overrides and preserves their query and fragment.
+      // enhanced-resolve has already escaped any literal hashes in overrides.
       const encoded = options.overrides && Object.hasOwn(options.overrides, request);
       data.request = encoded ? target : target.replaceAll('#', '\0#');
     }
@@ -94,13 +93,7 @@ export const phinbel = createUnplugin<Options | undefined, false>((options = {},
         });
       },
       rspack(compiler) {
-        compiler.hooks.normalModuleFactory.tap(name, (factory) => {
-          factory.hooks.resolve.tapPromise(name, async (data) => {
-            if (resolver.has(data.request)) {
-              await redirect(data, factory.getResolver('normal', {}), {});
-            }
-          });
-        });
+        applyRspack(compiler, resolver, options);
       },
     };
   }

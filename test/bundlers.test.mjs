@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -156,7 +156,7 @@ async function generate(bundle) {
 }
 
 function compilerBuild(compile, createPlugin) {
-  return async (entry, options) => {
+  return async (entry, options, resolve = {}) => {
     const path = join(dirname(entry), 'dist');
     const stats = await promisify(compile)({
       mode: 'development',
@@ -164,7 +164,7 @@ function compilerBuild(compile, createPlugin) {
       target: 'webworker',
       entry,
       output: { path, filename: 'worker.js' },
-      resolve: { conditionNames: ['workerd', '...'] },
+      resolve: { conditionNames: ['workerd', '...'], ...resolve },
       plugins: [createPlugin(options)],
     });
     assert.ok(!stats.hasErrors(), stats.toString({ all: false, errors: true }));
@@ -303,6 +303,8 @@ test('bundlers select the CRC fallback under a directory containing #', async (t
 test('explicit overrides respect package export conditions', async (t) => {
   const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
   t.after(() => rm(root, { recursive: true, force: true }));
+  // Keep worker.js in auto mode so Rspack recognizes both import and require().
+  await writeFile(join(root, 'package.json'), '{}');
   async function run(build, source, overrides) {
     const entry = join(root, 'worker.js');
     await writeFile(entry, source);
@@ -373,31 +375,124 @@ test('explicit overrides respect package export conditions', async (t) => {
     assert.equal(await run(builds.esbuild, source, { original: 'mapped' }), 'browser');
   });
 
-  await t.test('esbuild prefers module for import and callable main for require', async () => {
-    const manifest = { main: 'index.cjs', module: 'index.mjs' };
-    await install(root, 'dual-fields', manifest, {
-      'index.cjs': "module.exports = () => 'main'",
-      'index.mjs': "export default () => 'module'",
-    });
-    const source = `
-      import value from 'original'
-      globalThis.result = [value(), require('original')()]
-    `;
-    const result = await run(builds.esbuild, source, { original: 'dual-fields' });
-    assert.deepEqual(Array.from(result), ['module', 'main']);
+  await install(root, 'caller', main, {
+    'index.cjs': "module.exports = require('original')()",
   });
+  const source = `
+    import value from 'original'
+    import transitive from 'caller'
+    globalThis.result = [value(), require('original')(), transitive]
+  `;
+  for (const [target, manifest] of [
+    ['dual-fields', { main: 'index.cjs', module: 'index.mjs' }],
+    ['dual-exports', { exports: { import: './index.mjs', require: './index.cjs' } }],
+  ]) {
+    await install(root, target, manifest, {
+      'index.cjs': "module.exports = () => 'require branch'",
+      'index.mjs': "export default () => 'import branch'",
+    });
+    for (const name of ['esbuild', 'rspack']) {
+      await t.test(`${name} distinguishes import and require of ${target}`, async () => {
+        const result = await run(builds[name], source, { original: target });
+        assert.deepEqual(Array.from(result), ['import branch', 'require branch', 'require branch']);
+      });
+    }
+  }
+});
 
-  await t.test('esbuild distinguishes import and require edges to the same package', async () => {
-    const manifest = { exports: { import: './module.mjs', require: './module.cjs' } };
-    await install(root, 'dual', manifest, {
-      'module.mjs': "export default 'import branch'",
-      'module.cjs': "module.exports = 'require branch'",
-    });
-    const source = `
-      import value from 'original'
-      globalThis.result = [value, require('original')]
-    `;
-    const result = await run(builds.esbuild, source, { original: 'dual' });
-    assert.deepEqual(Array.from(result), ['import branch', 'require branch']);
-  });
+test('Rspack preserves a CommonJS-only alias when replacing an ESM import', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(join(root, 'package.json'), '{}');
+  const entry = join(root, 'worker.js');
+  await writeFile(
+    entry,
+    `
+    import crc from 'fast-crc32c'
+    const aliased = require('fast-crc32c')
+    globalThis.result = [crc.calculate('123456789'), aliased.calculate('123456789')]
+  `,
+  );
+  const shim = join(root, 'shim.cjs');
+  await writeFile(shim, "exports.calculate = () => 'configured alias'");
+  const code = await builds.rspack(
+    entry,
+    { root },
+    {
+      byDependency: { commonjs: { alias: { 'fast-crc32c': shim } } },
+    },
+  );
+  const context = { Buffer };
+  runInNewContext(code, context);
+  assert.deepEqual(Array.from(context.result), [0xe3069283, 'configured alias']);
+});
+
+test('Rspack honors edge-specific aliases and reports the matching override once per edge', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(join(root, 'package.json'), '{}');
+  const entry = join(root, 'worker.js');
+  await writeFile(
+    entry,
+    `
+    import value from 'source'
+    globalThis.result = [value, require('source')]
+  `,
+  );
+  for (const name of ['source', 'replacement']) {
+    await install(
+      root,
+      name,
+      { exports: { import: './i.mjs', require: './r.cjs' } },
+      {
+        'i.mjs': `export default '${name} import'`,
+        'r.cjs': `module.exports = '${name} require'`,
+      },
+    );
+  }
+  const overrides = { source: 'replacement', unused: './absent.cjs' };
+  async function run(options, resolve) {
+    const findings = [];
+    const code = await builds.rspack(
+      entry,
+      {
+        root,
+        overrides,
+        ...options,
+        onFinding(f) {
+          findings.push(f);
+        },
+      },
+      resolve,
+    );
+    const ctx = {};
+    runInNewContext(code, ctx);
+    return { result: Array.from(ctx.result), findings };
+  }
+  const audit = await run({ mode: 'audit' });
+  assert.deepEqual(audit.result, ['source import', 'source require']);
+  assert.equal(audit.findings.length, 2);
+  for (const f of audit.findings) {
+    assert.equal(f.importer, entry);
+    assert.equal(f.replacement, join(root, 'node_modules/replacement', basename(f.resolved)));
+  }
+  const excluded = await run({ exclude: ['source'] });
+  assert.deepEqual(excluded.result, audit.result);
+  assert.deepEqual(excluded.findings, []);
+  const ignored = await run({}, { byDependency: { commonjs: { alias: { source: false } } } });
+  assert.equal(ignored.result[0], 'replacement import');
+  assert.deepEqual(Object.keys(ignored.result[1]), []);
+  assert.equal(ignored.findings.length, 1);
+  assert.equal(ignored.findings[0].resolved, join(root, 'node_modules/source/i.mjs'));
+  const aliased = await run(
+    {},
+    {
+      byDependency: {
+        esm: { alias: { source: join(root, 'node_modules/source/i.mjs') + '?special' } },
+      },
+    },
+  );
+  assert.deepEqual(aliased.result, ['source import', 'replacement require']);
+  assert.equal(aliased.findings.length, 1);
+  assert.equal(aliased.findings[0].resolved, join(root, 'node_modules/source/r.cjs'));
 });
