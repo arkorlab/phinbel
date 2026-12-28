@@ -164,6 +164,27 @@ async function esmFixture(root) {
   await writeFile(join(root, 'named.mjs'), "export const value = 'named'");
 }
 
+test('Turbopack emits a relative override under a workspace path containing #', async (t) => {
+  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
+  const root = await mkdtemp(join(process.cwd(), 'upwind-fixture-ticket#42-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await esmFixture(root);
+  const config = await withPhinbel(
+    { name: 'host' },
+    { overrides: { 'named-dep': './named.mjs' } },
+  ).modifyConfig({}, { ...context, projectDir: root });
+  const [entry] = config.turbopack.rules[turboGlob('named-dep')].loaders;
+  const resourcePath = join(root, 'node_modules/named-dep/index.js');
+  const output = require(entry.loader).call(
+    { resourcePath, getOptions: () => entry.options },
+    await readFile(resourcePath, 'utf8'),
+  );
+  assert.doesNotMatch(output, /\\u0000|\0/);
+  assert.match(output, /\.\.\/\.\.\/named\.mjs/);
+  await writeFile(resourcePath, output);
+  assert.equal((await import(pathToFileURL(resourcePath).href)).value, 'named');
+});
+
 test('Turbopack forwards default and named-only ES module exports without touching subpaths', async (t) => {
   t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
   const root = await mkdtemp(join(process.cwd(), 'upwind-fixture-'));

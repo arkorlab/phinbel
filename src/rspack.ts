@@ -77,7 +77,7 @@ function installOverrides(
       const dir = directory(dependencyType, request);
       // writeModule emits a watch event. Avoid re-triggering the same build.
       if (current.get(dir) !== target) {
-        const main = relative(dir, target.replaceAll('\0#', '#')).split(sep).join('/');
+        const main = relative(dir, target).split(sep).join('/');
         const { mainFields, byDependency } = compiler.options.resolve;
         const fields = [
           'main',

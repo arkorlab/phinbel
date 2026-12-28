@@ -66,11 +66,8 @@ export const phinbel = createUnplugin<Options | undefined, false>((options = {},
           ? 'import'
           : undefined;
     const target = resolver.resolve(request, importer, original, kind);
-    if (target) {
-      // enhanced-resolve has already escaped any literal hashes in overrides.
-      const encoded = options.overrides && Object.hasOwn(options.overrides, request);
-      data.request = encoded ? target : target.replaceAll('#', '\0#');
-    }
+    // Only webpack's request syntax needs to escape literal hashes.
+    if (target) data.request = target.replaceAll('#', '\0#');
   }
 
   if (meta.framework === 'webpack' || meta.framework === 'rspack' || meta.framework === 'rsbuild') {

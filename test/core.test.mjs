@@ -67,6 +67,13 @@ test('invalid configuration fails before traversing any input', () => {
   }
 });
 
+test('overrides reject resource queries and fragments on the replacement', () => {
+  for (const target of ['./src/index.ts?raw', './src/index.ts#fragment']) {
+    const resolver = createResolver({ overrides: { legacy: target } });
+    assert.throws(() => resolver.resolve('legacy', importer, null), /Cannot replace legacy/);
+  }
+});
+
 test('only explicit overrides can handle unresolved Worker imports', () => {
   const events = [];
   const options = {

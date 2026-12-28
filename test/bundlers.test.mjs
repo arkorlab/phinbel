@@ -275,27 +275,34 @@ test('bundlers replace transitive CommonJS dependencies and preserve other impor
   });
 });
 
-test('bundlers select the CRC fallback under a directory containing #', async (t) => {
+test('bundlers resolve automatic and explicit fallbacks under a directory containing #', async (t) => {
   const root = await mkdtemp(join(import.meta.dirname, 'bundlers-ticket#42-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const pkg = join(root, 'node_modules', 'fast-crc32c');
   await cp(dirname(fileURLToPath(import.meta.resolve('fast-crc32c'))), pkg, { recursive: true });
   const entry = join(root, 'worker.mjs');
+  const adapter = join(root, 'adapter.cjs');
+  await writeFile(adapter, "module.exports = 'explicit replacement'");
   await writeFile(
     entry,
-    "import crc from 'fast-crc32c'; globalThis.result = crc.calculate('123456789')",
+    `
+    import crc from 'fast-crc32c'
+    import replacement from 'legacy'
+    globalThis.result = [crc.calculate('123456789'), replacement]
+  `,
   );
   for (const name of ['esbuild', 'webpack', 'rspack']) {
     await t.test(name, async () => {
       const replacements = [];
       const code = await builds[name](entry, {
         root,
+        overrides: { legacy: './adapter.cjs' },
         onFinding: (f) => replacements.push(f.replacement),
       });
-      assert.deepEqual(replacements, [join(pkg, 'impls/js_crc32c.js')]);
+      assert.deepEqual(replacements.sort(), [adapter, join(pkg, 'impls/js_crc32c.js')]);
       const context = { Buffer };
       runInNewContext(code, context);
-      assert.equal(context.result, 0xe3069283);
+      assert.deepEqual(Array.from(context.result), [0xe3069283, 'explicit replacement']);
     });
   }
 });

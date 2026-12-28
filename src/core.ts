@@ -155,11 +155,26 @@ type EntryKind = ImportKind | (() => ImportKind);
 
 const extensions = ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.jsx', '.tsx', '.json'];
 
-function workerResolver(kind: ImportKind) {
-  return enhancedResolve.create.sync({
+function fileResolver(options: enhancedResolve.ResolveOptionsOptionalFS) {
+  const resolver = enhancedResolve.ResolverFactory.createResolver({
+    ...options,
     // The default filesystem caches package.json for four seconds, which
     // can outlive a complete watch rebuild.
     fileSystem: fs,
+    useSyncFileSystemCalls: true,
+  });
+  return (root: string, source: string) => {
+    const id = resolver.resolveSync({}, root, source);
+    if (!id) return false;
+    // resolveSync serializes a webpack request. Decode literal hashes before
+    // comparing entries or reporting paths, keeping resource suffixes distinct.
+    const { request, query, fragment } = resolver.parse(id);
+    return query || fragment ? false : request;
+  };
+}
+
+function workerResolver(kind: ImportKind) {
+  return fileResolver({
     conditionNames: ['workerd', 'worker', 'browser', 'module', kind, 'production'],
     // Package fields predate conditional exports. A require() caller can
     // expect module.exports itself (e.g. a function), not an ESM namespace.
@@ -196,7 +211,7 @@ const resolveServerEntries = [
     ['react-server', 'edge-light', kind],
   ]),
 ].map((conditions) =>
-  enhancedResolve.create.sync({
+  fileResolver({
     conditionNames: [...conditions, 'production'],
     // A Next.js server entry may be the module field even when Worker
     // probes choose browser and Node's require resolver chooses main.
