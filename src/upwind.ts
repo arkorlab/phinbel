@@ -3,10 +3,10 @@ import { createRequire } from 'node:module';
 import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import upwind from '@stayingupwind/adapter';
 import type { NextAdapter } from 'next';
 import { createWebpackPlugin } from 'unplugin';
 
+import { loadOptions } from './config.js';
 import { createResolver, rules, unsupported, validateOptions, type Options } from './core.js';
 import { isClientEntry } from './next-boundary.js';
 import { webpackHooks } from './webpack.js';
@@ -113,14 +113,10 @@ const nextWebpack = createWebpackPlugin<UpwindOptions, false>((options) =>
   ),
 );
 
-/**
- * Compose with Upwind before Next.js compiles any server chunks. Keep
- * getCapabilities and onBuildComplete together on the original adapter:
- * they share state and Upwind publishes content-addressed output.
- */
-export function withPhinbel(adapter: NextAdapter, options: UpwindOptions = {}): NextAdapter {
+/** Decorate an existing Upwind adapter without taking ownership of its build output. */
+export function phinbel(options: UpwindOptions = {}) {
   validateOptions(options);
-  return {
+  return (adapter: NextAdapter): NextAdapter => ({
     ...adapter,
     async modifyConfig(config, context) {
       // Upwind may mutate the config in place and selects its target here.
@@ -133,10 +129,17 @@ export function withPhinbel(adapter: NextAdapter, options: UpwindOptions = {}): 
       ) {
         return next;
       }
-      const settings = {
-        ...options,
-        root: options.root ?? context.projectDir ?? legacyBuildRoot(),
-      };
+      const projectDir = context.projectDir ?? legacyBuildRoot();
+      // A shared config may contain callbacks or Vite environments. Only
+      // forward the options understood by both Next.js compilers.
+      const {
+        root = projectDir,
+        mode,
+        nodeCompat,
+        exclude,
+        overrides,
+      } = loadOptions(options, projectDir);
+      const settings = { root, mode, nodeCompat, exclude, overrides };
       bundleCandidates(next, settings, projectExternals);
       if (process.env.TURBOPACK) {
         installTurbopack(next, settings);
@@ -152,7 +155,11 @@ export function withPhinbel(adapter: NextAdapter, options: UpwindOptions = {}): 
       }
       return next;
     },
-  };
+  });
 }
 
-export default withPhinbel(upwind);
+export function withPhinbel(adapter: NextAdapter, options?: UpwindOptions): NextAdapter {
+  return phinbel(options)(adapter);
+}
+
+export default phinbel;

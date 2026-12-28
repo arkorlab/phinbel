@@ -8,9 +8,17 @@ import { runInNewContext } from 'node:vm';
 
 import commonjs from '@rollup/plugin-commonjs';
 import { nodeResolve } from '@rollup/plugin-node-resolve';
+import { createRsbuild } from '@rsbuild/core';
 import { rspack } from '@rspack/core';
 import { build as esbuild, context as esbuildContext } from 'esbuild';
 import phinbel from 'phinbel';
+import esbuildPlugin from 'phinbel/esbuild';
+import rolldownPlugin from 'phinbel/rolldown';
+import rollupPlugin from 'phinbel/rollup';
+import rsbuildPlugin from 'phinbel/rsbuild';
+import rspackPlugin from 'phinbel/rspack';
+import vitePlugin from 'phinbel/vite';
+import webpackPlugin from 'phinbel/webpack';
 import { rolldown } from 'rolldown';
 import { rollup } from 'rollup';
 import { build as vite } from 'vite';
@@ -159,6 +167,7 @@ function compilerBuild(compile, createPlugin) {
   return async (entry, options, resolve = {}) => {
     const path = join(dirname(entry), 'dist');
     const stats = await promisify(compile)({
+      context: dirname(entry),
       mode: 'development',
       devtool: false,
       target: 'webworker',
@@ -175,11 +184,12 @@ function compilerBuild(compile, createPlugin) {
 const builds = {
   async esbuild(entry, options) {
     const result = await esbuild({
+      absWorkingDir: dirname(entry),
       entryPoints: [entry],
       bundle: true,
       write: false,
       conditions: ['workerd'],
-      plugins: [phinbel.esbuild(options)],
+      plugins: [esbuildPlugin(options)],
     });
     return result.outputFiles[0].text;
   },
@@ -195,7 +205,7 @@ const builds = {
         minify: false,
         rolldownOptions: { output: { format: 'iife' } },
       },
-      plugins: [phinbel.vite({ ...options, environments: ['ssr'] })],
+      plugins: [options ? vitePlugin({ ...options, environments: ['ssr'] }) : vitePlugin()],
     });
     return result.output[0].code;
   },
@@ -204,7 +214,7 @@ const builds = {
       await rollup({
         input: entry,
         plugins: [
-          phinbel.rollup(options),
+          rollupPlugin(options),
           nodeResolve({ exportConditions: ['workerd'] }),
           commonjs(),
         ],
@@ -216,13 +226,82 @@ const builds = {
       await rolldown({
         input: entry,
         resolve: { conditionNames: ['workerd'] },
-        plugins: [phinbel.rolldown(options)],
+        plugins: [rolldownPlugin(options)],
       }),
     );
   },
-  webpack: compilerBuild(webpack, phinbel.webpack),
-  rspack: compilerBuild(rspack, phinbel.rspack),
+  webpack: compilerBuild(webpack, webpackPlugin),
+  rspack: compilerBuild(rspack, rspackPlugin),
+  async rsbuild(entry, options) {
+    const root = dirname(entry);
+    const instance = await createRsbuild({
+      cwd: root,
+      rsbuildConfig: {
+        logLevel: 'error',
+        source: { entry: { worker: entry } },
+        resolve: { conditionNames: ['workerd', '...'] },
+        output: {
+          target: 'web-worker',
+          filenameHash: false,
+          distPath: { root: 'rsbuild', js: '' },
+        },
+        performance: { chunkSplit: { strategy: 'all-in-one' } },
+        plugins: [rsbuildPlugin(options)],
+      },
+    });
+    const result = await instance.build();
+    await result.close();
+    return readFile(join(root, 'rsbuild/worker.js'), 'utf8');
+  },
 };
+
+test('bundler subpaths expose the same no-argument default and named factory', async () => {
+  for (const name of Object.keys(builds)) {
+    const entry = await import(`phinbel/${name}`);
+    assert.equal(entry.default, entry.phinbel);
+    const plugin = entry.default();
+    const original = phinbel[name]();
+    if (name === 'webpack' || name === 'rspack') {
+      assert.equal(typeof plugin.apply, 'function');
+      assert.equal(typeof original.apply, 'function');
+    } else {
+      assert.equal(plugin.name, 'phinbel');
+      assert.equal(plugin.name, original.name);
+    }
+    if (name === 'rsbuild') assert.equal(typeof plugin.setup, 'function');
+  }
+});
+
+test('no-argument factories load phinbel.config.ts from the host project', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const entry = join(root, 'worker.mjs');
+  await writeFile(entry, "import value from 'legacy'; globalThis.result = value");
+  await install(
+    root,
+    'legacy',
+    { main: 'index.mjs' },
+    { 'index.mjs': "export default 'original'" },
+  );
+  await writeFile(join(root, 'worker-impl.mjs'), "export default 'worker'");
+  await writeFile(
+    join(root, 'phinbel.config.ts'),
+    "const target: string = './worker-impl.mjs'; export default { overrides: { legacy: target } }",
+  );
+  for (const [name, build] of Object.entries(builds)) {
+    await t.test(name, async () => {
+      const cwd = process.cwd();
+      try {
+        if (name === 'rollup' || name === 'rolldown') process.chdir(root);
+        const context = {};
+        runInNewContext(await build(entry), context);
+        assert.equal(context.result, 'worker');
+      } finally {
+        process.chdir(cwd);
+      }
+    });
+  }
+});
 
 test('bundlers replace transitive CommonJS dependencies and preserve other imports', async (t) => {
   const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));

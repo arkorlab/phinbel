@@ -2,12 +2,14 @@ import { statSync } from 'node:fs';
 
 import { createUnplugin } from 'unplugin';
 
-import { createResolver, type Options } from './core.js';
+import { loadOptions, type PluginOptions } from './config.js';
+import { createResolver } from './core.js';
 import { browserDisabled } from './esbuild-browser.js';
 import { applyRspack } from './rspack.js';
 import { webpackHooks } from './webpack.js';
 
 export { createResolver, rules, validateOptions, type Finding, type Options } from './core.js';
+export { defineConfig, type PluginOptions } from './config.js';
 
 // Rollup-compatible hosts expose this.resolve; unplugin's common context does not.
 interface RollupContext {
@@ -22,16 +24,27 @@ interface RollupContext {
   } | null>;
 }
 
-export const phinbel = createUnplugin<Options | undefined, false>((options = {}, meta) => {
-  const resolver = createResolver(options);
+export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline = {}, meta) => {
   const name = 'phinbel';
 
-  if (meta.framework === 'webpack') return webpackHooks(resolver);
+  if (meta.framework === 'webpack') {
+    return webpackHooks(createResolver(loadOptions(inline, meta.webpack.compiler.context)));
+  }
   if (meta.framework === 'rspack' || meta.framework === 'rsbuild') {
+    const apply = (compiler: import('@rspack/core').Compiler) => {
+      const options = loadOptions(inline, compiler.context);
+      applyRspack(compiler, createResolver(options), options);
+    };
     return {
       name,
-      rspack(compiler) {
-        applyRspack(compiler, resolver, options);
+      rspack: apply,
+      // unplugin skips its native rspack hook for the Rsbuild host.
+      rsbuild: {
+        setup(api) {
+          api.modifyRspackConfig((config) => {
+            config.plugins.push({ apply });
+          });
+        },
       },
     };
   }
@@ -41,6 +54,7 @@ export const phinbel = createUnplugin<Options | undefined, false>((options = {},
       name,
       esbuild: {
         setup(build) {
+          const resolver = createResolver(loadOptions(inline, build.initialOptions.absWorkingDir));
           const probe = Symbol('phinbel');
           build.onResolve({ filter: /^[\w@-]/ }, async (args) => {
             if (!args.importer || args.pluginData === probe || !resolver.has(args.path)) return;
@@ -93,18 +107,32 @@ export const phinbel = createUnplugin<Options | undefined, false>((options = {},
     };
   }
 
+  // Vite supplies its final root after plugin creation. Other Rollup-style
+  // hosts use the working directory unless a config file is selected.
+  let root: string | undefined;
+  let state: ReturnType<typeof initialize> | undefined;
+  function initialize() {
+    const options = loadOptions(inline, root);
+    return { options, resolver: createResolver(options) };
+  }
   return {
     name,
     enforce: 'pre',
     vite: {
       apply: 'build',
+      configResolved(config) {
+        root = config.root;
+        state = undefined;
+      },
       applyToEnvironment(env) {
+        const { options } = (state ??= initialize());
         return (
           env.config.consumer === 'server' && (options.environments?.includes(env.name) ?? true)
         );
       },
     },
     async resolveId(source, importer, context) {
+      const { resolver } = (state ??= initialize());
       if (!importer || !resolver.has(source)) return;
       if (!('resolve' in this)) return resolver.resolve(source, importer);
       const host = this as unknown as RollupContext;

@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { withPhinbel } from 'phinbel/upwind';
+import phinbel from 'phinbel/upwind';
 
 const require = createRequire(import.meta.url);
 
@@ -18,7 +18,7 @@ async function fixture(t, manifest) {
   await writeFile(join(root, 'worker.mjs'), "export default 'replacement'");
 
   async function loader(cacheComponents, target = './worker.mjs', resolveExtensions) {
-    const adapter = withPhinbel({ name: 'host' }, { overrides: { ui: target } });
+    const adapter = phinbel({ overrides: { ui: target } })({ name: 'host' });
     const config = await adapter.modifyConfig(
       { cacheComponents, turbopack: { resolveExtensions } },
       { phase: 'phase-production-build', projectDir: root },

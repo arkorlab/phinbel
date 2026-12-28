@@ -8,7 +8,8 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 import upwind, { createAdapter } from '@stayingupwind/adapter';
-import adapter, { withPhinbel } from 'phinbel/upwind';
+import phinbel, { phinbel as namedPlugin, withPhinbel } from 'phinbel/upwind';
+import bridge from 'phinbel/upwind/adapter';
 
 const require = createRequire(import.meta.url);
 const context = {
@@ -18,11 +19,57 @@ const context = {
 };
 const glob = '**/node_modules/fast-crc32c/loader.js';
 
-test('Upwind keeps its own build output, capabilities and name', () => {
-  assert.equal(adapter.name, upwind.name);
-  assert.equal(adapter.onBuildComplete, upwind.onBuildComplete);
-  assert.equal(adapter.getCapabilities, upwind.getCapabilities);
-  assert.notEqual(adapter.modifyConfig, upwind.modifyConfig);
+test('the plugin and adapter bridge preserve Upwind hooks and identity', () => {
+  assert.equal(phinbel, namedPlugin);
+  for (const adapter of [phinbel()(upwind), withPhinbel(upwind), bridge]) {
+    assert.equal(adapter.name, upwind.name);
+    assert.equal(adapter.onBuildComplete, upwind.onBuildComplete);
+    assert.equal(adapter.getCapabilities, upwind.getCapabilities);
+    assert.notEqual(adapter.modifyConfig, upwind.modifyConfig);
+  }
+});
+
+test('the standalone plugin can decorate a host without importing Upwind', async () => {
+  await promisify(execFile)(process.execPath, [
+    '--input-type=module',
+    '--eval',
+    `
+      import { registerHooks } from 'node:module'
+      registerHooks({
+        resolve(name, context, next) {
+          if (name === '@stayingupwind/adapter') throw new Error('Unexpected Upwind dependency')
+          return next(name, context)
+        }
+      })
+      const { default: phinbel } = await import('phinbel/upwind')
+      phinbel()({ name: 'host' })
+    `,
+  ]);
+});
+
+test('the plugin loads app configuration and passes only Next.js options to Turbopack', async (t) => {
+  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
+  const projectDir = await mkdtemp(join(process.cwd(), 'upwind-fixture-'));
+  t.after(() => rm(projectDir, { recursive: true, force: true }));
+  await writeFile(
+    join(projectDir, 'phinbel.config.ts'),
+    `
+      const overrides: Record<string, string> = { redis: './worker.mjs' }
+      export default {
+        overrides, mode: 'audit', nodeCompat: false, environments: ['ssr'], onFinding() {}
+      }
+    `,
+  );
+  const root = join(projectDir, 'compat');
+  const adapter = phinbel({ root, mode: 'strict' })({ name: 'host' });
+  const config = await adapter.modifyConfig({}, { ...context, projectDir });
+  const [entry] = config.turbopack.rules[turboGlob('redis')].loaders;
+  assert.deepEqual(JSON.parse(entry.options.phinbel), {
+    root,
+    mode: 'strict',
+    nodeCompat: false,
+    overrides: { redis: './worker.mjs' },
+  });
 });
 
 test('Next 16.2 uses the active workspace app directory unless root is explicit', async (t) => {
@@ -392,29 +439,50 @@ test('webpack preserves project plugins and adds Phinbel only to server compilat
   assert.equal(typeof plugins[1].apply, 'function');
 });
 
-test('development and Upwind Node builds skip Workers rewrites', async (t) => {
-  const host = withPhinbel({ name: 'test', modifyConfig: () => ({ applied: true }) });
-  const dev = await host.modifyConfig({}, { ...context, phase: 'phase-development-server' });
+test('development and Upwind Node builds skip loading Phinbel configuration', async (t) => {
+  const projectDir = await mkdtemp(join(process.cwd(), 'upwind-fixture-'));
+  t.after(() => rm(projectDir, { recursive: true, force: true }));
+  await writeFile(
+    join(projectDir, 'phinbel.config.ts'),
+    "throw new Error('Unexpected config load')",
+  );
+  const host = phinbel()({ name: 'test', modifyConfig: () => ({ applied: true }) });
+  const dev = await host.modifyConfig(
+    {},
+    { ...context, projectDir, phase: 'phase-development-server' },
+  );
   assert.deepEqual(dev, { applied: true });
   t.mock.property(process, 'env', { ...process.env, UPWIND_BUILD_TARGET: 'node' });
-  assert.deepEqual(await host.modifyConfig({}, context), { applied: true });
+  assert.deepEqual(await host.modifyConfig({}, { ...context, projectDir }), { applied: true });
 });
 
 async function buildNext(t, root, bundler, overrides, config = {}) {
-  await writeFile(
-    join(root, 'adapter.mjs'),
-    `
-      import upwind from '@stayingupwind/adapter'
-      import { withPhinbel } from 'phinbel/upwind'
-      export default withPhinbel(upwind, { overrides: ${JSON.stringify(overrides)} })
-    `,
-  );
+  const useBridge = bundler === 'turbopack';
+  if (useBridge) {
+    await writeFile(
+      join(root, 'phinbel.config.ts'),
+      `
+        const overrides: Record<string, string> = ${JSON.stringify(overrides)}
+        export default { overrides }
+      `,
+    );
+  } else {
+    await writeFile(
+      join(root, 'adapter.mjs'),
+      `
+        import upwind from '@stayingupwind/adapter'
+        import phinbel from 'phinbel/upwind'
+        export default phinbel({ overrides: ${JSON.stringify(overrides)} })(upwind)
+      `,
+    );
+  }
+  const adapter = useBridge ? 'phinbel/upwind/adapter' : './adapter.mjs';
   await writeFile(
     join(root, 'next.config.mjs'),
     `
       import { createRequire } from 'node:module'
       export default {
-        adapterPath: createRequire(import.meta.url).resolve('./adapter.mjs'),
+        adapterPath: createRequire(import.meta.url).resolve('${adapter}'),
         ...${JSON.stringify({ ...config, experimental: { cpus: 1, ...config.experimental } })}
       }
     `,

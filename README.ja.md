@@ -20,7 +20,7 @@ npx phinbel check src/worker.ts --json
 npx phinbel build src/worker.ts -o dist/worker.mjs --strict
 ```
 
-`check` はアプリを実行せずに、置換後の依存関係をメモリー上で解析します。`build` は ES モジュールを生成します。どちらも作業ディレクトリーの `phinbel.json` を読み込みます。`--strict` を指定すると設定ファイルのモードより優先されます。CLI は `events` などの組み込みモジュール名について、インストール済みの互換パッケージと `browser` 設定を先に確認します。既定では明示的な `node:` の読み込みを実行環境に委ねます。デプロイは行いません。
+`check` はアプリを実行せずに、置換後の依存関係をメモリー上で解析します。`build` は ES モジュールを生成します。どちらも作業ディレクトリーの設定を自動で読み込みます。`--strict` を指定すると設定ファイルのモードより優先されます。CLI は `events` などの組み込みモジュール名について、インストール済みの互換パッケージと `browser` 設定を先に確認します。既定では明示的な `node:` の読み込みを実行環境に委ねます。デプロイは行いません。
 
 Node.js 互換性のない Worker には `nodeCompat: false` を指定します。使えない Node.js 組み込みモジュールの静的な ES インポートは CLI がビルド時にエラーにします。`require()` や動的な `import()` は呼び出したときに失敗するため、依存ライブラリーがエラーを捕捉して JavaScript 実装に切り替えられます。
 
@@ -28,10 +28,12 @@ Node.js 互換性のない Worker には `nodeCompat: false` を指定します�
 
 ## 置換先の依存関係を追加する
 
-たとえば、間接依存も含めて `bcrypt` を `bcryptjs` に置換する場合は、使用する API の互換性を確認した上で、`phinbel.json` に次の設定を書きます。
+たとえば、間接依存も含めて `bcrypt` を `bcryptjs` に置換する場合は、使用する API の互換性を確認した上で、`phinbel.config.ts` に次の設定を書きます。
 
-```json
-{ "overrides": { "bcrypt": "bcryptjs" } }
+```ts
+import { defineConfig } from 'phinbel';
+
+export default defineConfig({ overrides: { bcrypt: 'bcryptjs' } });
 ```
 
 ```sh
@@ -43,7 +45,7 @@ npx phinbel add
 
 まず `--dry-run` でパッケージ名を確認してください。`--json` では追加予定の `packages`、実際に追加した `added`、追加を省いた `skipped`、エラーの `errors` を確認できます。`--dry-run` なしの `add` だけがパッケージマネージャーを呼び出し、`root`（既定は作業ディレクトリー）の `package.json` の `dependencies` とロックファイルを更新します。`devDependencies` にだけある場合はバージョン指定を保って移動し、既存の通常依存、任意依存、ピア依存は維持します。
 
-別の設定ファイルは `--config path.json` で指定できます。パッケージマネージャーは対象ディレクトリーから親に向かって `packageManager` とロックファイルを探して判定し、見つからない場合は npm を使います。`--package-manager` で `npm`、`pnpm`、`yarn`、`bun` のいずれかを明示できます。新規パッケージのバージョンはパッケージマネージャーが選択します。インストール時のライフサイクルスクリプトは無効にします。
+別の設定ファイルは `--config path/to/file.ts` で指定できます。パッケージマネージャーは対象ディレクトリーから親に向かって `packageManager` とロックファイルを探して判定し、見つからない場合は npm を使います。`--package-manager` で `npm`、`pnpm`、`yarn`、`bun` のいずれかを明示できます。新規パッケージのバージョンはパッケージマネージャーが選択します。インストール時のライフサイクルスクリプトは無効にします。
 
 ## 置換の範囲
 
@@ -57,34 +59,68 @@ npx phinbel add
 
 `bcrypt`、`better-sqlite3`、`sharp` は要確認として報告します。未登録のパッケージはそのまま通します。
 
-```json
-{
-  "mode": "safe",
-  "exclude": ["bufferutil"],
-  "overrides": { "legacy-library": "./src/worker-adapter.js" }
-}
+## 設定ファイルを使う場合
+
+組み込みルールだけを使う場合は設定不要です。置換先や除外対象を変更する場合は、プロジェクト直下に `phinbel.config.ts` を置くと CLI、各バンドラー、Upwind で設定を共有できます。
+
+```ts
+import { defineConfig } from 'phinbel';
+
+export default defineConfig({
+  exclude: ['bufferutil'],
+  overrides: { 'legacy-library': './src/worker-adapter.js' },
+});
 ```
+
+[unconfig](https://github.com/antfu-collective/unconfig) で `phinbel.config.ts`、`.mts`、`.cts`、`.js`、`.mjs`、`.cjs`、`.json`、従来の `phinbel.json` の順に探し、最初の1ファイルを読み込みます。JS・TS の設定は `--dry-run` でも実行するため、信頼できるファイルを使い、同期的な設定オブジェクトをエクスポートしてください。`defineConfig` は省略でき、`phinbel/config` からも読み込めます。
+
+検索先は CLI の作業ディレクトリー、Vite のルート、webpack・Rspack の `context`、esbuild の `absWorkingDir`、Next.js のアプリディレクトリーです。ほかのホストでは作業ディレクトリーを使います。設定ファイル内の相対 `root` はそのファイルの場所を基準に解決します。CLI の `--config`、バンドラーの `configFile` でファイルを指定できます。`configFile: false` で自動読み込みを無効にできます。プラグイン引数を優先し、`overrides` はキーごとに上書きし、配列は入れ替えます。
 
 `safe` は検証済みルールと明示的な置換を適用します。`strict` は既知の非互換が残ると失敗します。`audit` は置換前の依存関係を調査します。`exclude`、`overrides`、組み込みルールの順で優先します。ファイルパスに `#` が含まれていても置換できます。置換先にリソースクエリやフラグメントは指定できません。別パッケージへの置換は API の互換性を確認の上で指定してください。
 
 CLI では Workers 向けのエントリーを持たないパッケージも `overrides` で置換できます。元のファイルを特定できない場合は、JSON の `resolved` が省略され、`version` が `unknown` になります。esbuild、webpack、Rspack では、同じファイルから同じパッケージを `import` と `require` の両方で読み込んでも、それぞれの条件に合わせて置換先を選択します。置換先に `main` と `module` のみが定義されているときは、`require` で `main`、`import` で `module` を優先します。読み込み方法が分からない場合は `import`、`require` の順に試します。
 
-## バンドラーと Next.js
+## バンドラー
 
-`import phinbel from 'phinbel'` で読み込み、Worker 向けのビルドに `phinbel.vite()`、`phinbel.rollup()`、`phinbel.rolldown()`、`phinbel.esbuild()`、`phinbel.webpack()`、`phinbel.rspack()` のいずれかを追加します。プラグインには設定を引数で渡します。
+Worker 向けのビルドに `phinbel()` を追加します。バンドラーごとにインポート先を変えるだけで、オプションなしで使えます。
 
-Next.js では `@stayingupwind/adapter@0.10.0` をインストールし、次のように指定します。
+```ts
+// vite.config.ts
+import { cloudflare } from '@cloudflare/vite-plugin';
+import phinbel from 'phinbel/vite';
+import { defineConfig } from 'vite';
+
+export default defineConfig({
+  plugins: [phinbel(), cloudflare()],
+});
+```
+
+`phinbel/vite`、`phinbel/rollup`、`phinbel/rolldown`、`phinbel/esbuild`、`phinbel/webpack`、`phinbel/rspack`、`phinbel/rsbuild` からデフォルトまたは名前付きの `phinbel` を読み込めます。従来の `phinbel.vite()` なども引き続き使えます。Rollup では node-resolve と commonjs の前に置きます。Vite ではビルド時のサーバー環境に適用し、必要に応じて `environments` で対象を絞れます。
+
+## Next.js と Upwind
+
+Phinbel は Upwind の依存解決だけを拡張し、ビルド完了処理と成果物の生成は Upwind に委ねます。Next.js 16 のアプリに `@stayingupwind/adapter@0.10.0` をインストールしてください。Upwind のプラグイン API が提供されるまでは、同梱のアダプター経由で接続できます。
 
 ```js
 // next.config.mjs
 import { createRequire } from 'node:module';
 
 export default {
-  adapterPath: createRequire(import.meta.url).resolve('phinbel/upwind'),
+  adapterPath: createRequire(import.meta.url).resolve('phinbel/upwind/adapter'),
 };
 ```
 
-ワークスペースのルートから `next build apps/web` でビルドする場合も、置換先はアプリのディレクトリーを基準に解決します。別の場所を使うときは `withPhinbel` の `root` に絶対パスを指定します。
+**移行時の変更点**　従来 `adapterPath` に指定していた `phinbel/upwind` はプラグインの入口になりました。上記の `phinbel/upwind/adapter` に変更してください。Upwind インスタンスをカスタマイズする場合は、`adapterPath` に自分の `adapter.mjs` を指定し、次のように適用します。
+
+```js
+// adapter.mjs
+import upwind from '@stayingupwind/adapter';
+import phinbel from 'phinbel/upwind';
+
+export default phinbel()(upwind);
+```
+
+`withPhinbel(upwind, options)` も引き続き使えます。ワークスペースから `next build apps/web` を実行した場合は、`apps/web` から設定を読み込み、既定では同じ場所を基準に置換先を解決します。
 
 Cloudflare 向けの本番サーバービルドで Next.js Adapter API の `modifyConfig` を拡張し、成果物の生成は Upwind に委ねます。Turbopack は React Server と Edge ランタイム用のエントリーも判定し、元のモジュール形式に合わせて ESM または CommonJS で置換先を読み込みます。上書きの対象は Turbopack が解決できる JavaScript または TypeScript のパッケージルートで、JSX と TSX にも対応します。明示的な置換は Upwind の既定の外部化設定に優先します。アプリ側で `serverExternalPackages` に指定したパッケージを置換する場合は、その指定を外してください。外部化された親パッケージは必要に応じて `transpilePackages` に追加してください。
 

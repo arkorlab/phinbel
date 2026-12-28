@@ -23,8 +23,17 @@
   "type": "module",
   "exports": {
     ".": "./dist/index.js",
+    "./config": "./dist/config.js",
     "./core": "./dist/core.js",
+    "./esbuild": "./dist/bundlers/esbuild.js",
+    "./rollup": "./dist/bundlers/rollup.js",
+    "./rolldown": "./dist/bundlers/rolldown.js",
+    "./rsbuild": "./dist/bundlers/rsbuild.js",
+    "./rspack": "./dist/bundlers/rspack.js",
+    "./vite": "./dist/bundlers/vite.js",
+    "./webpack": "./dist/bundlers/webpack.js",
     "./upwind": "./dist/upwind.js",
+    "./upwind/adapter": "./dist/upwind-adapter.js",
     "./package.json": "./package.json"
   },
   "scripts": {
@@ -41,12 +50,14 @@
     "enhanced-resolve": "^5.27.3",
     "es-module-lexer": "^3.0.6",
     "esbuild": "^0.28.2",
+    "unconfig": "^7.5.0",
     "unplugin": "^3.8.0"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^2.2.3",
     "@rollup/plugin-commonjs": "^29.1.2",
     "@rollup/plugin-node-resolve": "^16.1.0",
+    "@rsbuild/core": "^2.3.10",
     "@rspack/core": "^2.3.7",
     "@stayingupwind/adapter": "^0.10.0",
     "@types/node": "^24.19.5",

@@ -6,7 +6,8 @@ import { parseArgs } from 'node:util';
 
 import { build, formatMessagesSync, type Message, type Metafile, type Plugin } from 'esbuild';
 
-import { validateOptions, type Finding, type Options } from './core.js';
+import { loadOptions } from './config.js';
+import type { Finding } from './core.js';
 
 const help = `Phinbel for Cloudflare Workers
 
@@ -20,7 +21,7 @@ build   Bundle a Worker as an ES module with compatible replacements.
 add     Save packages needed by configured replacements in dependencies.
 
   -o, --outfile <file>   Output file for build
-  -c, --config <file>    JSON options (default: ./phinbel.json if present)
+  -c, --config <file>    Config file (defaults to phinbel.config.ts or phinbel.json)
       --strict           Fail on known unsupported dependencies
       --dry-run          Preview add without running the package manager
       --package-manager  Select npm, pnpm, yarn or bun for add
@@ -38,18 +39,6 @@ function defaultEntry() {
     }
   }
   throw new Error('No default entry found. Pass a file, e.g. phinbel check src/worker.ts');
-}
-
-function readConfig(file?: string): Options {
-  if (file === undefined && !existsSync('phinbel.json')) return {};
-  const path = file ?? 'phinbel.json';
-  try {
-    const options: unknown = JSON.parse(readFileSync(path, 'utf8'));
-    validateOptions(options);
-    return options;
-  } catch (error) {
-    throw new Error(`Invalid config ${path}: ${message(error)}`);
-  }
 }
 
 // An external require() in an ES module becomes a dynamic require shim that
@@ -178,7 +167,7 @@ async function main() {
     }
     const { addReplacements } = await import('./add.js');
     const report = await addReplacements(
-      readConfig(values.config),
+      loadOptions({ configFile: values.config }),
       values['dry-run'] ?? false,
       values['package-manager'],
     );
@@ -205,14 +194,14 @@ async function main() {
   if (checking && outfile !== undefined) throw new Error('--outfile is only valid for build');
   if (!checking && (!input || !outfile)) throw new Error('build requires an entry and --outfile');
   const entry = input || defaultEntry();
-  const config = readConfig(values.config);
+  const config = loadOptions({ configFile: values.config });
   const mode = values.strict ? 'strict' : (config.mode ?? 'safe');
   const findings: Finding[] = [];
   let parents: Parents = new Map();
   let warnings: string[] = [];
   let errors: string[] = [];
   async function bundle(diagnostics?: Plugin) {
-    const { phinbel } = await import('./index.js');
+    const { default: phinbel } = await import('./bundlers/esbuild.js');
     return build({
       entryPoints: [resolve(entry)],
       ...(checking || diagnostics ? { write: false, outdir: '.phinbel-check' } : { outfile }),
@@ -225,8 +214,9 @@ async function main() {
       logLevel: 'silent',
       plugins: [
         ...(diagnostics ? [diagnostics] : []),
-        phinbel.esbuild({
+        phinbel({
           ...config,
+          configFile: false,
           // Trace the same graph as build but defer strict failures until we
           // have all findings and their importer paths.
           mode: checking && mode === 'strict' ? 'safe' : mode,

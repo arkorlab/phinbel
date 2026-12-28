@@ -21,32 +21,32 @@ In the application, install the resulting file with `npm install -D /path/to/phi
 
 ## Bundlers
 
+Import the plugin for your bundler and add `phinbel()` to the Worker build. The built-in rules work without a configuration file or plugin options.
+
 ```ts
 // vite.config.ts
 import { cloudflare } from '@cloudflare/vite-plugin';
-import phinbel from 'phinbel';
+import phinbel from 'phinbel/vite';
 import { defineConfig } from 'vite';
 
 export default defineConfig({
-  plugins: [
-    phinbel.vite({ environments: ['worker'] }),
-    cloudflare({ viteEnvironment: { name: 'worker' } }),
-  ],
+  plugins: [phinbel(), cloudflare()],
 });
 ```
 
-The Vite plugin applies to server environments during `vite build`. Use `environments` to select only your Worker when building multiple server targets. Client bundles and the dev optimizer are outside its scope.
+Each entry exports the same factory as both `default` and `phinbel`. For example, a webpack configuration can use `import phinbel from 'phinbel/webpack'` and `plugins: [phinbel()]`.
 
-Add the corresponding [unplugin](https://github.com/unjs/unplugin) instance to the plugins of the **Worker build**. Each factory accepts the same options.
+| Bundler  | Import path        |
+| -------- | ------------------ |
+| Vite     | `phinbel/vite`     |
+| Rollup   | `phinbel/rollup`   |
+| Rolldown | `phinbel/rolldown` |
+| esbuild  | `phinbel/esbuild`  |
+| webpack  | `phinbel/webpack`  |
+| Rspack   | `phinbel/rspack`   |
+| Rsbuild  | `phinbel/rsbuild`  |
 
-| Bundler  | Plugin                                              |
-| -------- | --------------------------------------------------- |
-| Vite     | `phinbel.vite()`                                    |
-| Rollup   | `phinbel.rollup()` before node-resolve and commonjs |
-| Rolldown | `phinbel.rolldown()`                                |
-| esbuild  | `phinbel.esbuild()`                                 |
-| webpack  | `phinbel.webpack()`                                 |
-| Rspack   | `phinbel.rspack()`                                  |
+The root export still exposes `phinbel.vite()` and the other unplugin factories. On Rollup, put Phinbel before node-resolve and commonjs. On Vite, the plugin runs in server environments during `vite build`. Set `environments` only when you need to restrict the plugin to specific server environments. Client bundles and the dev optimizer are outside its scope.
 
 Configure the bundler to include dependencies and the `workerd` export condition. The [integration tests](test/bundlers.test.mjs) include complete build options for each host. A package already marked external cannot be inspected through its imports.
 
@@ -74,16 +74,18 @@ npx phinbel build src/worker.ts -o dist/worker.mjs --strict
 
 - `check` builds the reachable graph in memory, following replacements, without executing the application. Omit the entry to look for `src/index` or `index` in JS or TS. The JSON report includes findings, one importer trail per finding, warnings and errors. If a build fails without a dependency graph, the CLI can make a second pass in memory to recover the trails. The reported diagnostics come from the original build.
 - `build` uses esbuild to write an ES module. By default it leaves Worker APIs and explicit `node:` imports for the runtime. For bare built-in names such as `events`, it first checks installed shims and browser mappings. It does not deploy, inject Wrangler polyfills or change your compatibility flags.
-- Both accept `--config path.json`, `--json` and `--strict`. The flag `--strict` takes precedence over the configured mode for both commands. The default config is `phinbel.json` in the working directory. Exit codes are 0 for success, 1 for a failed check, build or installation and 2 for invalid arguments or configuration.
+- Both accept `--config path/to/file.ts`, `--json` and `--strict`. The flag `--strict` takes precedence over the configured mode for both commands. Exit codes are 0 for success, 1 for a failed check, build or installation and 2 for invalid arguments or configuration.
 
 Set `nodeCompat: false` for a Worker without Node.js compatibility. The CLI rejects static ES imports of unavailable Node built-ins. A CommonJS `require()` or dynamic `import()` fails only when called, so a dependency can catch the error and load a JavaScript fallback. An unconditional call still fails at runtime.
 
 ### Add replacement dependencies
 
-For example, to use `bcryptjs` for imports of `bcrypt`, including imports from another dependency, put this in `phinbel.json` after checking that the APIs you use are compatible.
+For example, to use `bcryptjs` for imports of `bcrypt`, including imports from another dependency, put this in `phinbel.config.ts` after checking that the APIs you use are compatible.
 
-```json
-{ "overrides": { "bcrypt": "bcryptjs" } }
+```ts
+import { defineConfig } from 'phinbel';
+
+export default defineConfig({ overrides: { bcrypt: 'bcryptjs' } });
 ```
 
 ```sh
@@ -95,55 +97,56 @@ npx phinbel add
 
 Review the package names with `--dry-run` first. The JSON report lists planned `packages`, actual `added` packages, `skipped` names and `errors`. Only `add` without `--dry-run` runs a package manager. It saves new packages in `dependencies` under `root` (defaulting to the working directory) and updates the lockfile. A dev-only dependency moves with its existing specifier. Existing runtime, optional and peer declarations are left alone.
 
-Use `--config path.json` to select another config. Phinbel looks for `packageManager` or a lockfile in the package and its parents, defaulting to npm. To select a manager explicitly, pass `--package-manager npm`, `pnpm`, `yarn` or `bun`. The manager chooses versions for new packages. The install skips lifecycle scripts.
+Use `--config path/to/file.ts` to select another config. Phinbel looks for `packageManager` or a lockfile in the package and its parents, defaulting to npm. To select a manager explicitly, pass `--package-manager npm`, `pnpm`, `yarn` or `bun`. The manager chooses versions for new packages. The install skips lifecycle scripts.
 
 ### Configuration
 
-```json
-{
-  "mode": "safe",
-  "nodeCompat": true,
-  "exclude": ["bufferutil"],
-  "overrides": {
-    "legacy-library": "./src/worker-adapter.js"
-  }
-}
+Skip this file for the built-in rules. To customize the CLI, bundler plugins and Upwind in one place, create `phinbel.config.ts` at the project root.
+
+```ts
+import { defineConfig } from 'phinbel';
+
+export default defineConfig({
+  exclude: ['bufferutil'],
+  overrides: { 'legacy-library': './src/worker-adapter.js' },
+});
 ```
 
+Phinbel uses [unconfig](https://github.com/antfu-collective/unconfig) to read the first matching file in the project directory. It prefers `phinbel.config.ts`, followed by `.mts`, `.cts`, `.js`, `.mjs`, `.cjs`, `.json` and finally the original `phinbel.json`. JS and TS configs run as trusted code, including during a dry run. Export a synchronous options object. `defineConfig` is optional and is also available from `phinbel/config`.
+
+The project directory is the CLI working directory, Vite root, webpack or Rspack context, esbuild `absWorkingDir` or Next.js app directory. Other hosts use the working directory. A relative `root` in a file is resolved against that file's directory. The CLI accepts `--config path/to/file.ts`. Bundler factories accept `configFile` to select a file or `false` to skip discovery. Inline options take precedence. Override mappings merge by key and arrays replace the configured list.
+
 - `safe` applies tested rules and explicit overrides and reports known unsupported dependencies. `strict` also fails on these findings. `audit` reports proposed changes while traversing the original graph.
-- `exclude` takes precedence over `overrides`, which take precedence over built-ins. Overrides map exact imports to project files or installed packages. Paths can contain a literal `#`. Replacement targets with resource queries or fragments are unsupported. Resolve them relative to `root` (the current working directory by default), using Worker export conditions and the replacement package’s browser mappings. The application owns compatibility for these mappings.
+- `exclude` takes precedence over `overrides`, which take precedence over built-ins. Overrides map exact imports to project files or installed packages. Paths can contain a literal `#`. Replacement targets with resource queries or fragments are unsupported. Resolve them relative to `root` (the project directory by default), using Worker export conditions and the replacement package’s browser mappings. The application owns compatibility for these mappings.
 - An explicit mapping can redirect a package even if it has no Worker export. In that case a finding can omit `resolved` and show `version: "unknown"`. esbuild, webpack and Rspack select replacement exports by `import` or `require`, even when a single file uses both forms for the same dependency. For packages with only `main` and `module` fields, `require` prefers `main` and `import` prefers `module`. When the host provides no dependency kind, Phinbel tries `import` first and falls back to `require`.
-- Pass the same options directly to a bundler plugin. In JS, use `onFinding(finding)` to collect decisions. The CLI reads JSON. The plugins use their explicit arguments.
+- Pass the same options directly to a bundler plugin. In JS, use `onFinding(finding)` to collect decisions.
 
 ## Next.js with Upwind
 
-Install `@stayingupwind/adapter@0.10.0` alongside Phinbel in a Next.js 16 application. Use the [Upwind](https://github.com/arkorlab/upwind) adapter through Phinbel.
+Phinbel changes dependency resolution for an existing [Upwind](https://github.com/arkorlab/upwind) build. Upwind owns the Next.js adapter, capabilities, build completion and deployment output. Install `@stayingupwind/adapter@0.10.0` in your Next.js 16 app.
+
+Upwind does not yet expose a plugin API. Until it does, point Next.js at the included bridge to use the built-in rules and optional project config.
 
 ```js
 // next.config.mjs
 import { createRequire } from 'node:module';
 
 export default {
-  adapterPath: createRequire(import.meta.url).resolve('phinbel/upwind'),
+  adapterPath: createRequire(import.meta.url).resolve('phinbel/upwind/adapter'),
 };
 ```
 
-For custom options, create a local adapter and point `adapterPath` to `createRequire(import.meta.url).resolve('./adapter.mjs')`.
+**Migration.** If you previously pointed `adapterPath` at `phinbel/upwind`, change it to `phinbel/upwind/adapter`. The default export of `phinbel/upwind` is now a plugin factory. For a custom Upwind instance, set `adapterPath` to your own `adapter.mjs` and apply the plugin there.
 
 ```js
 // adapter.mjs
 import upwind from '@stayingupwind/adapter';
-import { withPhinbel } from 'phinbel/upwind';
+import phinbel from 'phinbel/upwind';
 
-export default withPhinbel(upwind, {
-  exclude: ['bufferutil'],
-  overrides: { 'legacy-library': './src/worker-adapter.cjs' },
-});
+export default phinbel()(upwind);
 ```
 
-Run `next build` or `next build --webpack`. The adapter resolves override targets relative to the Next.js app directory, including when you run `next build apps/web` from a workspace root. To select a different directory, pass its absolute path as `root` to `withPhinbel`.
-
-Phinbel composes the Next.js Adapter API's `modifyConfig` hook for Cloudflare production builds. Upwind retains its capabilities and `onBuildComplete` hook and writes the deployment bundle. Node targets, browser builds and development are left alone.
+`withPhinbel(upwind, options)` remains available. This adapter decorator is a temporary integration provided by Phinbel. It only extends `modifyConfig` for Cloudflare production builds. Development, browser builds and Node targets are left alone. Run `next build` or `next build --webpack`. When running `next build apps/web` from a workspace, Phinbel looks for config in `apps/web` and resolves replacements there by default.
 
 Both Next.js bundlers preserve package entries marked with `'use client'` so that React can identify Client Components. During App Router server rendering, Phinbel also leaves the dependencies of Client Components unchanged so they match the browser bundle. A Server Component can still use the replacement for the same import. webpack identifies this boundary by the SSR layer. Turbopack uses Next.js’s `server-only` marker for the current module graph. Keep Next.js’s default mapping for this marker. This distinction does not cover shared Pages Router page code. When Cache Components is enabled, the Turbopack loader also recognizes package roots selected by the `next-js` export condition. For extensionless package entries the loader follows the default Next.js extension order or the project’s `turbopack.resolveExtensions`. Replacement modules still use Worker conditions and extension order.
 
