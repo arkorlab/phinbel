@@ -93,6 +93,16 @@ test('discards non-registry, runtime and unsafe replacement specifiers', async (
   assert.deepEqual(await replacementPackages({ overrides }, root), []);
 });
 
+test('bare built-ins only request declared shims and node: stays external', async (t) => {
+  const { root, add } = project(t);
+  add('adapter.mjs', "import 'events'; import 'node:buffer'; import 'fs/promises'");
+  const options = { overrides: { legacy: './adapter.mjs' }, nodeCompat: false };
+  assert.deepEqual(await replacementPackages(options, root), []);
+  assert.deepEqual(await replacementPackages(options, root, new Set(['events', 'buffer'])), [
+    'events',
+  ]);
+});
+
 test('follows local JS and TS adapter imports without evaluating modules or bundling packages', async (t) => {
   const { root, add } = project(t);
   add('tsconfig.json', '{"compilerOptions":{"paths":{"local/*":["./helpers/*"]}}}');

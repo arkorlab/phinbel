@@ -8,8 +8,10 @@ import { resolveWorker, type Options } from './core.js';
 
 // Only pass a bare registry name to a package manager. Reject flags, version
 // selectors, URL/Git specs and traversal segments before trimming any subpath.
-function registryName(source: string) {
-  if (isBuiltin(source) || source.endsWith('.git')) return;
+function registryName(source: string, declared: ReadonlySet<string>) {
+  // A bare 'events' can select an installed shim. Explicit node: requests
+  // always stay with the runtime. Never guess npm shims for other built-ins.
+  if (source.startsWith('node:') || source.endsWith('.git')) return;
   // A subpath such as process/browser or buffer/ explicitly selects an npm
   // shim even though the corresponding bare name is a Node built-in.
   const match = /^((?:@[a-zA-Z0-9][\w.-]*\/)?[a-zA-Z0-9][\w.-]*)(?:\/[\w-][\w.-]*)*\/?$/u.exec(
@@ -17,6 +19,7 @@ function registryName(source: string) {
   );
   const name = match?.[1];
   if (!name || name.length > 214) return;
+  if (isBuiltin(source) && !declared.has(name)) return;
   if (['node_modules', 'favicon.ico'].includes(name.toLowerCase())) return;
   return name;
 }
@@ -35,7 +38,11 @@ function localAdapter(root: string, source: string, kind: 'import' | 'require') 
 
 /** Find direct dependencies introduced by explicit replacements. The built-in
  * rules select files from the original package and require no extra installs. */
-export async function replacementPackages(options: Options, root: string): Promise<string[]> {
+export async function replacementPackages(
+  options: Options,
+  root: string,
+  declared: ReadonlySet<string> = new Set(),
+): Promise<string[]> {
   const excluded = new Set(options.exclude);
   const active = new Map(
     Object.entries(options.overrides ?? {}).filter(([source]) => !excluded.has(source)),
@@ -43,7 +50,7 @@ export async function replacementPackages(options: Options, root: string): Promi
   const packages = new Set<string>();
   const adapters = new Set<string>();
   function collect(source: string) {
-    const name = registryName(source);
+    const name = registryName(source, declared);
     if (name) packages.add(name);
   }
 

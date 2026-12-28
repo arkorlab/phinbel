@@ -1,20 +1,21 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
+import { spawnSync } from 'cross-spawn';
+
 const cli = join(import.meta.dirname, '../dist/cli.js');
 
-test('add promotes a scoped dev dependency with offline npm and builds its override subpath', async (t) => {
+function project(t) {
   const root = mkdtempSync(join(import.meta.dirname, 'cli-add-npm-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const read = (path) => readFileSync(join(root, path), 'utf8');
   const write = (path, data) =>
     writeFileSync(join(root, path), typeof data === 'string' ? data : JSON.stringify(data));
-  function run(...args) {
-    const result = spawnSync(process.execPath, [cli, ...args, '--json'], {
+  function exec(command, ...args) {
+    const result = spawnSync(command, args, {
       cwd: root,
       encoding: 'utf8',
       env: {
@@ -26,9 +27,14 @@ test('add promotes a scoped dev dependency with offline npm and builds its overr
     });
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stderr + result.stdout);
-    return JSON.parse(result.stdout);
+    return result.stdout;
   }
+  const run = (...args) => JSON.parse(exec(process.execPath, cli, ...args, '--json'));
+  return { root, read, write, run, exec };
+}
 
+test('add promotes a scoped dev dependency with offline npm and builds its override subpath', async (t) => {
+  const { root, read, write, run } = project(t);
   const name = '@fixture/shim';
   write('package.json', {
     name: 'phinbel-add-fixture',
@@ -69,4 +75,40 @@ test('add promotes a scoped dev dependency with offline npm and builds its overr
     findings.some((f) => f.source === 'legacy' && f.version === '1.0.0' && f.action === 'replace'),
   );
   assert.equal((await import(pathToFileURL(join(root, 'bundle.mjs')))).default, 'replacement');
+});
+
+test('add keeps a bare browser shim in production and ignores explicit node: imports', async (t) => {
+  const { root, read, write, run, exec } = project(t);
+  write('package.json', {
+    name: 'phinbel-browser-shims',
+    private: true,
+    devDependencies: { events: 'file:events', path: 'file:path' },
+  });
+  for (const name of ['events', 'path']) {
+    mkdirSync(join(root, name));
+    write(name + '/package.json', { name, version: '1.0.0', main: 'index.cjs' });
+    write(name + '/index.cjs', `module.exports = 'browser-${name}'`);
+  }
+  write('phinbel.json', { nodeCompat: false, overrides: { legacy: './adapter.cjs' } });
+  write('index.mjs', "export { default } from 'legacy'");
+  write(
+    'adapter.cjs',
+    `
+    let code
+    try { require('node:path') } catch (error) { code = error.code }
+    module.exports = [require('events'), code]
+  `,
+  );
+
+  const report = run('add');
+  assert.deepEqual(report.added, ['events']);
+  const manifest = JSON.parse(read('package.json'));
+  assert.deepEqual(manifest.dependencies, { events: 'file:events' });
+  assert.deepEqual(manifest.devDependencies, { path: 'file:path' });
+
+  exec('npm', 'ci', '--offline', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund');
+  assert.equal(existsSync(join(root, 'node_modules/path')), false);
+  run('build', 'index.mjs', '-o', 'bundle.mjs');
+  const bundle = await import(pathToFileURL(join(root, 'bundle.mjs')));
+  assert.deepEqual(bundle.default, ['browser-events', 'MODULE_NOT_FOUND']);
 });

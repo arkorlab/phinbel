@@ -103,11 +103,14 @@ export async function addReplacements(options: Options, dryRun: boolean, request
   const report = { command: 'add', root, packageManager, dryRun, packages, skipped, added, errors };
   try {
     const missing: string[] = [];
-    for (const name of await replacementPackages(options, root)) {
-      const declared = [pkg.dependencies, pkg.optionalDependencies, pkg.peerDependencies].some(
-        (section) => section && Object.hasOwn(section, name),
-      );
-      if (name === pkg.name || declared) {
+    const runtime = new Set(
+      [pkg.dependencies, pkg.optionalDependencies, pkg.peerDependencies].flatMap((section) =>
+        Object.keys(section ?? {}),
+      ),
+    );
+    const declared = new Set([...runtime, ...Object.keys(pkg.devDependencies ?? {})]);
+    for (const name of await replacementPackages(options, root, declared)) {
+      if (name === pkg.name || runtime.has(name)) {
         skipped.push(name);
         continue;
       }
