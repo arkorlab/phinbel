@@ -51,10 +51,19 @@ function readConfig(file?: string): Options {
 const workerBuiltins: Plugin = {
   name: 'phinbel-worker-builtins',
   setup(ctx) {
-    ctx.onResolve({ filter: /^[a-z_]/ }, ({ path, kind }) => {
-      const id = isBuiltin(path) && !path.startsWith('node:') ? 'node:' + path : path
-      if (!/^(node|cloudflare|workerd):/.test(id)) return
-      return kind === 'require-call'
+    const probe = Symbol('phinbel-browser-resolution')
+    ctx.onResolve({ filter: /^[a-z_]/ }, async ({ path, pluginData, ...context }) => {
+      if (pluginData === probe) return
+      let id = path
+      if (!/^(node|cloudflare|workerd):/.test(path)) {
+        if (!isBuiltin(path)) return
+        // Let esbuild retain installed shims and browser-field mappings,
+        // including modules disabled with false. Only fall back on a miss.
+        const browser = await ctx.resolve(path, { ...context, pluginData: probe })
+        if (!browser.errors.length) return
+        id = 'node:' + path
+      }
+      return context.kind === 'require-call'
         ? { path: id, namespace: 'phinbel-builtin' }
         : { path: id, external: true }
     })

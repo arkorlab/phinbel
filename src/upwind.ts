@@ -9,7 +9,11 @@ export type UpwindOptions = Pick<Options, 'root' | 'mode' | 'nodeCompat' | 'excl
 
 // Next externalizes some packages, including bcrypt and sharp, by default.
 // An external does not pass through either the loader or the webpack resolver.
-function bundleCandidates(config: NextBuildConfig, options: UpwindOptions) {
+function bundleCandidates(
+  config: NextBuildConfig,
+  options: UpwindOptions,
+  projectExternals: ReadonlySet<string>,
+) {
   if (options.mode === 'audit') return
   const external = new Set(config.serverExternalPackages)
   const targets = new Set(config.transpilePackages)
@@ -22,10 +26,18 @@ function bundleCandidates(config: NextBuildConfig, options: UpwindOptions) {
       .split('/')
       .slice(0, source.startsWith('@') ? 2 : 1)
       .join('/')
-    if (external.has(name)) {
+    if (projectExternals.has(name)) {
       throw new Error(`[phinbel] Remove ${name} from serverExternalPackages to override it.`)
     }
+    // Upwind normally leaves Redis and other drivers to its own bundler.
+    // An explicit project override must reach the Next.js compiler first.
+    external.delete(name)
     targets.add(name)
+  }
+  if (config.serverExternalPackages) {
+    config.serverExternalPackages = config.serverExternalPackages.filter((name) =>
+      external.has(name),
+    )
   }
   config.transpilePackages = [...targets]
 }
@@ -47,7 +59,7 @@ function installTurbopack(config: NextBuildConfig, options: UpwindOptions) {
       throw new Error(`[phinbel] Turbopack overrides must target a package root: ${name}`)
     }
     // The loader verifies this is the actual entry before replacing it.
-    entries.add(`${name}/**/*.{js,cjs,mjs}`)
+    entries.add(`${name}/**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx}`)
   }
   for (const { name, entry } of rules) {
     if (!packages.has(name) && !options.exclude?.includes(name)) entries.add(`${name}/${entry}`)
@@ -71,6 +83,8 @@ export function withPhinbel(adapter: NextAdapter, options: UpwindOptions = {}): 
   return {
     ...adapter,
     async modifyConfig(config, context) {
+      // Upwind may mutate the config in place and selects its target here.
+      const projectExternals = new Set(config.serverExternalPackages)
       const next = adapter.modifyConfig ? await adapter.modifyConfig(config, context) : config
       // Upwind publishes the effective Node target in its own modifyConfig.
       if (
@@ -80,7 +94,7 @@ export function withPhinbel(adapter: NextAdapter, options: UpwindOptions = {}): 
         return next
       }
       const settings = { root: context.projectDir ?? process.cwd(), ...options }
-      bundleCandidates(next, settings)
+      bundleCandidates(next, settings, projectExternals)
       if (process.env.TURBOPACK) {
         installTurbopack(next, settings)
       } else {

@@ -87,6 +87,54 @@ test('build bridges CommonJS Worker built-ins with ESM namespace imports', (t) =
   assert.doesNotMatch(code, /Dynamic require of/)
 })
 
+test('bare built-ins prefer browser shims in workerd without Node compatibility', async (t) => {
+  const { Miniflare } = await import('miniflare')
+  const { root, add, run } = project(t)
+  add('phinbel.json', '{"nodeCompat":false}')
+  add(
+    'worker.js',
+    "import result from 'consumer'; export default { fetch: () => Response.json(result) }",
+  )
+  add(
+    'node_modules/consumer/package.json',
+    JSON.stringify({
+      name: 'consumer',
+      main: 'index.cjs',
+      browser: { path: './browser.cjs', fs: false },
+    }),
+  )
+  add(
+    'node_modules/consumer/index.cjs',
+    `
+    module.exports = [require('events'), require('path'), Object.keys(require('fs')).length]
+  `,
+  )
+  add('node_modules/consumer/browser.cjs', "module.exports = 'mapped'")
+  add(
+    'node_modules/consumer/node_modules/events/package.json',
+    '{"name":"events","main":"index.cjs"}',
+  )
+  add('node_modules/consumer/node_modules/events/index.cjs', "module.exports = 'installed'")
+  run(0, 'build', 'worker.js', '-o', 'bundle.mjs')
+  const contents = readFileSync(join(root, 'bundle.mjs'), 'utf8')
+  assert.doesNotMatch(contents, /node:(events|path|fs)/)
+  const worker = new Miniflare({
+    enableDevRegistry: false,
+    workers: [
+      {
+        config: {
+          name: 'browser-shims',
+          compatibilityDate: '2025-10-01',
+          manifest: { mainModule: 'index.js', modules: { 'index.js': { type: 'esm', contents } } },
+        },
+      },
+    ],
+  })
+  t.after(() => worker.dispose())
+  const response = await worker.dispatchFetch('https://example.test/')
+  assert.deepEqual(await response.json(), ['installed', 'mapped', 0])
+})
+
 test('config overrides work for nested imports and can be selected explicitly', async (t) => {
   const { root, add, run } = project(t)
   add('worker.js', "export {default} from 'consumer'")

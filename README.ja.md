@@ -20,7 +20,7 @@ npx phinbel check src/worker.ts --json
 npx phinbel build src/worker.ts -o dist/worker.mjs --strict
 ```
 
-`check` はアプリを実行せずに、置換後の依存関係をメモリー上で解析します。`build` は ES モジュールを生成します。どちらも作業ディレクトリーの `phinbel.json` を読み込みます。`--strict` を指定すると設定ファイルのモードより優先されます。デプロイは行いません。
+`check` はアプリを実行せずに、置換後の依存関係をメモリー上で解析します。`build` は ES モジュールを生成します。どちらも作業ディレクトリーの `phinbel.json` を読み込みます。`--strict` を指定すると設定ファイルのモードより優先されます。CLI は `events` などの組み込みモジュール名について、インストール済みの互換パッケージと `browser` 設定を先に確認します。明示的な `node:` の読み込みは実行環境に委ねます。デプロイは行いません。
 
 ## 置換の範囲
 
@@ -44,6 +44,8 @@ npx phinbel build src/worker.ts -o dist/worker.mjs --strict
 
 `safe` は検証済みルールと明示的な置換を適用します。`strict` は既知の非互換が残ると失敗します。`audit` は置換前の依存関係を調査します。`exclude`、`overrides`、組み込みルールの順で優先します。別パッケージへの置換は API の互換性を確認の上で指定してください。
 
+CLI では Workers 向けのエントリーを持たないパッケージも `overrides` で置換できます。元のファイルを特定できない場合は、JSON の `resolved` が省略され、`version` が `unknown` になります。置換先は esbuild と webpack では `import` と `require` の条件に合わせて選択します。読み込み方法が分からない場合は `import`、`require` の順に試します。
+
 ## バンドラーと Next.js
 
 `import phinbel from 'phinbel'` で読み込み、Worker 向けのビルドに `phinbel.vite()`、`phinbel.rollup()`、`phinbel.rolldown()`、`phinbel.esbuild()`、`phinbel.webpack()`、`phinbel.rspack()` のいずれかを追加します。プラグインには設定を引数で渡します。
@@ -59,7 +61,7 @@ export default {
 }
 ```
 
-Cloudflare 向けの本番サーバービルドで Next.js Adapter API の `modifyConfig` を拡張し、成果物の生成は Upwind に委ねます。Turbopack は React Server 用のエントリーも判定し、元のモジュール形式に合わせて ESM または CommonJS で置換先を読み込みます。上書きできるのはパッケージのルートです。外部化された親パッケージは必要に応じて `transpilePackages` に追加してください。
+Cloudflare 向けの本番サーバービルドで Next.js Adapter API の `modifyConfig` を拡張し、成果物の生成は Upwind に委ねます。Turbopack は React Server 用のエントリーも判定し、元のモジュール形式に合わせて ESM または CommonJS で置換先を読み込みます。上書きの対象は Turbopack が解決できる JavaScript または TypeScript のパッケージルートです。明示的な置換は Upwind の既定の外部化設定に優先します。アプリ側で `serverExternalPackages` に指定したパッケージを置換する場合は、その指定を外してください。外部化された親パッケージは必要に応じて `transpilePackages` に追加してください。
 
 [詳しい設定と制約](README.md) · [バンドラー別のテスト](test/bundlers.test.mjs) · [貢献ガイド](CONTRIBUTING.md) · [脆弱性の報告](SECURITY.md)
 
@@ -68,3 +70,5 @@ Cloudflare 向けの本番サーバービルドで Next.js Adapter API の `modi
 Copyright 2026 Arkor and Contributors.
 
 [MIT ライセンス](LICENSE-MIT) と [Apache ライセンス 2.0](LICENSE-APACHE) のいずれかを選択できます。著作権と商標については [NOTICE](NOTICE) を参照してください。
+
+<sub>開発元 <a href="https://www.arkor.dev/">Arkor</a> およびコントリビューター</sub>

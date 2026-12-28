@@ -65,3 +65,27 @@ test('invalid configuration fails before traversing any input', () => {
     assert.throws(() => validateOptions(bad), TypeError)
   }
 })
+
+test('only explicit overrides can handle unresolved Worker imports', () => {
+  const events = []
+  const options = {
+    overrides: { legacy: './src/index.ts' },
+    onFinding: (event) => events.push(event),
+  }
+  const resolver = createResolver(options)
+  assert.equal(resolver.resolve(crc, importer, null), undefined)
+  assert.equal(resolver.resolve('legacy', importer, null), require.resolve('../src/index.ts'))
+  assert.equal(events.length, 1)
+  assert.equal(events[0].version, 'unknown')
+  assert.equal(events[0].resolved, undefined)
+  assert.equal(
+    createResolver({ ...options, mode: 'audit' }).resolve('legacy', importer, null),
+    undefined,
+  )
+  assert.equal(events.length, 2)
+  assert.equal(
+    createResolver({ ...options, exclude: ['legacy'] }).resolve('legacy', importer, null),
+    undefined,
+  )
+  assert.equal(events.length, 2)
+})

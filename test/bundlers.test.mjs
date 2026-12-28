@@ -14,25 +14,25 @@ import { rollup } from 'rollup'
 import { build as vite } from 'vite'
 import webpack from 'webpack'
 
+async function install(dir, name, manifest, files) {
+  const pkg = join(dir, 'node_modules', name)
+  await mkdir(pkg, { recursive: true })
+  await writeFile(join(pkg, 'package.json'), JSON.stringify({ name, ...manifest }))
+  if (name === 'fast-crc32c') {
+    // A resolver that ignores the selected version, entry or subpath must
+    // produce the wrong output even when the alternative file exists.
+    await mkdir(join(pkg, 'impls'))
+    await writeFile(join(pkg, 'impls/js_crc32c.js'), "export default 'incorrect fallback'")
+  }
+  for (const [file, contents] of Object.entries(files)) {
+    await writeFile(join(pkg, file), contents)
+  }
+  return pkg
+}
+
 // Put the temporary app below the repository so its dependencies can resolve
 // the real fast-crc32c and bufferutil installed by the project's lockfile.
 async function fixture(root) {
-  async function install(dir, name, manifest, files) {
-    const pkg = join(dir, 'node_modules', name)
-    await mkdir(pkg, { recursive: true })
-    await writeFile(join(pkg, 'package.json'), JSON.stringify({ name, ...manifest }))
-    if (name === 'fast-crc32c') {
-      // A resolver that ignores the selected version, entry or subpath must
-      // produce the wrong output even when the alternative file exists.
-      await mkdir(join(pkg, 'impls'))
-      await writeFile(join(pkg, 'impls/js_crc32c.js'), "export default 'incorrect fallback'")
-    }
-    for (const [file, contents] of Object.entries(files)) {
-      await writeFile(join(pkg, file), contents)
-    }
-    return pkg
-  }
-
   const esm = (dir, name, source) =>
     install(
       dir,
@@ -270,5 +270,68 @@ test('bundlers replace transitive CommonJS dependencies and preserve other impor
     const context = {}
     runInNewContext(result.output[0].code, context)
     assert.equal(context.result, 'original')
+  })
+})
+
+test('explicit overrides respect package export conditions', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  async function run(build, source, overrides) {
+    const entry = join(root, 'worker.js')
+    await writeFile(entry, source)
+    const context = {}
+    runInNewContext(await build(entry, { root, overrides }), context)
+    return context.result
+  }
+
+  await writeFile(join(root, 'adapter.mjs'), "export default 'adapter'")
+  for (const [name, build, condition] of [
+    ['Rspack', builds.rspack, 'import'],
+    ['esbuild', builds.esbuild, 'node'],
+  ]) {
+    await t.test(`${name} replaces a package with only the ${condition} export`, async () => {
+      const manifest = { exports: { [condition]: './index.mjs' } }
+      await install(root, 'legacy', manifest, { 'index.mjs': "export default 'original'" })
+      const result = await run(build, "import value from 'legacy'; globalThis.result = value", {
+        legacy: './adapter.mjs',
+      })
+      assert.equal(result, 'adapter')
+    })
+  }
+
+  const main = { main: 'index.cjs' }
+  await install(root, 'original', main, { 'index.cjs': "module.exports = 'original'" })
+
+  await t.test(
+    'esbuild resolves a require-only replacement for a CommonJS dependency',
+    async () => {
+      await install(root, 'consumer', main, { 'index.cjs': "module.exports = require('original')" })
+      const manifest = { exports: { require: './index.cjs' } }
+      await install(root, 'require-only', manifest, {
+        'index.cjs': "module.exports = 'require adapter'",
+      })
+      const result = await run(
+        builds.esbuild,
+        "import value from 'consumer'; globalThis.result = value",
+        {
+          original: 'require-only',
+        },
+      )
+      assert.equal(result, 'require adapter')
+    },
+  )
+
+  await t.test('esbuild distinguishes import and require edges to the same package', async () => {
+    const manifest = { exports: { import: './module.mjs', require: './module.cjs' } }
+    await install(root, 'dual', manifest, {
+      'module.mjs': "export default 'import branch'",
+      'module.cjs': "module.exports = 'require branch'",
+    })
+    const source = `
+      import value from 'original'
+      globalThis.result = [value, require('original')]
+    `
+    const result = await run(builds.esbuild, source, { original: 'dual' })
+    assert.deepEqual(Array.from(result), ['import branch', 'require branch'])
   })
 })

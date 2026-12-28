@@ -5,6 +5,7 @@ export { createResolver, rules, validateOptions, type Finding, type Options } fr
 
 interface ModuleRequest {
   request: string
+  dependencyType?: string
   context: string
   contextInfo: { issuer?: string }
 }
@@ -42,16 +43,21 @@ export const phinbel = createUnplugin<Options | undefined, false>((options = {},
     const { request, contextInfo, context } = data
     const importer = contextInfo.issuer
     if (!importer || !resolver.has(request)) return
-    const original = await new Promise<string | undefined>((done) => {
+    const original = await new Promise<string | null | false>((done) => {
       host.resolve(contextInfo, context, request, dependencies, (error, path) => {
-        // Let the normal resolution pipeline handle missing and ignored modules.
-        done((!error && path) || undefined)
+        // false is an ignored module. A failed probe still permits an exact override.
+        done(error ? null : (path ?? null))
       })
     })
-    if (original) {
-      const target = resolver.resolve(request, importer, original)
-      if (target) data.request = target
-    }
+    if (original === false) return
+    const kind =
+      data.dependencyType === 'commonjs'
+        ? 'require'
+        : data.dependencyType === 'esm'
+          ? 'import'
+          : undefined
+    const target = resolver.resolve(request, importer, original, kind)
+    if (target) data.request = target
   }
 
   if (meta.framework === 'webpack' || meta.framework === 'rspack' || meta.framework === 'rsbuild') {
@@ -101,14 +107,16 @@ export const phinbel = createUnplugin<Options | undefined, false>((options = {},
               with: args.with,
               pluginData: probe,
             })
-            if (
-              original.errors.length ||
-              original.external ||
-              original.namespace !== 'file' ||
-              original.suffix
+            if (original.external || original.suffix) return
+            if (!original.errors.length && original.namespace !== 'file') return
+            const kind =
+              args.kind === 'require-call' || args.kind === 'require-resolve' ? 'require' : 'import'
+            const target = resolver.resolve(
+              args.path,
+              args.importer,
+              original.errors.length ? null : original.path,
+              kind,
             )
-              return
-            const target = resolver.resolve(args.path, args.importer, original.path)
             if (target) return { path: target }
           })
         },
@@ -132,11 +140,21 @@ export const phinbel = createUnplugin<Options | undefined, false>((options = {},
       if (!('resolve' in this)) return resolver.resolve(source, importer)
       const host = this as unknown as RollupContext
       const original = await host.resolve(source, importer, { ...context, skipSelf: true })
-      if (!original || original.external) return
+      if (original?.external) return
+      // Rolldown reports kind directly. Rollup's CommonJS plugin supplies a custom flag.
+      const edge = context as {
+        kind?: string
+        custom?: { 'node-resolve'?: { isRequire?: boolean } }
+      }
+      const kind =
+        edge.kind === 'require-call' || edge.custom?.['node-resolve']?.isRequire
+          ? 'require'
+          : undefined
+      if (!original) return resolver.resolve(source, importer, null, kind)
       // @rollup/plugin-commonjs can return a virtual import proxy. Its
       // metadata retains the entry that was selected before wrapping.
       const file = original.meta?.commonjs?.resolved?.id ?? original.id
-      return resolver.resolve(source, importer, file)
+      return resolver.resolve(source, importer, file, kind)
     },
   }
 })

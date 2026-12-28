@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
-import upwind from '@stayingupwind/adapter'
+import upwind, { createAdapter } from '@stayingupwind/adapter'
 import adapter, { withPhinbel } from 'phinbel/upwind'
 
 const require = createRequire(import.meta.url)
@@ -60,9 +60,38 @@ test('Turbopack skips excluded subpaths before validating active overrides', asy
   await assert.rejects(withPhinbel(host, { overrides }).modifyConfig({}, context), /package root/)
 })
 
-const esmOverrides = { 'server-dep': './server.cjs', 'named-dep': './named.mjs' }
+const esmOverrides = {
+  'server-dep': './server.cjs',
+  'named-dep': './named.mjs',
+  redis: './worker.mjs',
+}
+const turboGlob = (source) => `**/node_modules/${source}/**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx}`
 
 async function esmFixture(root) {
+  const typed = join(root, 'node_modules/redis')
+  await mkdir(join(typed, 'src'), { recursive: true })
+  await writeFile(
+    join(typed, 'package.json'),
+    JSON.stringify({
+      name: 'redis',
+      type: 'module',
+      exports: { '.': './src/index.ts', './helper': './src/helper.ts' },
+    }),
+  )
+  await writeFile(
+    join(typed, 'src/index.ts'),
+    `
+    export type Client = string
+    export type { Options } from './helper'
+    export interface Backend { client: Client }
+    export const client: Client = 'missed'
+  `,
+  )
+  await writeFile(
+    join(typed, 'src/helper.ts'),
+    "export type Options = {}; export const helper: string = 'helper'",
+  )
+  await writeFile(join(root, 'worker.mjs'), "export const client = 'worker'")
   const server = join(root, 'node_modules/server-dep')
   const named = join(root, 'node_modules/named-dep')
   await mkdir(server, { recursive: true })
@@ -108,7 +137,7 @@ test('Turbopack forwards default and named-only ES module exports without touchi
     ['server-dep', 'extra.mjs', { default: 'extra' }],
     ['named-dep', 'index.js', { value: 'named' }],
   ]) {
-    const glob = `**/node_modules/${source}/**/*.{js,cjs,mjs}`
+    const glob = turboGlob(source)
     const [entry] = config.turbopack.rules[glob].loaders
     const resourcePath = join(root, 'node_modules', source, file)
     const forwarder = require(entry.loader).call(
@@ -117,6 +146,70 @@ test('Turbopack forwards default and named-only ES module exports without touchi
     )
     await writeFile(resourcePath, forwarder)
     assert.deepEqual({ ...(await import(pathToFileURL(resourcePath).href)) }, expected)
+  }
+})
+
+test('Upwind driver defaults yield only to active overrides, never to explicit project externals', async (t) => {
+  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' })
+  const root = await mkdtemp(join(process.cwd(), 'upwind-fixture-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const run = (options, external = ['project-dep']) =>
+    withPhinbel(upwind, { overrides: { redis: './worker.mjs' }, ...options }).modifyConfig(
+      {
+        experimental: {},
+        serverExternalPackages: external,
+        transpilePackages: ['project-transpiled'],
+      },
+      { ...context, projectDir: root },
+    )
+  const config = await run({})
+  assert.ok(config.transpilePackages.includes('redis'))
+  assert.ok(config.transpilePackages.includes('project-transpiled'))
+  assert.ok(!config.serverExternalPackages.includes('redis'))
+  assert.ok(config.serverExternalPackages.includes('ioredis'))
+  assert.ok(config.serverExternalPackages.includes('project-dep'))
+  await assert.rejects(run({}, ['redis']), /Remove redis from serverExternalPackages/)
+  for (const options of [{ mode: 'audit' }, { exclude: ['redis'] }]) {
+    const unchanged = await run(options)
+    assert.ok(unchanged.serverExternalPackages.includes('redis'))
+    assert.ok(!unchanged.transpilePackages.includes('redis'))
+  }
+  const native = withPhinbel(createAdapter({ target: 'node' }), {
+    overrides: { redis: './worker.mjs' },
+  })
+  const original = { experimental: {}, serverExternalPackages: ['redis'] }
+  const node = await native.modifyConfig(original, { ...context, projectDir: root })
+  assert.deepEqual(node.serverExternalPackages, ['redis'])
+  assert.equal(node.transpilePackages, undefined)
+})
+
+test('Turbopack forwards only runtime exports of TypeScript roots and preserves subpaths', async (t) => {
+  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' })
+  const root = await mkdtemp(join(process.cwd(), 'upwind-fixture-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await esmFixture(root)
+  const config = await withPhinbel(
+    { name: 'host' },
+    { root, overrides: esmOverrides },
+  ).modifyConfig({}, context)
+  const [entry] = config.turbopack.rules[turboGlob('redis')].loaders
+  const dir = join(root, 'node_modules/redis/src')
+  for (const file of ['index.ts', 'helper.ts']) {
+    const resourcePath = join(dir, file)
+    const contents = await readFile(resourcePath, 'utf8')
+    const output = require(entry.loader).call(
+      { resourcePath, getOptions: () => entry.options },
+      contents,
+    )
+    if (file === 'helper.ts') {
+      assert.equal(output, contents)
+    } else {
+      // Node.js disallows type stripping within node_modules. Execute the
+      // generated JS in the same directory to exercise its relative import.
+      const js = join(dir, 'output.mjs')
+      await writeFile(js, output)
+      assert.deepEqual({ ...(await import(pathToFileURL(js).href)) }, { client: 'worker' })
+    }
   }
 })
 
@@ -230,9 +323,11 @@ for (const bundler of ['turbopack', 'webpack']) {
       import server from 'server-dep'
       import extra from 'server-dep/extra'
       import { value } from 'named-dep'
+      import { client } from 'redis'
+      import { helper } from 'redis/helper'
       export const dynamic = 'force-static'
       export function GET() {
-        return new Response([pair[0].calculate('123456789').toString(16), pair[1], server, value, extra].join(':'))
+        return new Response([pair[0].calculate('123456789').toString(16), pair[1], server, value, extra, client, helper].join(':'))
       }
     `,
       )
@@ -263,7 +358,7 @@ for (const bundler of ['turbopack', 'webpack']) {
       assert.ok(body, 'Next.js generated the checksum route')
       assert.equal(
         await readFile(join(server, body), 'utf8'),
-        'e3069283:override:server:named:extra',
+        'e3069283:override:server:named:extra:worker:helper',
       )
       const bundle = JSON.parse(await readFile(join(root, '.arkor/bundle.json'), 'utf8'))
       assert.ok(Object.keys(bundle.functions).length)

@@ -21,7 +21,8 @@ export interface Options {
 export interface Finding {
   source: string
   importer: string
-  resolved: string
+  /** Absent when only the explicit replacement resolves for this target. */
+  resolved?: string
   version: string
   action: 'replace' | 'unsupported' | 'skip'
   reason: string
@@ -128,11 +129,30 @@ function packageAt(file: string) {
 
 // Explicit replacements live in the application, even when the import came
 // from a nested dependency. Prefer Worker and browser exports over Node's.
-const resolveWorker = enhancedResolve.create.sync({
-  conditionNames: ['workerd', 'worker', 'browser', 'module', 'import', 'production'],
-  mainFields: ['browser', 'module', 'main'],
-  extensions: ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.json'],
-})
+type ImportKind = 'import' | 'require'
+
+function workerResolver(kind: ImportKind) {
+  return enhancedResolve.create.sync({
+    conditionNames: ['workerd', 'worker', 'browser', 'module', kind, 'production'],
+    mainFields: ['browser', 'module', 'main'],
+    extensions: ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.json'],
+  })
+}
+const worker = { import: workerResolver('import'), require: workerResolver('require') }
+
+function resolveWorker(root: string, target: string, kind?: ImportKind) {
+  if (kind) return worker[kind](root, target)
+  // Some hosts expose only the file, without the dependency category.
+  try {
+    return worker.import(root, target)
+  } catch (error) {
+    try {
+      return worker.require(root, target)
+    } catch {
+      throw error
+    }
+  }
+}
 
 const resolveImport = enhancedResolve.create.sync({
   conditionNames: ['node', 'import', 'production'],
@@ -173,10 +193,11 @@ export function createResolver(options: Options = {}) {
   function decide(
     source: string,
     importer: string,
-    resolved: string,
-    pkg: NonNullable<ReturnType<typeof packageAt>>,
+    resolved: string | undefined,
+    pkg: ReturnType<typeof packageAt>,
+    kind?: ImportKind,
   ) {
-    const version = pkg.version
+    const version = pkg?.version ?? 'unknown'
     function report(action: Finding['action'], reason: string, replacement?: string) {
       const finding = { source, importer, resolved, version, action, reason, replacement }
       options.onFinding?.(finding)
@@ -202,7 +223,7 @@ export function createResolver(options: Options = {}) {
 
     const override = overrides.get(source)
     if (override) {
-      const target = resolveWorker(root, override)
+      const target = resolveWorker(root, override, kind)
       if (!target || !isAbsolute(target) || target === resolved) {
         throw new Error(
           '[phinbel] Cannot replace ' + source + ' with ' + override + ' from ' + root,
@@ -211,7 +232,7 @@ export function createResolver(options: Options = {}) {
       return report('replace', 'Explicit project override', target)
     }
     // A user alias or an upstream plugin may already have changed the package.
-    if (source !== pkg.name) return
+    if (!resolved || !pkg || source !== pkg.name) return
     const reason = unsupported.get(source)
     if (reason) return report('unsupported', reason)
     const rule = rules.find((rule) => rule.name === source && rule.version === version)
@@ -230,22 +251,28 @@ export function createResolver(options: Options = {}) {
     return report('replace', rule.reason, target)
   }
 
-  function resolve(source: string, importer: string, resolved?: string) {
+  // null means the host failed to resolve this import under Worker conditions.
+  // Only a project mapping can redirect a request without a verified original.
+  function resolve(source: string, importer: string, resolved?: string | null, kind?: ImportKind) {
     if (!has(source)) return
-    const file = resolved ?? (isAbsolute(importer) ? lookup(source, importer) : undefined)
-    if (!file) return
+    const file =
+      resolved === undefined && isAbsolute(importer) ? lookup(source, importer) : resolved
+    if (!file) {
+      if (overrides.has(source)) return decide(source, importer, undefined, undefined, kind)
+      return
+    }
     const pkg = packageAt(file)
-    if (pkg) return decide(source, importer, file, pkg)
+    if (pkg) return decide(source, importer, file, pkg, kind)
   }
 
   // Loader integrations receive the already-selected file instead of an import.
-  function resolveEntry(file: string) {
+  function resolveEntry(file: string, kind?: ImportKind) {
     const pkg = packageAt(file)
     if (!pkg || !has(pkg.name)) return
     if (overrides.has(pkg.name) || unsupported.has(pkg.name)) {
       const isEntry =
         lookup(pkg.name, file) === file ||
-        [resolveImport, resolveWorker, ...resolveServerEntries].some((resolve) => {
+        [resolveImport, worker.import, worker.require, ...resolveServerEntries].some((resolve) => {
           try {
             return resolve(pkg.dir, pkg.name) === file
           } catch {
@@ -254,7 +281,7 @@ export function createResolver(options: Options = {}) {
         })
       if (!isEntry) return
     }
-    return decide(pkg.name, file, file, pkg)
+    return decide(pkg.name, file, file, pkg, kind)
   }
   return { has, resolve, resolveEntry }
 }
