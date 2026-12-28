@@ -41,7 +41,7 @@ npx phinbel add --dry-run --json
 npx phinbel add
 ```
 
-`add` はエントリーファイルを必要とせず、`audit` モードでも `exclude` を除くすべての `overrides` を調べます。`@scope/shim/worker` からは `@scope/shim` を抽出します。ローカルの JS・TS アダプターは実行せず、静的に特定できるインポートをたどります。ディレクトリーを指定した場合は、Workers 向けの `import` と `require` の両方のエントリーを調べます。実行時に名前が決まる依存関係は対象外です。組み込みルールは元のパッケージに同梱された実装を使うため、追加は不要です。
+`add` はエントリーファイルを必要とせず、`audit` モードでも `exclude` を除くすべての `overrides` を調べます。`@scope/shim/worker` からは `@scope/shim` を抽出します。ローカルの JS・TS アダプターは実行せず、静的に特定できるインポートをたどります。ディレクトリーを指定した場合は、Workers 向けの `import` と `require` の両方のエントリーを調べます。実行時に名前が決まる依存関係は対象外です。組み込みルールの置換先は元のパッケージまたは Phinbel に含まれるため、追加は不要です。
 
 まず `--dry-run` でパッケージ名を確認してください。`--json` では追加予定の `packages`、実際に追加した `added`、追加を省いた `skipped`、エラーの `errors` を確認できます。`--dry-run` なしの `add` だけがパッケージマネージャーを呼び出し、`root`（既定は作業ディレクトリー）の `package.json` の `dependencies` とロックファイルを更新します。`devDependencies` にだけある場合はバージョン指定を保って移動し、既存の通常依存、任意依存、ピア依存は維持します。
 
@@ -49,26 +49,49 @@ npx phinbel add
 
 ## 置換の範囲
 
-バンドラーが実際に解決したパッケージの名前、バージョン、エントリーを照合します。同じ名前の異なるバージョンが混在しても個別に判定します。
+アプリのインポートはそのままに、`phinbel()` または `phinbel build` を使えます。設定ファイル、`overrides`、`phinbel add` は不要です。元のパッケージに**同梱**された実装、Phinbel の依存としてインストールされる**互換パッケージ**、API の差異を吸収する**アダプター**から自動で選びます。たとえば `@node-rs/crc32` のアダプターは `crc-32` の符号付きの値を符号なしのチェックサムに変換し、前回の結果を初期値として受け取れます。
 
-| 対象                              | エントリー          | 同梱の JavaScript 実装 |
-| --------------------------------- | ------------------- | ---------------------- |
-| `fast-crc32c@2.0.0`               | `loader.js`         | `impls/js_crc32c.js`   |
-| `@chainsafe/fast-crc32c@4.2.0`    | `loader.js`         | `impls/js_crc32c.js`   |
-| `bufferutil@4.3.0`                | `index.js`          | `fallback.js`          |
-| `@audc/bufferutil@4.1.0-ac.2`     | `index.js`          | `fallback.js`          |
-| `utf-8-validate@6.2.0`            | `index.js`          | `fallback.js`          |
-| `crc-universal@1.0.5`             | `index.js`          | `fallback.js`          |
-| `crc32-universal@1.0.1`           | `index.js`          | `crc32.js`             |
-| `keccak@3.0.4`                    | `index.js`          | `js.js`                |
-| `@vekexasia/bigint-buffer2@1.1.1` | `dist/node.cjs.js`  | `dist/browser.cjs.js`  |
-| `@vekexasia/bigint-buffer2@1.1.1` | `dist/node.esm.mjs` | `dist/browser.esm.mjs` |
+表は動作を確認した最初と最後のバージョンを示します。読み込み元ごとに、実際に解決されたパッケージ名、**正確なバージョン**、ルートのエントリーを[登録内容](src/rules.ts)と照合します。未登録の版、無関係なサブパス、バンドラーがすでに選んだ置換先はそのまま使います。個別のバージョンとエントリーは次のコマンドで確認できます。
 
-`@vekexasia/bigint-buffer2` では CommonJS と ESM のそれぞれに対応する実装を選びます。`browser` 設定や条件付きエクスポートによってバンドラーがすでに表の JavaScript 実装を選んでいる場合は、そのまま使います。
+```sh
+node --input-type=module -e "import { rules } from 'phinbel/core'; console.table(rules.filter(r => r.name === 'nanoid'))"
+```
 
-`fast-crc32c`、`@chainsafe/fast-crc32c`、`keccak` にはグローバルの `Buffer` が必要です。`keccak` では、`readable-stream` が使う Node.js 組み込みモジュールもバンドラーで解決できるようにしてください。これらのパッケージは互換性日付を 2025-10-01 とし、`nodejs_compat` を有効にしてテストしています。Node.js 互換機能を使わない場合は `nodeCompat: false` を指定します。バンドラーが JavaScript 実装を直接選んだ場合も、Phinbel は `Buffer` が必要なことを報告します。Workers 側の設定は変更しません。
+| パッケージ                    | 確認した版の範囲        | 方式           | 置換先または API                             |
+| ----------------------------- | ----------------------- | -------------- | -------------------------------------------- |
+| `crc-native`                  | 1.0.0–1.1.9             | 互換パッケージ | `crc-universal/fallback.js`                  |
+| `@node-rs/crc32`              | 0.1.1–1.10.8            | アダプター     | `crc32, crc32c`                              |
+| `sse4_crc32`                  | 1.0.0–7.0.0             | アダプター     | `calculate, CRC32 / fromStream`              |
+| `utf-8-validate`              | 1.0.0–1.2.2             | アダプター     | `Validation.isValidUTF8`                     |
+| `@aws-sdk/util-utf8-node`     | 0.1.0-preview.1–3.259.0 | アダプター     | `UTF-8`                                      |
+| `@aws-sdk/util-base64-node`   | 0.1.0-preview.1–3.209.0 | アダプター     | `Base64`                                     |
+| `@aws-sdk/util-utf8`          | 3.215.0–3.374.0         | アダプター     | `UTF-8`                                      |
+| `@aws-sdk/util-base64`        | 3.202.0–3.374.0         | アダプター     | `Base64`                                     |
+| `@smithy/util-utf8`           | 1.0.0–4.5.2             | アダプター     | `UTF-8`                                      |
+| `@smithy/util-base64`         | 1.0.0–4.6.2             | アダプター     | `Base64`                                     |
+| `fast-crc32c`                 | 0.1.0–2.0.0             | 同梱           | `crc32c.js / impls/js_crc32c.js`             |
+| `@chainsafe/fast-crc32c`      | 3.0.0–4.2.0             | 同梱           | `impls/js_crc32c.js`                         |
+| `@owncoral/fast-crc32c`       | 2.0.0                   | 同梱           | `impls/js_crc32c.js`                         |
+| `bufferutil`                  | 1.0.0–4.3.0             | 同梱           | `fallback.js`                                |
+| `@audc/bufferutil`            | 4.1.0-ac.1–4.1.0-ac.2   | 同梱           | `fallback.js`                                |
+| `utf-8-validate`              | 2.0.0–6.2.0             | 同梱           | `fallback.js`                                |
+| `crc-universal`               | 1.0.0–1.0.5             | 同梱           | `browser.js / fallback.js`                   |
+| `crc32-universal`             | 1.0.1                   | 同梱           | `crc32.js`                                   |
+| `keccak`                      | 1.0.0–3.0.4             | 同梱           | `js.js`                                      |
+| `bigint-buffer`               | 0.1.0–1.1.5             | 同梱           | `browser.js`                                 |
+| `@trufflesuite/bigint-buffer` | 1.1.6–1.1.10            | 同梱           | `dist/browser.js`                            |
+| `@vekexasia/bigint-buffer2`   | 1.0.0–1.1.1             | 同梱           | `dist/browser.cjs.js / dist/browser.esm.mjs` |
+| `uuid`                        | 7.0.0-beta.0–14.0.3     | 同梱           | `Web Crypto`                                 |
+| `@lukeed/csprng`              | 1.0.0–1.1.0             | 同梱           | `Web Crypto`                                 |
+| `get-random-values`           | 1.0.0–5.0.1             | アダプター     | `crypto.getRandomValues`                     |
+| `nanoid`                      | 0.1.0–2.1.11            | アダプター     | `nanoid(size)`                               |
+| `nanoid`                      | 3.1.17–6.0.2            | 同梱           | `Web Crypto`                                 |
 
-`bcrypt`、`better-sqlite3`、`sharp` は要確認として報告します。未登録のパッケージはそのまま通します。
+- `sse4_crc32` はソフトウェアで計算します。1〜5 系は逐次更新用の `CRC32` クラス、6〜7 系は `fromStream` に対応します。SDK 用のアダプターも Base64 のパディング検査や文字列入力の扱いをバージョンに合わせます。
+- `nanoid` 0〜2 系では関数を直接呼び出す CommonJS API、既定の長さ、ID に使う記号を維持します。3.1.17〜3.3.0 では本番用 ESM ファイルを含む版が対象です。この範囲の CommonJS エントリーは自動置換の対象外です。Web Crypto の `getRandomValues` は1回につき 65,536 バイトまでです。
+- `fast-crc32c` の3パッケージ、`bufferutil` 1〜2 系、`utf-8-validate` 2〜3 系、`keccak`、`bigint-buffer`、`@trufflesuite/bigint-buffer` はグローバルの `Buffer` を使うため、`nodejs_compat` を有効にしてください。`keccak` は `readable-stream` が使う Node.js 組み込みモジュール、`sse4_crc32` 6〜7 系は `node:stream` も必要です。互換性日付を 2025-10-01 として検証しています。互換機能がない環境では `nodeCompat: false` で要件を満たさない場合に報告します。Workers 側の設定は変更しません。
+
+`bcrypt`、`better-sqlite3`、`sharp` は要確認として報告します。未登録のパッケージはそのまま通します。実際に Worker にリクエストを送り、利用する API の動作を確認してください。
 
 ## 設定ファイルを使う場合
 

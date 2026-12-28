@@ -6,50 +6,115 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { createResolver, rules, validateOptions } from 'phinbel/core';
+import { createResolver, resolveWorker, rules, validateOptions } from 'phinbel/core';
 
 const require = createRequire(import.meta.url);
 const importer = import.meta.filename;
 const crc = 'fast-crc32c';
 
-test('registry entries refer to files inside the selected package', () => {
+function replacement(dir, rule) {
+  if (rule.strategy === 'package') return require.resolve(rule.replacement);
+  if (rule.strategy === 'adapter') return require.resolve('../dist/' + rule.replacement);
+  return join(dir, rule.replacement);
+}
+
+test('pinned package roots resolve to the registered implementations', () => {
   const resolver = createResolver();
-  for (const rule of rules) {
-    const dir = dirname(findPackageJSON(rule.name, import.meta.url));
-    const entry = join(dir, rule.entry);
-    const target = join(dir, rule.replacement);
-    const roots = [require.resolve(rule.name), fileURLToPath(import.meta.resolve(rule.name))];
-    assert.ok(roots.includes(entry), entry);
-    assert.equal(resolver.resolve(rule.name, importer, entry), target);
-    assert.equal(resolver.resolveEntry(entry), target);
-    assert.equal(resolver.resolve(rule.name, importer, target), undefined);
-    assert.equal(resolver.resolveEntry(target), undefined);
-    assert.equal(resolver.resolve(rule.name + '/' + rule.entry, importer, entry), undefined);
-    assert.equal(resolver.resolve(rule.name, importer, entry + '?raw'), undefined);
-    const excluded = createResolver({ exclude: [rule.name] });
-    assert.equal(excluded.resolve(rule.name, importer, entry), undefined);
-    assert.equal(excluded.resolveEntry(entry), undefined);
+  const { dependencies, devDependencies } = require('../package.json');
+  for (const name of new Set(rules.map((rule) => rule.name))) {
+    const version = dependencies[name] ?? devDependencies[name];
+    // Keep the legacy native bigint-buffer addon out of the development install.
+    if (name === 'bigint-buffer') continue;
+    const dir = dirname(findPackageJSON(name, import.meta.url));
+    const roots = new Set([
+      require.resolve(name),
+      fileURLToPath(import.meta.resolve(name)),
+      resolveWorker(import.meta.dirname, name, 'import'),
+      resolveWorker(import.meta.dirname, name, 'require'),
+    ]);
+    const matches = rules.filter((rule) => rule.name === name && rule.version === version);
+    assert.ok(matches.length, name);
+    for (const rule of matches) {
+      const entry = join(dir, rule.entry);
+      const target = replacement(dir, rule);
+      assert.ok(roots.has(entry), entry);
+      assert.equal(resolver.resolve(name, importer, entry), target);
+      assert.equal(resolver.resolveEntry(entry), target);
+      assert.equal(resolver.resolve(name, importer, target), undefined);
+      assert.equal(resolver.resolveEntry(target), undefined);
+      assert.equal(resolver.resolve(name + '/' + rule.entry, importer, entry), undefined);
+      assert.equal(resolver.resolve(name, importer, entry + '?raw'), undefined);
+      const excluded = createResolver({ exclude: [name] });
+      assert.equal(excluded.resolve(name, importer, entry), undefined);
+      assert.equal(excluded.resolveEntry(entry), undefined);
+    }
   }
   assert.equal(resolver.resolve(crc, importer, require.resolve('bufferutil')), undefined);
   assert.equal(resolver.resolve(crc, importer, '\0virtual'), undefined);
 });
 
-test('a nested, unverified release is skipped even if its entry and fallback exist', async (t) => {
+test('each nested version selects only its own entries and respects runtime requirements', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'phinbel-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const consumer = join(root, 'node_modules', 'consumer');
+  const entrypoint = join(consumer, 'index.js');
   const events = [];
   const resolver = createResolver({ mode: 'strict', onFinding: (event) => events.push(event) });
-  for (const { name, entry, replacement } of rules) {
+  const web = createResolver({ mode: 'strict', nodeCompat: false });
+  const keys = new Set();
+  for (const rule of rules) {
+    const { name, version, entry, strategy } = rule;
+    const key = name + '@' + version + '/' + entry;
+    assert.ok(!keys.has(key), key);
+    keys.add(key);
     const dir = join(consumer, 'node_modules', name);
-    for (const path of [entry, replacement]) {
-      await mkdir(dirname(join(dir, path)), { recursive: true });
-      await writeFile(join(dir, path), '');
-    }
-    await writeFile(join(dir, 'package.json'), JSON.stringify({ name, version: '99.0.0' }));
     const file = join(dir, entry);
-    assert.equal(resolver.resolve(name, join(consumer, 'index.js'), file), undefined);
-    assert.equal(events.pop()?.action, 'skip', name);
+    const target = replacement(dir, rule);
+    const manifest = join(dir, 'package.json');
+    for (const path of strategy === 'bundled' ? [file, target] : [file]) {
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, '');
+    }
+    await writeFile(manifest, JSON.stringify({ name, version, main: entry }));
+    assert.equal(resolver.resolve(name, entrypoint, file), target, key);
+    assert.equal(events.pop()?.version, version);
+    assert.equal(resolver.resolveEntry(file), target, key);
+    assert.equal(resolver.resolve(name, entrypoint, join(dir, 'other.js')), undefined, key);
+    if (rule.needsBuffer || rule.needsStream) {
+      assert.throws(() => web.resolve(name, entrypoint, file), /nodejs_compat/, key);
+    } else {
+      assert.equal(web.resolve(name, entrypoint, file), target, key);
+    }
+    await writeFile(manifest, JSON.stringify({ name, version: version + '-untested' }));
+    assert.equal(resolver.resolve(name, entrypoint, file), undefined, key);
+    assert.equal(events.pop()?.action, 'skip', key);
+  }
+});
+
+test('built-in dependencies and adapters are independent of the application root', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'phinbel-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const shadow = join(root, 'node_modules', 'crc-universal');
+  await mkdir(shadow, { recursive: true });
+  await writeFile(join(shadow, 'fallback.js'), 'throw new Error("wrong package")');
+  await writeFile(join(root, 'override.cjs'), '');
+  const events = [];
+  for (const [name, target] of [
+    ['crc-native', require.resolve('crc-universal/fallback.js')],
+    ['@node-rs/crc32', require.resolve('../dist/adapters/crc.cjs')],
+  ]) {
+    const audit = createResolver({ root, mode: 'audit', onFinding: (event) => events.push(event) });
+    assert.equal(audit.resolve(name, importer), undefined);
+    assert.equal(events.pop()?.replacement, target);
+    const overrides = { [name]: './override.cjs' };
+    assert.equal(
+      createResolver({ root, overrides }).resolve(name, importer),
+      join(root, 'override.cjs'),
+    );
+    assert.equal(
+      createResolver({ root, overrides, exclude: [name] }).resolve(name, importer),
+      undefined,
+    );
   }
 });
 

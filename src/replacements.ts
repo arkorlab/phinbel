@@ -37,7 +37,7 @@ function localAdapter(root: string, source: string, kind: 'import' | 'require') 
 }
 
 /** Find direct dependencies introduced by explicit replacements. The built-in
- * rules select files from the original package and require no extra installs. */
+ * rules use files shipped with Phinbel or the original package. */
 export async function replacementPackages(
   options: Options,
   root: string,

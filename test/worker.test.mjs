@@ -7,34 +7,10 @@ import { promisify } from 'node:util';
 
 import { cloudflare } from '@cloudflare/vite-plugin';
 import { build } from 'esbuild';
-import { Miniflare } from 'miniflare';
 import phinbel from 'phinbel';
 import { createBuilder } from 'vite';
 
-const config = {
-  name: 'example',
-  compatibilityDate: '2025-10-01',
-  compatibilityFlags: ['nodejs_compat'],
-};
-async function request(contents, compatibilityFlags = config.compatibilityFlags) {
-  const worker = new Miniflare({
-    workers: [
-      {
-        config: {
-          ...config,
-          compatibilityFlags,
-          manifest: { mainModule: 'index.js', modules: { 'index.js': { type: 'esm', contents } } },
-        },
-      },
-    ],
-  });
-  try {
-    const response = await worker.dispatchFetch('https://example.test/');
-    return { status: response.status, body: await response.text() };
-  } finally {
-    await worker.dispose();
-  }
-}
+import { config, request } from './workerd.mjs';
 
 test('Cloudflare Vite and CLI bundles run transitive JS fallbacks in workerd', async (t) => {
   const root = await mkdtemp(join(import.meta.dirname, 'worker-'));
@@ -163,6 +139,8 @@ test('JS fallbacks for Node entries run on typed arrays without nodejs_compat', 
     const {mask, unmask} = require('@audc/bufferutil')
     const {crc32} = require('crc-universal')
     const checksum = require('crc32-universal')
+    const compatible = require('crc-native')
+    const {crc32c} = require('@node-rs/crc32')
     const {toBufferLE} = require('@vekexasia/bigint-buffer2')
     module.exports = () => {
       // Both CRC-32 loaders normally delegate this size to a native addon.
@@ -173,7 +151,10 @@ test('JS fallbacks for Node entries run on typed arrays without nodejs_compat', 
       const prefix = Array.from(out.subarray(0, 5))
       const restored = out.subarray(1)
       unmask(restored, key)
-      return {prefix, crc: crc32(restored).toString(16), checksum: checksum(restored).toString(16)}
+      return {
+        prefix, crc: crc32(restored).toString(16), checksum: checksum(restored).toString(16),
+        direct: compatible.crc32(restored).toString(16), seeded: crc32c('56789', crc32c('1234')).toString(16)
+      }
     }
   `,
   );
@@ -207,8 +188,10 @@ test('JS fallbacks for Node entries run on typed arrays without nodejs_compat', 
   });
   assert.deepEqual(found.sort(), [
     ['@audc/bufferutil', 'fallback.js'],
+    ['@node-rs/crc32', 'crc.cjs'],
     ['@vekexasia/bigint-buffer2', 'browser.cjs.js'],
     ['@vekexasia/bigint-buffer2', 'browser.esm.mjs'],
+    ['crc-native', 'fallback.js'],
     ['crc-universal', 'fallback.js'],
     ['crc32-universal', 'crc32.js'],
   ]);
@@ -218,7 +201,192 @@ test('JS fallbacks for Node entries run on typed arrays without nodejs_compat', 
       prefix: [0, 1, 3, 1, 7],
       crc: '3abcfcee',
       checksum: '3abcfcee',
+      direct: '3abcfcee',
+      seeded: 'e3069283',
       signed: '-2',
     }),
+  });
+});
+
+test('CLI bundles compatible packages and adapters with no configuration or add step', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'worker-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dir = join(root, 'node_modules', 'consumer');
+  const legacy = join(dir, 'node_modules', 'utf-8-validate');
+  await mkdir(legacy, { recursive: true });
+  await writeFile(
+    join(dir, 'package.json'),
+    JSON.stringify({ name: 'consumer', type: 'commonjs' }),
+  );
+  await writeFile(
+    join(legacy, 'package.json'),
+    JSON.stringify({ name: 'utf-8-validate', version: '1.2.2' }),
+  );
+  await writeFile(join(legacy, 'index.js'), "throw new Error('native validation')");
+  await writeFile(join(legacy, 'fallback.js'), 'exports.Validation = {isValidUTF8: () => true}');
+  const ids = join(dir, 'node_modules', 'nanoid');
+  await mkdir(ids);
+  await writeFile(
+    join(ids, 'package.json'),
+    JSON.stringify({
+      name: 'nanoid',
+      version: '2.1.11',
+      browser: { './index.js': './index.browser.js' },
+    }),
+  );
+  await writeFile(join(ids, 'index.js'), "throw new Error('Node ID generator')");
+  await writeFile(join(ids, 'index.browser.js'), "throw new Error('legacy browser generator')");
+  await writeFile(
+    join(dir, 'index.js'),
+    `
+    const {Readable} = require('node:stream')
+    const {once} = require('node:events')
+    const {Validation} = require('utf-8-validate')
+    const id = require('nanoid')
+    const {fromStream, calculate} = require('sse4_crc32')
+    const {crc32} = require('crc-native')
+    const {crc32c} = require('@node-rs/crc32')
+    const {calculate: fork} = require('@owncoral/fast-crc32c')
+    const {toBufferLE, toBigIntLE} = require('@trufflesuite/bigint-buffer')
+    module.exports = async () => {
+      const bytes = Buffer.from('123456789')
+      const sink = fromStream(Readable.from(['456', '789']), calculate('123'))
+      await once(sink, 'finish')
+      return {
+        stream: sink.crc,
+        id: id(12).length,
+        legacy: [Validation.isValidUTF8(bytes), Validation.isValidUTF8(Buffer.from([0xc0,0x80]))],
+        crc: crc32(bytes),
+        chunked: crc32c(bytes.subarray(4), crc32c('1234')),
+        fork: fork(bytes),
+        bigint: toBigIntLE(toBufferLE(0x123456789abcdefn, 8)).toString(16)
+      }
+    }
+  `,
+  );
+  await writeFile(
+    join(root, 'worker.js'),
+    `
+    import compute from 'consumer'
+    import valid from 'utf-8-validate'
+    import { nanoid } from 'nanoid'
+    import {crc32} from '@node-rs/crc32'
+    export default {async fetch() {
+      return Response.json({...await compute(), current: valid(Buffer.of(0xff)), unicode: crc32('☕'), currentId: nanoid().length})
+    }}
+  `,
+  );
+  const cli = join(import.meta.dirname, '../dist/cli.js');
+  const { stdout } = await promisify(execFile)(
+    process.execPath,
+    [cli, 'build', 'worker.js', '-o', 'bundle.mjs', '--json'],
+    { cwd: root },
+  );
+  const { findings } = JSON.parse(stdout);
+  const versions = findings
+    .filter((row) => row.source === 'utf-8-validate')
+    .map((row) => row.version);
+  assert.deepEqual(versions.sort(), ['1.2.2', '6.2.0']);
+  assert.ok(
+    findings.some(
+      (row) =>
+        row.source === 'nanoid' &&
+        row.version === '2.1.11' &&
+        row.resolved.endsWith('index.browser.js'),
+    ),
+  );
+  assert.ok(
+    findings.some(
+      (row) => row.source === '@node-rs/crc32' && row.replacement.endsWith('crc-browser.js'),
+    ),
+  );
+  const bundle = await readFile(join(root, 'bundle.mjs'), 'utf8');
+  assert.doesNotMatch(bundle, /native validation|crc32-wasm32-wasi|node-gyp-build/);
+  assert.deepEqual(await request(bundle), {
+    status: 200,
+    body: JSON.stringify({
+      stream: 0xe3069283,
+      id: 12,
+      legacy: [true, false],
+      crc: 0xcbf43926,
+      chunked: 0xe3069283,
+      fork: 0xe3069283,
+      bigint: '123456789abcdef',
+      current: false,
+      unicode: 1826273797,
+      currentId: 21,
+    }),
+  });
+});
+
+test('ID generators and SDK helpers run without Node built-ins or Phinbel options', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'worker-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(
+    join(root, 'consumer.cjs'),
+    `
+    const {fromBase64, toBase64} = require('@aws-sdk/util-base64-node')
+    const {toUtf8, fromUtf8} = require('@aws-sdk/util-utf8-node')
+    const {toUint8Array} = require('@aws-sdk/util-utf8')
+    const smithy = require('@smithy/util-base64')
+    module.exports = input => {
+      const bytes = fromUtf8(input)
+      const view = toUint8Array(new DataView(bytes.buffer, 3, 3))
+      let bad = false
+      try { fromBase64('YQ') } catch (error) { bad = error instanceof TypeError }
+      return [toUtf8(fromBase64(toBase64(bytes))), toBase64(view), smithy.toBase64('☕'), bad]
+    }
+  `,
+  );
+  const options = {
+    stdin: {
+      resolveDir: root,
+      contents: `
+        import {v4, v5, validate} from 'uuid'
+        import {nanoid, customAlphabet} from 'nanoid'
+        import getRandomValues from 'get-random-values'
+        import { random } from '@lukeed/csprng'
+        import {toUtf8} from '@smithy/util-utf8'
+        import {fromBase64} from '@aws-sdk/util-base64'
+        import compute from './consumer.cjs'
+        export default {fetch() {
+          const bytes = random(16)
+          return Response.json([
+            ...compute('\\ufeff☕test'), toUtf8(fromBase64('4piV')), toUtf8('☕'),
+            validate(v4()), v5('cloudflare.com', v5.DNS), nanoid(17).length,
+            /^[abc]{8}$/.test(customAlphabet('abc', 8)()),
+            bytes.byteLength, getRandomValues(bytes) === bytes
+          ])
+        }}
+      `,
+    },
+    platform: 'neutral',
+    mainFields: ['module', 'main'],
+    conditions: ['workerd', 'node'],
+    bundle: true,
+    format: 'esm',
+    write: false,
+    logLevel: 'silent',
+  };
+  await assert.rejects(build(options), /Could not resolve "(?:node:)?(?:buffer|crypto)"/);
+  const result = await build({ ...options, plugins: [phinbel.esbuild()] });
+  const bundle = result.outputFiles[0].text;
+  assert.doesNotMatch(bundle, /node:crypto|node:buffer|util-buffer-from/);
+  assert.deepEqual(await request(bundle, []), {
+    status: 200,
+    body: JSON.stringify([
+      '\ufeff☕test',
+      '4piV',
+      '4piV',
+      true,
+      '☕',
+      '☕',
+      true,
+      '9c48b9a3-111b-562f-9a58-f48abcaef99e',
+      17,
+      true,
+      16,
+      true,
+    ]),
   });
 });

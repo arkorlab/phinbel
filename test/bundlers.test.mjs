@@ -303,6 +303,48 @@ test('no-argument factories load phinbel.config.ts from the host project', async
   }
 });
 
+test('no-argument factories bundle package replacements and adapters through dependencies', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await install(
+    root,
+    'consumer',
+    { main: 'index.cjs' },
+    {
+      'index.cjs': `
+      const {crc32} = require('crc-native')
+      const {crc32c} = require('@node-rs/crc32')
+      const {fromUtf8} = require('@aws-sdk/util-utf8-node')
+      module.exports = bytes => [crc32(bytes), crc32c(bytes.subarray(3), crc32c(bytes.subarray(0, 3))), fromUtf8('☕')[0]]
+    `,
+    },
+  );
+  const entry = join(root, 'worker.mjs');
+  await writeFile(
+    entry,
+    `
+    import compute from 'consumer'
+    import {crc32} from '@node-rs/crc32'
+    import {toBase64} from '@smithy/util-base64'
+    globalThis.result = [...compute(new TextEncoder().encode('123456789')), crc32('☕'), toBase64('☕')]
+  `,
+  );
+  for (const [name, build] of Object.entries(builds)) {
+    await t.test(name, async () => {
+      const context = { TextEncoder, TextDecoder, Uint8Array };
+      const code = await build(entry);
+      runInNewContext(code, context);
+      assert.deepEqual(Array.from(context.result), [
+        0xcbf43926,
+        0xe3069283,
+        226,
+        1826273797,
+        '4piV',
+      ]);
+    });
+  }
+});
+
 test('bundlers replace transitive CommonJS dependencies and preserve other imports', async (t) => {
   const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -732,5 +774,45 @@ test('Rspack watch follows moved import and require exports without restarting',
   } finally {
     await promisify(watching.close.bind(watching))();
     await promisify(compiler.close.bind(compiler))();
+  }
+});
+
+test('Rollup respects aliases and externals applied to the file selected by node-resolve', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const input = join(root, 'worker.mjs');
+  const alias = join(root, 'alias.mjs');
+  const original = fileURLToPath(import.meta.resolve('@node-rs/crc32'));
+  await writeFile(input, "import {crc32} from '@node-rs/crc32'; globalThis.result = crc32('abc')");
+  await writeFile(alias, "export const crc32 = () => 'explicit alias'");
+  for (const external of [false, true]) {
+    const findings = [];
+    const bundle = await rollup({
+      input,
+      external: (id, importer, resolved) => external && resolved && id === original,
+      plugins: [
+        rollupPlugin({ onFinding: (finding) => findings.push(finding) }),
+        {
+          name: 'alias',
+          resolveId(id) {
+            if (!external && id === original) return alias;
+          },
+        },
+        nodeResolve(),
+        commonjs(),
+      ],
+    });
+    try {
+      const { output } = await bundle.generate({ format: 'es' });
+      assert.deepEqual(findings, []);
+      if (external) assert.deepEqual(output[0].imports, ['@node-rs/crc32']);
+      else {
+        const context = {};
+        runInNewContext(output[0].code, context);
+        assert.equal(context.result, 'explicit alias');
+      }
+    } finally {
+      await bundle.close();
+    }
   }
 });

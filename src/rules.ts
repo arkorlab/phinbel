@@ -1,0 +1,581 @@
+// Only group published versions with the same entry, API and runtime requirements.
+// Keep gaps and prereleases explicit. A new patch needs verification too.
+function patches(minor: string, first: number, last: number) {
+  return Array.from({ length: last - first + 1 }, (_, i) => minor + '.' + (first + i));
+}
+
+interface RuleGroup {
+  name: string;
+  versions: readonly string[];
+  entry: string;
+  /** Relative to the source package, a Phinbel dependency, or a shipped adapter. */
+  strategy: 'bundled' | 'package' | 'adapter';
+  replacement: string;
+  needsBuffer: boolean;
+  needsStream?: boolean;
+  reason: string;
+}
+
+const fast = {
+  strategy: 'bundled',
+  entry: 'loader.js',
+  replacement: 'impls/js_crc32c.js',
+  needsBuffer: true,
+  reason: 'Select the JS implementation before the loader computes a dynamic require.',
+} as const;
+
+const mask = {
+  strategy: 'bundled',
+  entry: 'index.js',
+  replacement: 'fallback.js',
+  needsBuffer: false,
+  reason: 'Use the JS mask and unmask functions without loading a native addon.',
+} as const;
+
+const validate = {
+  name: 'utf-8-validate',
+  strategy: 'bundled',
+  entry: 'index.js',
+  replacement: 'fallback.js',
+  reason: 'Select the bundled JS UTF-8 validator instead of loading a native addon.',
+} as const;
+
+const crc = {
+  name: 'crc-universal',
+  strategy: 'bundled',
+  entry: 'index.js',
+  needsBuffer: false,
+  reason: 'Use the bundled JS crc32 function without resolving crc-native.',
+} as const;
+
+const bigint = {
+  strategy: 'bundled',
+  entry: 'dist/node.js',
+  replacement: 'dist/browser.js',
+  needsBuffer: true,
+  reason: 'Use the bundled JS BigInt conversions without probing for native bindings.',
+} as const;
+
+const bigint2 = {
+  name: '@vekexasia/bigint-buffer2',
+  versions: [...patches('1.0', 0, 5), '1.1.0', '1.1.1'],
+  strategy: 'bundled',
+  needsBuffer: false,
+  reason: 'Use the matching JS BigInt conversions without probing for native bindings.',
+} as const;
+
+const nodeRsBrowser = ['1.9.1', '1.9.2', ...patches('1.10', 0, 4), ...patches('1.10', 6, 8)];
+const nodeRs = {
+  name: '@node-rs/crc32',
+  strategy: 'adapter',
+  needsBuffer: false,
+  reason: 'Adapt crc-32 to the unsigned crc32 and crc32c APIs without native or WASI bindings.',
+} as const;
+
+const progressive = {
+  name: 'sse4_crc32',
+  entry: 'sse4_crc32.js',
+  strategy: 'adapter',
+  needsBuffer: false,
+  reason: 'Use the matching incremental CRC-32C API without hardware acceleration.',
+} as const;
+
+const randomValues = {
+  name: 'get-random-values',
+  strategy: 'adapter',
+  entry: 'index.js',
+  needsBuffer: false,
+  reason: 'Fill the caller’s typed array with Web Crypto without loading Node crypto.',
+} as const;
+
+const csprng = {
+  name: '@lukeed/csprng',
+  strategy: 'bundled',
+  versions: ['1.0.0', '1.0.1', '1.1.0'],
+  needsBuffer: false,
+  reason: 'Select the Web Crypto random byte generator for the original module format.',
+} as const;
+
+const nanoid = {
+  name: 'nanoid',
+  strategy: 'bundled',
+  needsBuffer: false,
+  reason: 'Select the Web Crypto generator without the Node random pool.',
+} as const;
+const nanoidLegacy = {
+  name: 'nanoid',
+  strategy: 'adapter',
+  entry: 'index.js',
+  needsBuffer: false,
+  reason: 'Keep the callable Nano ID API and its original alphabet using Web Crypto.',
+} as const;
+const nanoid1Browser = [
+  ...patches('1.0', 5, 7),
+  '1.1.0',
+  '1.1.1',
+  ...patches('1.2', 0, 6),
+  ...patches('1.3', 0, 4),
+];
+const nanoid2 = [...patches('2.0', 0, 4), ...patches('2.1', 0, 11)];
+const nanoidDual = [...patches('3.3', 1, 4), ...patches('3.3', 6, 20)];
+
+const uuid = {
+  name: 'uuid',
+  strategy: 'bundled',
+  needsBuffer: false,
+  reason: 'Use the package’s Web Crypto entry without importing Node crypto.',
+} as const;
+const uuid7 = ['7.0.0-beta.0', ...patches('7.0', 0, 3), '7.0.2-beta.0'];
+const uuid8 = [
+  '8.0.0-beta.0',
+  '8.0.0',
+  '8.1.0',
+  '8.2.0-beta.0',
+  '8.2.0',
+  '8.3.0-beta.0',
+  ...patches('8.3', 0, 2),
+  '8.3.2-beta.0',
+];
+const uuid9And10 = ['9.0.0-beta.0', '9.0.0', '9.0.1', '10.0.0'];
+const uuid11 = ['11.0.0-0', ...patches('11.0', 0, 5), '11.1.0', '11.1.1'];
+
+const awsPreview = [
+  '0.1.0-preview.1',
+  '0.1.0-preview.2',
+  '0.1.0-preview.3',
+  '0.1.0-preview.4',
+  '1.0.0-alpha.1',
+  '1.0.0-alpha.2',
+  '1.0.0-alpha.3',
+  '1.0.0-beta.1',
+  '1.0.0-beta.2',
+  '1.0.0-beta.3',
+  '1.0.0-gamma.1',
+];
+// These releases advertised a module field but omitted dist/es from npm.
+const awsCjsOnly = ['1.0.0-gamma.2', '1.0.0-gamma.3', '1.0.0-gamma.4'];
+const awsLegacy = [
+  ...awsCjsOnly,
+  '1.0.0-gamma.5',
+  '1.0.0-gamma.6',
+  '1.0.0-gamma.7',
+  '1.0.0-rc.1',
+  '1.0.0-rc.2',
+  '1.0.0-rc.3',
+  '1.0.0-rc.8',
+  '3.0.0',
+  '3.1.0',
+  '3.4.0',
+  '3.4.1',
+  '3.6.1',
+  '3.10.0',
+  '3.12.0',
+  '3.13.1',
+  '3.18.0',
+  '3.20.0',
+  '3.22.0',
+  '3.23.0',
+  '3.29.0',
+];
+const awsNode = [
+  '3.35.0',
+  '3.36.0',
+  '3.37.0',
+  '3.46.0',
+  ...patches('3.47', 0, 2),
+  '3.49.0',
+  '3.52.0',
+  '3.55.0',
+  '3.168.0',
+  '3.170.0',
+  '3.183.0',
+  '3.186.0',
+  '3.188.0',
+  '3.201.0',
+  '3.208.0',
+];
+const awsShared = ['3.292.0', '3.295.0', '3.303.0', '3.310.0', '3.374.0'];
+const smithyEarly = [...patches('1.0', 0, 2), '1.1.0', '2.0.0', '2.0.1', '2.1.0', '2.1.1'];
+const smithyString = ['2.2.0', '2.3.0', '3.0.0', '4.0.0', '4.1.0', '4.2.0'];
+
+// The SDK moved its CommonJS and ESM builds twice. Match the original
+// module format even when the same importer uses both in one build.
+function encoding(
+  name: string,
+  versions: string[],
+  implementation: string,
+  layout: 'build' | 'dist/' | 'dist-' = 'dist-',
+): RuleGroup[] {
+  const common = {
+    name,
+    versions,
+    strategy: 'adapter',
+    needsBuffer: false,
+    reason: 'Adapt the SDK encoding helpers to Worker byte arrays without importing Node buffer.',
+  } as const;
+  const target = 'adapters/encoding/' + implementation;
+  if (layout === 'build')
+    return [{ ...common, entry: 'build/index.js', replacement: target + '.cjs' }];
+  return [
+    { ...common, entry: layout + 'cjs/index.js', replacement: target + '.cjs' },
+    {
+      ...common,
+      versions: versions.filter((v) => !awsCjsOnly.includes(v)),
+      entry: layout + 'es/index.js',
+      replacement: target + '.js',
+    },
+  ];
+}
+
+export const ruleGroups: readonly RuleGroup[] = [
+  {
+    ...fast,
+    name: 'fast-crc32c',
+    versions: ['0.1.0'],
+    entry: 'index.js',
+    replacement: 'crc32c.js',
+  },
+  { ...fast, name: 'fast-crc32c', versions: ['0.1.2'], replacement: 'crc32c.js' },
+  {
+    ...fast,
+    name: 'fast-crc32c',
+    versions: [...patches('0.1', 3, 5), ...patches('1.0', 0, 4), '1.0.7', '2.0.0'],
+  },
+  {
+    ...fast,
+    name: '@chainsafe/fast-crc32c',
+    versions: ['3.0.0', '4.0.0', '4.1.0', '4.1.1', '4.2.0'],
+  },
+  { ...fast, name: '@owncoral/fast-crc32c', versions: ['2.0.0'] },
+  {
+    ...mask,
+    name: 'bufferutil',
+    versions: ['1.0.0', '1.0.1', '1.1.0', '1.2.0', '1.2.1', '1.3.0', '2.0.0', '2.0.1'],
+    needsBuffer: true,
+  },
+  {
+    ...mask,
+    name: 'bufferutil',
+    versions: [
+      ...patches('3.0', 0, 5),
+      '3.0.3-napi',
+      ...patches('4.0', 0, 9),
+      '4.1.0',
+      '4.2.0',
+      '4.3.0',
+    ],
+  },
+  { ...mask, name: '@audc/bufferutil', versions: ['4.1.0-ac.1', '4.1.0-ac.2'] },
+  {
+    name: 'utf-8-validate',
+    versions: ['1.0.0', '1.0.1', '1.1.0', ...patches('1.2', 0, 2)],
+    entry: 'index.js',
+    strategy: 'adapter',
+    replacement: 'adapters/utf8.cjs',
+    needsBuffer: false,
+    reason:
+      'Provide Validation.isValidUTF8 with a fatal UTF-8 decoder. The 1.x JS stub accepts every input.',
+  },
+  { ...validate, versions: ['2.0.0', ...patches('3.0', 0, 4)], needsBuffer: true },
+  {
+    ...validate,
+    versions: [
+      ...patches('4.0', 0, 2),
+      '4.0.0-napi',
+      ...patches('5.0', 0, 10),
+      ...patches('6.0', 0, 6),
+      '6.1.0',
+      '6.2.0',
+    ],
+    needsBuffer: false,
+  },
+  { ...crc, versions: ['1.0.0', '1.0.1'], replacement: 'browser.js' },
+  { ...crc, versions: patches('1.0', 2, 5), replacement: 'fallback.js' },
+  {
+    name: 'crc32-universal',
+    versions: ['1.0.1'],
+    entry: 'index.js',
+    strategy: 'bundled',
+    replacement: 'crc32.js',
+    needsBuffer: false,
+    reason: 'Use the JS CRC-32 implementation for all input sizes without node-gyp-build.',
+  },
+  {
+    name: 'crc-native',
+    versions: [...patches('1.0', 0, 11), ...patches('1.1', 0, 9)],
+    entry: 'index.js',
+    strategy: 'package',
+    replacement: 'crc-universal/fallback.js',
+    needsBuffer: false,
+    reason: 'Use the compatible crc32 export from crc-universal without loading a native addon.',
+  },
+  {
+    ...nodeRs,
+    versions: [
+      '0.1.1',
+      '0.1.2',
+      ...patches('0.1', 4, 8),
+      '0.2.0',
+      ...patches('0.3', 0, 3),
+      '0.4.0',
+      '0.4.1',
+      '0.5.0',
+      '0.5.1',
+      '1.0.0',
+      ...patches('1.1', 0, 2),
+      ...patches('1.2', 0, 2),
+      '1.3.0',
+      '1.3.1',
+      ...patches('1.4', 0, 3),
+      '1.5.0',
+      '1.5.1',
+      '1.6.0',
+      '1.6.1',
+      '1.7.0',
+      '1.7.2',
+      '1.8.0',
+      '1.8.1',
+      '1.9.0',
+      ...nodeRsBrowser,
+    ],
+    entry: 'index.js',
+    replacement: 'adapters/crc.cjs',
+  },
+  {
+    ...nodeRs,
+    versions: nodeRsBrowser,
+    entry: 'browser.js',
+    replacement: 'adapters/crc-browser.js',
+  },
+  { ...progressive, versions: ['1.0.0'], replacement: 'adapters/sse4/1.0.cjs' },
+  { ...progressive, versions: patches('1.1', 0, 3), replacement: 'adapters/sse4/1.1.cjs' },
+  { ...progressive, versions: ['2.0.0'], replacement: 'adapters/sse4/2.0.cjs' },
+  { ...progressive, versions: ['2.1.0', '2.1.2'], replacement: 'adapters/sse4/2.1.cjs' },
+  { ...progressive, versions: ['3.0.1'], replacement: 'adapters/sse4/3.0.1.cjs' },
+  {
+    ...progressive,
+    versions: [
+      '3.0.0',
+      ...patches('3.1', 0, 2),
+      '3.2.0',
+      '3.3.0',
+      '3.4.0',
+      '4.0.0',
+      '4.0.1',
+      '4.1.0',
+      '4.1.1',
+      '5.0.0',
+      '5.1.0',
+      '5.1.1',
+      '5.2.0',
+      '5.3.0',
+      '5.4.0',
+    ],
+    replacement: 'adapters/sse4/progressive.cjs',
+  },
+  {
+    name: 'sse4_crc32',
+    versions: ['6.0.0', '6.0.1', '7.0.0'],
+    entry: 'index.js',
+    strategy: 'adapter',
+    replacement: 'adapters/crc-stream.cjs',
+    needsBuffer: false,
+    needsStream: true,
+    reason: 'Provide CRC-32C calculation and fromStream with crc-32 and a Node writable stream.',
+  },
+  {
+    name: 'keccak',
+    versions: [
+      '1.0.0',
+      '1.0.2',
+      '1.1.0',
+      '1.2.0',
+      '1.3.0',
+      '1.4.0',
+      '2.0.0',
+      '2.1.0',
+      ...patches('3.0', 0, 4),
+    ],
+    entry: 'index.js',
+    strategy: 'bundled',
+    replacement: 'js.js',
+    needsBuffer: true,
+    reason: 'Use the bundled JS Keccak implementation without loading the native bindings.',
+  },
+  {
+    ...bigint,
+    name: 'bigint-buffer',
+    versions: ['0.1.0'],
+    entry: 'build/src/node.js',
+    replacement: 'build/src/browser.js',
+  },
+  {
+    ...bigint,
+    name: 'bigint-buffer',
+    versions: [...patches('0.1', 2, 5), '1.0.1', ...patches('1.1', 0, 2), '1.1.5'],
+  },
+  { ...bigint, name: '@trufflesuite/bigint-buffer', versions: patches('1.1', 6, 10) },
+  { ...bigint2, entry: 'dist/node.cjs.js', replacement: 'dist/browser.cjs.js' },
+  { ...bigint2, entry: 'dist/node.esm.mjs', replacement: 'dist/browser.esm.mjs' },
+  { ...csprng, entry: 'node/index.js', replacement: 'browser/index.js' },
+  { ...csprng, entry: 'node/index.mjs', replacement: 'browser/index.mjs' },
+  {
+    ...randomValues,
+    versions: ['1.0.0', '1.0.1', '1.1.0', '1.1.1'],
+    replacement: 'adapters/get-random-values-legacy.cjs',
+  },
+  {
+    ...randomValues,
+    versions: [
+      ...patches('1.2', 0, 2),
+      '2.0.0',
+      '2.1.0',
+      '3.0.0',
+      '4.0.0',
+      ...patches('4.1', 0, 2),
+      '5.0.0',
+      '5.0.1',
+    ],
+    replacement: 'adapters/get-random-values.cjs',
+  },
+  { ...nanoidLegacy, versions: ['0.1.0', '0.1.1'], replacement: 'adapters/nanoid/0.1.cjs' },
+  { ...nanoidLegacy, versions: patches('0.2', 0, 2), replacement: 'adapters/nanoid/0.2.cjs' },
+  {
+    ...nanoidLegacy,
+    versions: [...patches('1.0', 0, 4), ...nanoid1Browser],
+    replacement: 'adapters/nanoid/1.cjs',
+  },
+  { ...nanoidLegacy, versions: nanoid2, replacement: 'adapters/nanoid/2.cjs' },
+  // Browser mappings can reach the same legacy API through a file that
+  // assumes self or process.env exists even on a non-Node target.
+  {
+    ...nanoidLegacy,
+    versions: nanoid1Browser,
+    entry: 'index.browser.js',
+    replacement: 'adapters/nanoid/1.cjs',
+  },
+  {
+    ...nanoidLegacy,
+    versions: nanoid2,
+    entry: 'index.browser.js',
+    replacement: 'adapters/nanoid/2.cjs',
+  },
+  // Earlier .browser builds read process.env. These releases also ship a
+  // production ESM entry that runs without a process shim.
+  {
+    ...nanoid,
+    versions: [
+      '3.1.17',
+      '3.1.18',
+      ...patches('3.1', 20, 26),
+      ...patches('3.1', 28, 32),
+      '3.2.0',
+      '3.3.0',
+    ],
+    entry: 'index.js',
+    replacement: 'index.prod.js',
+  },
+  {
+    ...nanoid,
+    versions: [
+      ...nanoidDual,
+      '3.3.5',
+      ...patches('4.0', 0, 2),
+      ...patches('5.0', 0, 9),
+      ...patches('5.1', 0, 16),
+      ...patches('6.0', 0, 2),
+    ],
+    entry: 'index.js',
+    replacement: 'index.browser.js',
+  },
+  { ...nanoid, versions: nanoidDual, entry: 'index.cjs', replacement: 'index.browser.cjs' },
+  {
+    ...uuid,
+    versions: [...uuid7, ...uuid8],
+    entry: 'dist/index.js',
+    replacement: 'dist/umd/uuid.min.js',
+  },
+  {
+    ...uuid,
+    versions: uuid9And10,
+    entry: 'dist/index.js',
+    replacement: 'dist/commonjs-browser/index.js',
+  },
+  {
+    ...uuid,
+    versions: ['7.0.1', '7.0.2-beta.0', '7.0.2', '7.0.3', ...uuid8, ...uuid9And10],
+    entry: 'dist/esm-node/index.js',
+    replacement: 'dist/esm-browser/index.js',
+  },
+  {
+    ...uuid,
+    versions: [...uuid8, ...uuid9And10, '11.0.0-0', '11.0.0', '11.0.1'],
+    entry: 'wrapper.mjs',
+    replacement: 'dist/esm-browser/index.js',
+  },
+  {
+    ...uuid,
+    versions: uuid11,
+    entry: 'dist/cjs/index.js',
+    replacement: 'dist/cjs-browser/index.js',
+  },
+  {
+    ...uuid,
+    versions: uuid11,
+    entry: 'dist/esm/index.js',
+    replacement: 'dist/esm-browser/index.js',
+  },
+  {
+    ...uuid,
+    versions: ['12.0.0', '12.0.1'],
+    entry: 'dist/index.js',
+    replacement: 'dist-browser/index.js',
+  },
+  {
+    ...uuid,
+    versions: [...patches('13.0', 0, 2), ...patches('14.0', 0, 3)],
+    entry: 'dist-node/index.js',
+    replacement: 'dist/index.js',
+  },
+  ...encoding('@aws-sdk/util-utf8-node', awsPreview, 'utf8', 'build'),
+  ...encoding('@aws-sdk/util-utf8-node', [...awsLegacy, '3.32.0', '3.34.0'], 'utf8', 'dist/'),
+  ...encoding('@aws-sdk/util-utf8-node', [...awsNode, '3.109.0', '3.199.0', '3.259.0'], 'utf8'),
+  ...encoding('@aws-sdk/util-base64-node', awsPreview, 'base64-legacy', 'build'),
+  ...encoding('@aws-sdk/util-base64-node', awsLegacy, 'base64-legacy', 'dist/'),
+  ...encoding('@aws-sdk/util-base64-node', ['3.32.0', '3.34.0'], 'base64', 'dist/'),
+  ...encoding('@aws-sdk/util-base64-node', [...awsNode, '3.209.0'], 'base64'),
+  ...encoding('@aws-sdk/util-utf8', ['3.215.0', '3.254.0', ...awsShared], 'utf8-array'),
+  ...encoding('@aws-sdk/util-base64', ['3.202.0', '3.208.0', ...awsShared], 'base64'),
+  ...encoding('@smithy/util-utf8', [...smithyEarly, '2.0.2'], 'utf8-array'),
+  ...encoding('@smithy/util-base64', smithyEarly, 'base64'),
+  ...encoding(
+    '@smithy/util-utf8',
+    [
+      ...smithyString,
+      '4.2.1',
+      '4.2.2',
+      ...patches('4.3', 0, 7),
+      ...patches('4.4', 0, 16),
+      ...patches('4.5', 0, 2),
+    ],
+    'utf8-string',
+  ),
+  ...encoding(
+    '@smithy/util-base64',
+    [
+      ...smithyString,
+      '2.2.1',
+      ...patches('4.3', 0, 2),
+      ...patches('4.4', 0, 7),
+      ...patches('4.5', 0, 16),
+      ...patches('4.6', 0, 2),
+    ],
+    'base64-string',
+  ),
+];
+
+// Retain the public registry's one-row-per-version-and-entry format.
+type Rule = Readonly<Omit<RuleGroup, 'versions'> & { version: string }>;
+export const rules: readonly Rule[] = ruleGroups.flatMap(({ versions, ...rule }) =>
+  versions.map((version) => ({ ...rule, version })),
+);

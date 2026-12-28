@@ -1,0 +1,119 @@
+// Opt-in registry check. npm test uses the lockfile and stays offline.
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import test from 'node:test';
+import { promisify } from 'node:util';
+
+import { createResolver, rules } from 'phinbel/core';
+import { extract } from 'tar';
+
+import { request } from './workerd.mjs';
+
+const run = promisify(execFile);
+
+async function pack(root, name, versions) {
+  const { stdout } = await run(
+    process.execPath,
+    [
+      process.env.npm_execpath,
+      'pack',
+      '--ignore-scripts',
+      '--json',
+      ...versions.map((version) => name + '@' + version),
+    ],
+    { cwd: root, maxBuffer: 16 * 1024 * 1024 },
+  );
+  return JSON.parse(stdout);
+}
+
+function entryFiles(pkg) {
+  function targets(value) {
+    if (typeof value === 'string') return [value];
+    return Object.values(value ?? {}).flatMap(targets);
+  }
+  const files = [
+    pkg.main ?? 'index.js',
+    pkg.module,
+    pkg.browser?.['./' + (pkg.main ?? 'index.js').replace(/^\.\//, '')],
+    typeof pkg.browser === 'string' && pkg.browser,
+    ...targets(pkg.exports?.['.'] ?? pkg.exports),
+  ];
+  return files.filter(Boolean).flatMap((file) => {
+    const path = file.replace(/^\.\//, '');
+    return [path, path + '.js'];
+  });
+}
+
+test('every published version and entry has a working replacement', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'worker-releases-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const resolver = createResolver({ mode: 'strict' });
+  const calls = [];
+  const web = [];
+  for (const [name, rows] of Map.groupBy(rules, (rule) => rule.name)) {
+    const versions = Map.groupBy(rows, (rule) => rule.version);
+    const archives = await pack(root, name, [...versions.keys()]);
+    assert.equal(archives.length, versions.size);
+    for (const { version, filename } of archives) {
+      const dir = join(root, version, 'node_modules', name);
+      await mkdir(dir, { recursive: true });
+      await extract({
+        cwd: dir,
+        file: join(root, filename),
+        strip: 1,
+        filter: (path, entry) => entry.type === 'File' && /\.(?:[cm]?js|json)$/.test(path),
+      });
+      const manifest = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'));
+      assert.equal(manifest.name, name);
+      assert.equal(manifest.version, version);
+      for (const rule of versions.get(version)) {
+        const file = join(dir, rule.entry);
+        const id = name + '@' + version + '/' + rule.entry;
+        assert.ok(entryFiles(manifest).includes(rule.entry), id);
+        assert.ok((await stat(file)).isFile(), id);
+        const target = resolver.resolveEntry(file);
+        assert.ok(target, id);
+        // Pass the selected files through the real CLI, including format
+        // variants that one set of bundler conditions cannot select together.
+        const info = JSON.stringify({ name, version, entry: rule.entry });
+        const call = '[' + info + ', require(' + JSON.stringify(target) + ')]';
+        calls.push(call);
+        if (!rule.needsBuffer && !rule.needsStream) web.push(call);
+      }
+    }
+    t.diagnostic(name + ' — ' + versions.size + (versions.size === 1 ? ' release' : ' releases'));
+  }
+  assert.equal(calls.length, rules.length);
+  await verify(root, calls, true);
+  await verify(root, web, false);
+  t.diagnostic(calls.length + ' entries with nodejs_compat, ' + web.length + ' without');
+});
+
+async function verify(root, calls, nodeCompat) {
+  await writeFile(join(root, 'phinbel.json'), JSON.stringify({ nodeCompat }));
+  await writeFile(
+    join(root, 'worker.mjs'),
+    "import {worker} from '../release-worker.mjs'\nexport default worker([\n" +
+      calls.join(',\n') +
+      '\n])',
+  );
+  await run(
+    process.execPath,
+    [
+      join(import.meta.dirname, '../dist/cli.js'),
+      'build',
+      'worker.mjs',
+      '-o',
+      'out.mjs',
+      '--strict',
+    ],
+    { cwd: root },
+  );
+  const result = await request(
+    await readFile(join(root, 'out.mjs'), 'utf8'),
+    nodeCompat ? ['nodejs_compat'] : [],
+  );
+  assert.deepEqual(result, { status: 200, body: String(calls.length) });
+}

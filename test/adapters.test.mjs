@@ -1,0 +1,91 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import test from 'node:test';
+
+import { rules } from 'phinbel/core';
+
+const require = createRequire(import.meta.url);
+
+function adapter(name, version) {
+  const row = rules.find(
+    (r) => r.name === name && r.version === version && r.replacement.endsWith('.cjs'),
+  );
+  assert.equal(row?.strategy, 'adapter', name + '@' + version);
+  return require('../dist/' + row.replacement);
+}
+
+test('sse4_crc32 preserves the accumulator and return type across API changes', () => {
+  for (const version of ['1.0.0', '1.1.0', '2.0.0', '2.1.0', '3.0.1', '5.4.0']) {
+    const crc = adapter('sse4_crc32', version);
+    const expected = version.startsWith('1.') ? 1491335712 : 0xe3069283;
+    const partial = new crc.CRC32('1234');
+    const result = partial.update('56789');
+    assert.equal(partial.crc(), expected);
+    if (version === '1.0.0') assert.equal(result, undefined);
+    else if (parseInt(version) < 3) assert.equal(result, expected);
+    else assert.equal(result, partial);
+    const seed = crc.calculate('1234');
+    assert.equal(new crc.CRC32('56789', seed).crc(), expected);
+    assert.equal(
+      crc.calculate('56789', seed),
+      version.startsWith('1.') || version === '2.0.0' ? crc.calculate('56789') : expected,
+    );
+  }
+  assert.equal(adapter('sse4_crc32', '3.0.1').isHardwareCrcSupported, false);
+  const software = adapter('sse4_crc32', '5.4.0');
+  assert.equal(software.isHardwareCrcSupported(), false);
+  assert.equal(software.calculateInSoftware('123456789'), 0xe3069283);
+  assert.throws(() => software.calculateOnHardware('abc'), /not supported/);
+});
+
+test('SDK adapters preserve padding rules, byte offsets, UTF-8 BOM and string overloads', () => {
+  const early = adapter('@aws-sdk/util-base64-node', '3.29.0');
+  const strict = adapter('@aws-sdk/util-base64-node', '3.32.0');
+  const smithy = adapter('@smithy/util-base64', '2.2.0');
+  for (const data of ['YQ', 'Y Q==', '_w==', 'YQ==more']) {
+    assert.deepEqual(early.fromBase64(data), new Uint8Array(Buffer.from(data, 'base64')));
+    assert.throws(() => strict.fromBase64(data), TypeError);
+    assert.throws(() => smithy.fromBase64(data), TypeError);
+  }
+  const text = adapter('@smithy/util-utf8', '2.2.0');
+  const input = '\ufeff☕';
+  const bytes = text.fromUtf8(input);
+  assert.equal(text.toUtf8(bytes), input);
+  assert.equal(text.toUtf8(input), input);
+  assert.equal(text.toUtf8(Uint8Array.of(0xff)), '\ufffd');
+  const view = new DataView(bytes.buffer, bytes.byteOffset + 3, 3);
+  assert.equal(strict.toBase64(text.toUint8Array(view)), '4piV');
+  assert.equal(smithy.toBase64('☕'), '4piV');
+  assert.throws(() => adapter('@smithy/util-base64', '2.1.1').toBase64('☕'), TypeError);
+  assert.throws(() => adapter('@smithy/util-utf8', '2.1.1').toUtf8('☕'), TypeError);
+});
+
+test('get-random-values keeps the 1.2 return-value boundary and Web Crypto quota', () => {
+  const legacy = adapter('get-random-values', '1.1.1');
+  const current = adapter('get-random-values', '1.2.0');
+  const bytes = new Uint8Array(32);
+  assert.equal(legacy(bytes), undefined);
+  assert.equal(current(bytes), bytes);
+  assert.throws(() => current(new Uint8Array(65537)), { name: 'QuotaExceededError' });
+});
+
+test('callable Nano ID releases retain lengths and alphabets without a Node random pool', () => {
+  const fixed = adapter('nanoid', '0.1.1');
+  const first = adapter('nanoid', '0.2.0');
+  const one = adapter('nanoid', '1.3.4');
+  const two = adapter('nanoid', '2.1.11');
+  assert.equal(fixed(5).length, 22);
+  assert.equal(first().length, 22);
+  assert.equal(first(5).length, 5);
+  assert.equal(one(0).length, 21);
+  assert.equal(two().length, 21);
+  for (const length of [1, 2, 3, 4, 17, 100000]) {
+    const id1 = one(length);
+    const id2 = two(length);
+    assert.equal(id1.length, length);
+    assert.equal(id2.length, length);
+    assert.match(id1, /^[A-Za-z0-9_~]+$/);
+    assert.match(id2, /^[A-Za-z0-9_-]+$/);
+  }
+  assert.throws(() => two(-1), RangeError);
+});

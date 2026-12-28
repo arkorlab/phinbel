@@ -7,8 +7,9 @@ import type { NextAdapter } from 'next';
 import { createWebpackPlugin } from 'unplugin';
 
 import { loadOptions } from './config.js';
-import { createResolver, rules, unsupported, validateOptions, type Options } from './core.js';
+import { createResolver, unsupported, validateOptions, type Options } from './core.js';
 import { isClientEntry } from './next-boundary.js';
+import { ruleGroups } from './rules.js';
 import { webpackHooks } from './webpack.js';
 
 type NextBuildConfig = Parameters<NonNullable<NextAdapter['modifyConfig']>>[0];
@@ -37,7 +38,7 @@ function bundleCandidates(
   if (options.mode === 'audit') return;
   const external = new Set(config.serverExternalPackages);
   const targets = new Set(config.transpilePackages);
-  for (const { name } of rules) {
+  for (const { name } of ruleGroups) {
     if (!external.has(name) && !options.exclude?.includes(name)) targets.add(name);
   }
   for (const source of Object.keys(options.overrides ?? {})) {
@@ -86,7 +87,7 @@ function installTurbopack(config: NextBuildConfig, options: UpwindOptions) {
     // The loader verifies this is the actual entry before replacing it.
     entries.add(`${name}/**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx}`);
   }
-  for (const { name, entry } of rules) {
+  for (const { name, entry } of ruleGroups) {
     if (!packages.has(name) && !options.exclude?.includes(name)) entries.add(`${name}/${entry}`);
   }
   const merged = { ...config.turbopack?.rules };

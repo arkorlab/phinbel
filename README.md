@@ -52,26 +52,49 @@ Configure the bundler to include dependencies and the `workerd` export condition
 
 ## Built-in rules
 
-The resolver checks the import, the installed package name, the exact version and the entry selected by the bundler. A nested dependency may use a different version than your application. Each gets its own decision.
+Use `phinbel()` or `phinbel build` with the original imports. No configuration file, overrides or `phinbel add` step is needed. Phinbel can select a file **bundled** with the original package, switch to a compatible **package** installed with Phinbel, or use a shipped **adapter** to preserve the caller’s API. For example, the `@node-rs/crc32` adapter converts signed results from `crc-32` to unsigned checksums and accepts the previous checksum as a seed.
 
-| Package                           | Entry               | Same-package JS implementation |
-| --------------------------------- | ------------------- | ------------------------------ |
-| `fast-crc32c@2.0.0`               | `loader.js`         | `impls/js_crc32c.js`           |
-| `@chainsafe/fast-crc32c@4.2.0`    | `loader.js`         | `impls/js_crc32c.js`           |
-| `bufferutil@4.3.0`                | `index.js`          | `fallback.js`                  |
-| `@audc/bufferutil@4.1.0-ac.2`     | `index.js`          | `fallback.js`                  |
-| `utf-8-validate@6.2.0`            | `index.js`          | `fallback.js`                  |
-| `crc-universal@1.0.5`             | `index.js`          | `fallback.js`                  |
-| `crc32-universal@1.0.1`           | `index.js`          | `crc32.js`                     |
-| `keccak@3.0.4`                    | `index.js`          | `js.js`                        |
-| `@vekexasia/bigint-buffer2@1.1.1` | `dist/node.cjs.js`  | `dist/browser.cjs.js`          |
-| `@vekexasia/bigint-buffer2@1.1.1` | `dist/node.esm.mjs` | `dist/browser.esm.mjs`         |
+The table shows the first and last verified releases. Phinbel matches each importer’s actual package name, **exact version** and selected root entry against [the registry](src/rules.ts). It leaves unlisted versions, unrelated subpaths and already selected fallbacks alone. To inspect the individual entries for a library, run
 
-Phinbel preserves the CommonJS and ESM entry points of `@vekexasia/bigint-buffer2` separately. If the bundler already selected a listed JS implementation through a browser mapping or conditional export, Phinbel leaves that file in place.
+```sh
+node --input-type=module -e "import { rules } from 'phinbel/core'; console.table(rules.filter(r => r.name === 'nanoid'))"
+```
 
-`fast-crc32c`, `@chainsafe/fast-crc32c` and `keccak` need global `Buffer`. For `keccak`, the bundler also needs to resolve the Node built-ins used by `readable-stream`. We test these packages with `nodejs_compat` and a compatibility date of 2025-10-01. Set `nodeCompat: false` if your target lacks Node.js compatibility. Phinbel then reports the missing `Buffer` requirement even when the bundler selected the JS implementation directly. This option does not configure Cloudflare.
+| Package                       | Tested releases         | Strategy | Target or API                                |
+| ----------------------------- | ----------------------- | -------- | -------------------------------------------- |
+| `crc-native`                  | 1.0.0–1.1.9             | Package  | `crc-universal/fallback.js`                  |
+| `@node-rs/crc32`              | 0.1.1–1.10.8            | Adapter  | `crc32, crc32c`                              |
+| `sse4_crc32`                  | 1.0.0–7.0.0             | Adapter  | `calculate, CRC32 / fromStream`              |
+| `utf-8-validate`              | 1.0.0–1.2.2             | Adapter  | `Validation.isValidUTF8`                     |
+| `@aws-sdk/util-utf8-node`     | 0.1.0-preview.1–3.259.0 | Adapter  | `UTF-8`                                      |
+| `@aws-sdk/util-base64-node`   | 0.1.0-preview.1–3.209.0 | Adapter  | `Base64`                                     |
+| `@aws-sdk/util-utf8`          | 3.215.0–3.374.0         | Adapter  | `UTF-8`                                      |
+| `@aws-sdk/util-base64`        | 3.202.0–3.374.0         | Adapter  | `Base64`                                     |
+| `@smithy/util-utf8`           | 1.0.0–4.5.2             | Adapter  | `UTF-8`                                      |
+| `@smithy/util-base64`         | 1.0.0–4.6.2             | Adapter  | `Base64`                                     |
+| `fast-crc32c`                 | 0.1.0–2.0.0             | Bundled  | `crc32c.js / impls/js_crc32c.js`             |
+| `@chainsafe/fast-crc32c`      | 3.0.0–4.2.0             | Bundled  | `impls/js_crc32c.js`                         |
+| `@owncoral/fast-crc32c`       | 2.0.0                   | Bundled  | `impls/js_crc32c.js`                         |
+| `bufferutil`                  | 1.0.0–4.3.0             | Bundled  | `fallback.js`                                |
+| `@audc/bufferutil`            | 4.1.0-ac.1–4.1.0-ac.2   | Bundled  | `fallback.js`                                |
+| `utf-8-validate`              | 2.0.0–6.2.0             | Bundled  | `fallback.js`                                |
+| `crc-universal`               | 1.0.0–1.0.5             | Bundled  | `browser.js / fallback.js`                   |
+| `crc32-universal`             | 1.0.1                   | Bundled  | `crc32.js`                                   |
+| `keccak`                      | 1.0.0–3.0.4             | Bundled  | `js.js`                                      |
+| `bigint-buffer`               | 0.1.0–1.1.5             | Bundled  | `browser.js`                                 |
+| `@trufflesuite/bigint-buffer` | 1.1.6–1.1.10            | Bundled  | `dist/browser.js`                            |
+| `@vekexasia/bigint-buffer2`   | 1.0.0–1.1.1             | Bundled  | `dist/browser.cjs.js / dist/browser.esm.mjs` |
+| `uuid`                        | 7.0.0-beta.0–14.0.3     | Bundled  | `Web Crypto`                                 |
+| `@lukeed/csprng`              | 1.0.0–1.1.0             | Bundled  | `Web Crypto`                                 |
+| `get-random-values`           | 1.0.0–5.0.1             | Adapter  | `crypto.getRandomValues`                     |
+| `nanoid`                      | 0.1.0–2.1.11            | Adapter  | `nanoid(size)`                               |
+| `nanoid`                      | 3.1.17–6.0.2            | Bundled  | `Web Crypto`                                 |
 
-Phinbel flags `bcrypt`, `better-sqlite3` and `sharp` for review. Their APIs and runtime requirements need an application-specific decision. Unknown packages pass through. Unverified versions of registered packages are skipped. This is a finite rule set, so successful builds alone cannot establish runtime compatibility.
+- `sse4_crc32` runs in software. Versions 1–5 expose the incremental `CRC32` class and 6–7 provide `fromStream`. The SDK adapters preserve version-specific behavior such as Base64 padding checks and string inputs.
+- `nanoid` 0–2 keeps its callable CommonJS API, default lengths and version-specific URL alphabet. Releases 3.1.17–3.3.0 use the production ESM build where available. The CommonJS entry in those releases has no automatic rule. Web Crypto limits each `getRandomValues` call to 65,536 bytes.
+- Enable `nodejs_compat` to provide global `Buffer` for the three `fast-crc32c` packages, `bufferutil` 1–2, `utf-8-validate` 2–3, `keccak`, `bigint-buffer` and `@trufflesuite/bigint-buffer`. `keccak` also needs Node built-ins used by `readable-stream` and `sse4_crc32` 6–7 needs `node:stream`. We test with compatibility date 2025-10-01. Set `nodeCompat: false` to report unmet requirements on other targets. Phinbel leaves Cloudflare settings unchanged.
+
+Phinbel flags `bcrypt`, `better-sqlite3` and `sharp` for application-specific review. Unknown packages pass through. Check the APIs your Worker uses on a real request.
 
 ## CLI
 
@@ -102,7 +125,7 @@ npx phinbel add --dry-run --json
 npx phinbel add
 ```
 
-`add` scans all configured overrides except those in `exclude`, even in audit mode. It needs no app entry. It collects package roots such as `@scope/shim` from `@scope/shim/worker` and follows static imports through local JS and TS adapters without running them. For a local directory, it scans the Worker entries for both `import` and `require`. Computed imports are outside this scan. The built-in rules use files already in the original package.
+`add` scans all configured overrides except those in `exclude`, even in audit mode. It needs no app entry. It collects package roots such as `@scope/shim` from `@scope/shim/worker` and follows static imports through local JS and TS adapters without running them. For a local directory, it scans the Worker entries for both `import` and `require`. Computed imports are outside this scan. Built-in replacements come with the source package or Phinbel and require no installation step.
 
 Review the package names with `--dry-run` first. The JSON report lists planned `packages`, actual `added` packages, `skipped` names and `errors`. Only `add` without `--dry-run` runs a package manager. It saves new packages in `dependencies` under `root` (defaulting to the working directory) and updates the lockfile. A dev-only dependency moves with its existing specifier. Existing runtime, optional and peer declarations are left alone.
 

@@ -698,12 +698,17 @@ for (const bundler of ['turbopack', 'webpack']) {
           name: 'consumer',
           version: '1.0.0',
           main: 'index.js',
-          dependencies: { 'fast-crc32c': '2.0.0', bcrypt: '6.0.0' },
+          dependencies: {
+            'fast-crc32c': '2.0.0',
+            bcrypt: '6.0.0',
+            'crc-native': '1.1.9',
+            '@node-rs/crc32': '1.10.8',
+          },
         }),
       );
       await writeFile(
         join(consumer, 'index.js'),
-        "module.exports = [require('fast-crc32c'), require('bcrypt')]",
+        "module.exports = [require('fast-crc32c'), require('bcrypt'), require('crc-native'), require('@node-rs/crc32')]",
       );
       const external = join(root, 'node_modules/bcrypt');
       await mkdir(external);
@@ -789,6 +794,8 @@ for (const bundler of ['turbopack', 'webpack']) {
         `
       import pair from 'consumer'
       import bigint, { toBigIntBE } from '@vekexasia/bigint-buffer2'
+      import { toBase64 } from '@smithy/util-base64'
+      import { fromUtf8 } from '@aws-sdk/util-utf8-node'
       import server from 'server-dep'
       import extra from 'server-dep/extra'
       import { value } from 'named-dep'
@@ -800,7 +807,13 @@ for (const bundler of ['turbopack', 'webpack']) {
       export function GET() {
         const checksum = pair[0].calculate('123456789')
         const bytes = bigint.toBufferBE(BigInt(checksum), 4)
-        return new Response([toBigIntBE(bytes).toString(16), bigint.getImplementation(), pair[1], server, value, extra, client, helper, child, invoke()].join(':'))
+        const direct = pair[2].crc32(Buffer.from('123456789'))
+        const adapted = pair[3].crc32c('56789', pair[3].crc32c('1234'))
+        return new Response([
+          toBigIntBE(bytes).toString(16), bigint.getImplementation(), pair[1],
+          direct.toString(16), adapted.toString(16), toBase64(fromUtf8('☕')),
+          server, value, extra, client, helper, child, invoke()
+        ].join(':'))
       }
     `,
       );
@@ -813,7 +826,7 @@ for (const bundler of ['turbopack', 'webpack']) {
       assert.ok(body, 'Next.js generated the checksum route');
       assert.equal(
         await readFile(join(server, body), 'utf8'),
-        'e3069283:js:override:server:named:extra:worker:helper:child:invoked',
+        'e3069283:js:override:cbf43926:e3069283:4piV:server:named:extra:worker:helper:child:invoked',
       );
       const bundle = JSON.parse(await readFile(join(root, '.arkor/bundle.json'), 'utf8'));
       assert.ok(Object.keys(bundle.functions).length);

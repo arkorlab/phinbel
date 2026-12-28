@@ -27,15 +27,22 @@ The final command also runs production Next.js builds with both Turbopack and we
 Cloudflare account. Run `npm run format:write` to apply the formatter and `npm pack` to try a local
 build in another application.
 
+Run `npm run test:releases` when widening the version list. This optional test downloads the
+registered npm archives with lifecycle scripts disabled, checks their published entry points and
+exercises each selected implementation in workerd. It repeats the checks without `nodejs_compat`
+for entries that need no Node APIs. It uses the npm cache and requires registry access on a cold cache.
+
 ## Adding a fallback
 
 1. Reproduce the failure with a pinned package version. Show where the package selects its native
    implementation and which JavaScript entry can provide the same API in a Worker.
-2. Add the smallest applicable rule to [src/core.ts](src/core.ts). Identify the exact package,
-   version, entry and any runtime flags it needs. If callers need to change how they use the API,
-   document an explicit override instead.
+2. Register the exact package, releases, entry and runtime requirements in [src/rules.ts](src/rules.ts).
+   Prefer a bundled implementation. Pin compatible packages in `dependencies` and put adapters in
+   [src/adapters](src/adapters). Keep selection in [src/core.ts](src/core.ts). If callers need to
+   change how they use the API, document an explicit override.
 3. Exercise the replacement in [the local Worker](test/worker.test.mjs). Cover a transitive import
    and cases where the resolver must leave a different version, entry or excluded package alone.
+   Add a representative API check to [the release test](test/release-worker.mjs).
 4. Update the English and Japanese READMEs. Include the reproduction and tests in the pull request.
    Call out any changes to the CLI JSON format or resolution precedence.
 

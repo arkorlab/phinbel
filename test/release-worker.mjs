@@ -1,0 +1,158 @@
+// Run the same assertions on plain Workers and Workers with Node compatibility.
+// Only the stream test needs Node modules, so load them inside that test.
+function equal(value, expected) {
+  if (value !== expected) throw new Error('Expected ' + expected + ', got ' + value);
+}
+
+function throws(fn, type = Error) {
+  try {
+    fn();
+  } catch (error) {
+    if (error instanceof type) return;
+    throw error;
+  }
+  throw new Error('Expected ' + type.name);
+}
+
+const Bytes = globalThis.Buffer ?? Uint8Array;
+const encoder = new TextEncoder();
+
+async function exercise(name, version, api) {
+  const data = Bytes.from(encoder.encode('123456789'));
+  switch (name) {
+    case 'fast-crc32c':
+    case '@chainsafe/fast-crc32c':
+    case '@owncoral/fast-crc32c':
+      equal(api.calculate('123456789'), 0xe3069283);
+      equal(api.calculate(data.subarray(4), api.calculate(data.subarray(0, 4))), 0xe3069283);
+      break;
+    case 'bufferutil':
+    case '@audc/bufferutil': {
+      const mask = api.BufferUtil ?? api;
+      const key = Bytes.from([1, 2, 3, 4]);
+      const out = Bytes.from(new Uint8Array(10));
+      mask.mask(data, key, out, 1, data.length);
+      equal(out.join(','), '0,48,48,48,48,52,52,52,60,56');
+      mask.unmask(out.subarray(1), key);
+      equal(out.subarray(1).join(','), data.join(','));
+      break;
+    }
+    case 'utf-8-validate': {
+      const valid = api.Validation?.isValidUTF8 ?? api;
+      equal(valid(Bytes.from(encoder.encode('☕'))), true);
+      equal(valid(Bytes.from([0xc0, 0x80])), false);
+      break;
+    }
+    case 'crc-native':
+    case 'crc-universal':
+    case 'crc32-universal': {
+      const crc = api.crc32 ?? api;
+      equal(crc(data), 0xcbf43926);
+      equal(crc(Uint8Array.from({ length: 300 }, (_, i) => i)), 0x3abcfcee);
+      break;
+    }
+    case '@node-rs/crc32':
+      equal(api.crc32(data), 0xcbf43926);
+      equal(api.crc32c(data.subarray(3), api.crc32c(data.subarray(0, 3))), 0xe3069283);
+      break;
+    case 'sse4_crc32': {
+      const expected = version.startsWith('1.') ? 1491335712 : 0xe3069283;
+      equal(api.calculate(data), expected);
+      if (parseInt(version) < 6) {
+        const sum = new api.CRC32('123');
+        const result = sum.update('456789');
+        equal(result, version === '1.0.0' ? undefined : parseInt(version) < 3 ? expected : sum);
+        equal(sum.crc(), expected);
+      } else {
+        const { Readable } = require('node:stream');
+        const { once } = require('node:events');
+        const sink = api.fromStream(Readable.from(['123', '456789']));
+        await once(sink, 'finish');
+        equal(sink.crc, expected);
+      }
+      break;
+    }
+    case 'keccak':
+      equal(
+        api('keccak256').update('Hello world!').digest('hex'),
+        'ecd0e108a98e192af1d2c25055f4e3bed784b5c877204e73219a5203251feaab',
+      );
+      break;
+    case 'bigint-buffer':
+    case '@trufflesuite/bigint-buffer':
+    case '@vekexasia/bigint-buffer2': {
+      const bytes = (api.toBufferLE ?? api.ToLEBuffer)(0x1234n, 4);
+      equal(bytes.join(','), '52,18,0,0');
+      equal((api.toBigIntLE ?? api.LEToBigInt)(bytes), 0x1234n);
+      break;
+    }
+    case '@lukeed/csprng':
+      equal(api.random(17).byteLength, 17);
+      break;
+    case 'get-random-values': {
+      const view = new Uint8Array(32);
+      const result = api(view);
+      equal(result, /^1\.[01]\./.test(version) ? undefined : view);
+      throws(() => api(new Uint8Array(65537)));
+      break;
+    }
+    case 'nanoid':
+      if (parseInt(version) < 3) {
+        const length = version.startsWith('0.') ? 22 : 21;
+        equal(api().length, length);
+        equal(api(0).length, length);
+        const id = api(17);
+        equal(id.length, version.startsWith('0.1.') ? 22 : 17);
+        equal((version.startsWith('2.') ? /^[a-zA-Z0-9_-]+$/ : /^[a-zA-Z0-9_~]+$/).test(id), true);
+        break;
+      }
+      equal(api.nanoid(17).length, 17);
+      equal(/^[abc]{8}$/.test(api.customAlphabet('abc', 8)()), true);
+      equal(api.random(5).length, 5);
+      break;
+    case 'uuid':
+      equal(api.v4()[14], '4');
+      equal(api.v5('cloudflare.com', api.v5.DNS), '9c48b9a3-111b-562f-9a58-f48abcaef99e');
+      break;
+    case '@aws-sdk/util-utf8-node':
+    case '@aws-sdk/util-utf8':
+    case '@smithy/util-utf8':
+      equal(api.toUtf8(api.fromUtf8('\ufeff☕')), '\ufeff☕');
+      if (name !== '@aws-sdk/util-utf8-node')
+        equal(api.toUint8Array('☕').join(','), '226,152,149');
+      break;
+    case '@aws-sdk/util-base64-node':
+    case '@aws-sdk/util-base64':
+    case '@smithy/util-base64':
+      equal(api.toBase64(data.subarray(2, 5)), 'MzQ1');
+      equal(api.fromBase64('ZA==')[0], 100);
+      if (
+        name === '@aws-sdk/util-base64-node' &&
+        (parseInt(version) < 3 || parseInt(version.split('.')[1]) < 32)
+      ) {
+        equal(api.fromBase64('ZA')[0], 100);
+      } else {
+        throws(() => api.fromBase64('ZA'), TypeError);
+      }
+      break;
+    default:
+      throw new Error('Missing release test for ' + name);
+  }
+}
+
+export function worker(cases) {
+  return {
+    async fetch() {
+      for (const [{ name, version, entry }, api] of cases) {
+        try {
+          await exercise(name, version, api);
+        } catch (error) {
+          return new Response(name + '@' + version + '/' + entry + ' ' + error.stack, {
+            status: 500,
+          });
+        }
+      }
+      return new Response(String(cases.length));
+    },
+  };
+}

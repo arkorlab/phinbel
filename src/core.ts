@@ -4,6 +4,10 @@ import { basename, dirname, isAbsolute, join, relative, resolve as absolute, sep
 
 import enhancedResolve from 'enhanced-resolve';
 
+import { ruleGroups } from './rules.js';
+
+export { rules } from './rules.js';
+
 export interface Options {
   mode?: 'safe' | 'strict' | 'audit';
   /** Resolve explicit replacement modules from here. Defaults to the working directory. */
@@ -29,89 +33,6 @@ export interface Finding {
   reason: string;
   replacement?: string;
 }
-
-export const rules = [
-  {
-    name: 'fast-crc32c',
-    version: '2.0.0',
-    entry: 'loader.js',
-    replacement: 'impls/js_crc32c.js',
-    needsBuffer: true,
-    reason: 'Select the JS implementation before the loader computes a dynamic require.',
-  },
-  {
-    name: 'bufferutil',
-    version: '4.3.0',
-    entry: 'index.js',
-    replacement: 'fallback.js',
-    needsBuffer: false,
-    reason: 'Use the JS mask and unmask functions without loading a native addon.',
-  },
-  {
-    name: 'utf-8-validate',
-    version: '6.2.0',
-    entry: 'index.js',
-    replacement: 'fallback.js',
-    needsBuffer: false,
-    reason: 'Select the bundled JS UTF-8 validator instead of loading a native addon.',
-  },
-  {
-    name: '@audc/bufferutil',
-    version: '4.1.0-ac.2',
-    entry: 'index.js',
-    replacement: 'fallback.js',
-    needsBuffer: false,
-    reason: 'Use the JS mask and unmask functions without loading a native addon.',
-  },
-  {
-    name: '@chainsafe/fast-crc32c',
-    version: '4.2.0',
-    entry: 'loader.js',
-    replacement: 'impls/js_crc32c.js',
-    needsBuffer: true,
-    reason: 'Select the JS implementation before the loader computes a dynamic require.',
-  },
-  {
-    name: 'crc-universal',
-    version: '1.0.5',
-    entry: 'index.js',
-    replacement: 'fallback.js',
-    needsBuffer: false,
-    reason: 'Use the bundled JS crc32 function without resolving crc-native.',
-  },
-  {
-    name: 'crc32-universal',
-    version: '1.0.1',
-    entry: 'index.js',
-    replacement: 'crc32.js',
-    needsBuffer: false,
-    reason: 'Use the JS CRC-32 implementation for all input sizes without node-gyp-build.',
-  },
-  {
-    name: 'keccak',
-    version: '3.0.4',
-    entry: 'index.js',
-    replacement: 'js.js',
-    needsBuffer: true,
-    reason: 'Use the bundled JS Keccak implementation without loading the native bindings.',
-  },
-  {
-    name: '@vekexasia/bigint-buffer2',
-    version: '1.1.1',
-    entry: 'dist/node.cjs.js',
-    replacement: 'dist/browser.cjs.js',
-    needsBuffer: false,
-    reason: 'Use the CommonJS BigInt conversions without probing for native bindings.',
-  },
-  {
-    name: '@vekexasia/bigint-buffer2',
-    version: '1.1.1',
-    entry: 'dist/node.esm.mjs',
-    replacement: 'dist/browser.esm.mjs',
-    needsBuffer: false,
-    reason: 'Use the ESM BigInt conversions without probing for native bindings.',
-  },
-] as const;
 
 export const unsupported = new Map([
   ['better-sqlite3', 'This SQLite driver loads a native Node.js addon.'],
@@ -335,7 +256,7 @@ export function createResolver(options: Options = {}) {
   const root = absolute(options.root ?? process.cwd());
   const overrides = new Map(Object.entries(options.overrides ?? {}));
   const names = new Set([
-    ...rules.map((rule) => rule.name),
+    ...ruleGroups.map((rule) => rule.name),
     ...unsupported.keys(),
     ...overrides.keys(),
   ]);
@@ -397,12 +318,16 @@ export function createResolver(options: Options = {}) {
     if (!resolved || !pkg || source !== pkg.name) return;
     const reason = unsupported.get(source);
     if (reason) return report('unsupported', reason);
-    const candidates = rules.filter((rule) => rule.name === source && rule.version === version);
+    const candidates = ruleGroups.filter(
+      (rule) => rule.name === source && rule.versions.includes(version),
+    );
     if (!candidates.length) return report('skip', 'No verified rule for this version.');
     // A release can ship separate CommonJS and ESM loaders. Match the host's
     // selected file against the package-relative paths in the registry.
     const entry = relative(pkg.dir, resolved).split(sep).join('/');
-    const rule = candidates.find((rule) => rule.entry === entry || rule.replacement === entry);
+    const rule = candidates.find(
+      (rule) => rule.entry === entry || (rule.strategy === 'bundled' && rule.replacement === entry),
+    );
     if (!rule) return;
     // A browser mapping can select the JS file directly (e.g. keccak).
     // Its runtime requirements still apply, but it needs no redirect.
@@ -412,8 +337,20 @@ export function createResolver(options: Options = {}) {
         'The JS implementation needs global Buffer. Enable nodejs_compat.',
       );
     }
-    if (entry === rule.replacement) return;
-    const target = join(pkg.dir, rule.replacement);
+    if (rule.needsStream && options.nodeCompat === false) {
+      return report(
+        'unsupported',
+        'The JS implementation needs node:stream. Enable nodejs_compat.',
+      );
+    }
+    if (rule.strategy === 'bundled' && entry === rule.replacement) return;
+    // Built-in replacements travel with Phinbel. Never resolve these from an
+    // application root or install anything while traversing the module graph.
+    const target =
+      rule.strategy === 'package'
+        ? lookup(rule.replacement, import.meta.filename)
+        : join(rule.strategy === 'adapter' ? import.meta.dirname : pkg.dir, rule.replacement);
+    if (!target) return report('unsupported', 'Missing Phinbel dependency: ' + rule.replacement);
     if (!statSync(target, { throwIfNoEntry: false })?.isFile()) {
       dependencies?.missingDependencies?.add(target);
       return report('unsupported', 'Expected fallback is missing: ' + rule.replacement);

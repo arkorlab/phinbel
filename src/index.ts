@@ -19,9 +19,18 @@ interface RollupContext {
     options: object,
   ) => Promise<{
     id: string;
-    external?: unknown;
+    external?: boolean;
     meta?: { commonjs?: { resolved?: { id?: string } } };
   } | null>;
+}
+
+const rollupProbe = Symbol('phinbel');
+interface ResolveEdge {
+  kind?: string;
+  custom?: {
+    'node-resolve'?: { isRequire?: boolean; importee?: string; resolved?: { id: string } };
+    [rollupProbe]?: { source: string; importer: string; handled: boolean };
+  };
 }
 
 export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline = {}, meta) => {
@@ -133,20 +142,41 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
     },
     async resolveId(source, importer, context) {
       const { resolver } = (state ??= initialize());
-      if (!importer || !resolver.has(source)) return;
-      if (!('resolve' in this)) return resolver.resolve(source, importer);
+      if (!importer) return;
       const host = this as unknown as RollupContext;
-      const original = await host.resolve(source, importer, { ...context, skipSelf: true });
-      if (original?.external) return;
+      const edge = (context ?? {}) as ResolveEdge;
+      const node = edge.custom?.['node-resolve'];
+      const parent = edge.custom?.[rollupProbe];
+      // node-resolve asks plugins about the absolute file a second time. The
+      // CommonJS plugin will eagerly load that result, including any native
+      // dependencies, before the outer resolve() returns. Redirect this one
+      // nested probe after letting the host check for aliases and externals.
+      if (
+        parent &&
+        parent.importer === importer &&
+        parent.source === node?.importee &&
+        node.resolved?.id === source
+      ) {
+        const selected = await host.resolve(source, importer, { ...context, skipSelf: true });
+        if (!selected || selected.external || selected.id !== source) return;
+        parent.handled = true;
+        return resolver.resolve(parent.source, importer, source);
+      }
+      if (!resolver.has(source)) return;
+      if (!('resolve' in this)) return resolver.resolve(source, importer);
       // Rolldown reports kind directly. Rollup's CommonJS plugin supplies a custom flag.
-      const edge = context as {
-        kind?: string;
-        custom?: { 'node-resolve'?: { isRequire?: boolean } };
-      };
-      const kind =
-        edge.kind === 'require-call' || edge.custom?.['node-resolve']?.isRequire
-          ? 'require'
-          : undefined;
+      const kind = edge.kind === 'require-call' || node?.isRequire ? 'require' : undefined;
+      const probe = { source, importer, handled: false };
+      const options = { ...context, skipSelf: true };
+      const original = await host.resolve(
+        source,
+        importer,
+        meta.framework === 'rollup' && !kind
+          ? { ...options, custom: { ...edge.custom, [rollupProbe]: probe } }
+          : options,
+      );
+      if (original?.external) return;
+      if (probe.handled) return original;
       if (!original) return resolver.resolve(source, importer, null, kind);
       // @rollup/plugin-commonjs can return a virtual import proxy. Its
       // metadata retains the entry that was selected before wrapping.
