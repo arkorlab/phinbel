@@ -2,7 +2,9 @@
   "name": "phinbel",
   "version": "0.1.0",
   "description": "Build-time compatibility fallbacks for Cloudflare Workers with unplugin, Upwind and a CLI.",
-  "license": "MIT",
+  "homepage": "https://github.com/arkorlab/phinbel#readme",
+  "bugs": "https://github.com/arkorlab/phinbel/issues",
+  "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/arkorlab/phinbel.git"
@@ -11,7 +13,11 @@
     "phinbel": "./dist/cli.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "src",
+    "LICENSE-APACHE",
+    "LICENSE-MIT",
+    "NOTICE"
   ],
   "type": "module",
   "exports": {

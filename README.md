@@ -134,8 +134,10 @@ npm run test:upwind
 
 The suite builds six bundlers and runs real CLI and Cloudflare Vite bundles in local workerd through Miniflare. The additional Upwind suite runs production Next.js builds with Turbopack and webpack. CI enables both. No Cloudflare credentials or deployment are required.
 
-Pin workflow actions to full commit SHAs. When updating an action, check the upstream release, refresh `.github/workflows/actions.lock` with `gh actions-lock --no-narrow`, and run `gh actions-lock --verify`. CI checks that every direct action still uses its full SHA.
+See [Contributing](CONTRIBUTING.md) for rule tests and workflow SHA pins. Report vulnerabilities
+privately as described in the [security policy](SECURITY.md).
 
-To add a rule, reproduce the original failure, pin the affected version, and test both the replacement and the cases that must keep their original resolution.
+## License
 
-[MIT](LICENSE)
+Copyright 2026 Arkor and Contributors. Choose either the [MIT License](LICENSE-MIT) or the
+[Apache License, Version 2.0](LICENSE-APACHE). See [NOTICE](NOTICE) for attribution and trademarks.

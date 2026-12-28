@@ -61,4 +61,10 @@ export default {
 
 Cloudflare 向けの本番サーバービルドで Next.js Adapter API の `modifyConfig` を拡張し、成果物の生成は Upwind に委ねます。Turbopack は React Server 用のエントリーも判定し、元のモジュール形式に合わせて ESM または CommonJS で置換先を読み込みます。上書きできるのはパッケージのルートです。外部化された親パッケージは必要に応じて `transpilePackages` に追加してください。
 
-[詳しい設定と制約](README.md) · [バンドラー別のテスト](test/bundlers.test.mjs) · [ライセンス](LICENSE)
+[詳しい設定と制約](README.md) · [バンドラー別のテスト](test/bundlers.test.mjs) · [貢献ガイド](CONTRIBUTING.md) · [脆弱性の報告](SECURITY.md)
+
+## ライセンス
+
+Copyright 2026 Arkor and Contributors.
+
+[MIT ライセンス](LICENSE-MIT) と [Apache ライセンス 2.0](LICENSE-APACHE) のいずれかを選択できます。著作権と商標については [NOTICE](NOTICE) を参照してください。

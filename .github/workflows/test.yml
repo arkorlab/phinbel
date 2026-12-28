@@ -35,4 +35,8 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run format
       - run: npm test
-      - run: npm pack --dry-run --ignore-scripts
+      - name: Check the package contents
+        run: |
+          npm pack --dry-run --ignore-scripts --json > "$RUNNER_TEMP/pack.json"
+          jq -e '.[0].files | map(.path) | contains(["dist/cli.js", "dist/index.js", "dist/upwind.js", "dist/upwind-loader.cjs", "LICENSE-APACHE", "LICENSE-MIT", "NOTICE"])' "$RUNNER_TEMP/pack.json"
+          test "$(node -p 'require("./package.json").license')" = 'MIT OR Apache-2.0'

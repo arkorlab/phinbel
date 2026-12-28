@@ -11,3 +11,7 @@ upwind-fixture-*/
 test/bundlers-*/
 test/cli-*/
 test/worker-*/
+.wrangler/
+coverage/
+*.log
+.DS_Store

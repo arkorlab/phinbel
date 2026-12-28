@@ -1,0 +1,14 @@
+# Working on Phinbel
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, tests and pull requests.
+
+- `src/core.ts` owns compatibility decisions. Match the version and entry selected for each
+  importer. Keep automatic rules independent of any single bundler.
+- `src/index.ts` integrates unplugin with the host resolver. Preserve external modules, unrelated
+  subpaths and client builds. The CLI in `src/cli.ts` uses the esbuild plugin.
+- `src/upwind.ts` composes the Next.js adapter. Keep Upwind's build completion hook intact.
+  Turbopack calls `src/upwind-loader.cts` on already resolved entries.
+- Run `npm run build` before a focused `node --test test/<name>.test.mjs` because tests import
+  built files. Run `npm run test:upwind` for changes to the adapter or loader.
+- Keep the workflow's full action SHAs and `.github/workflows/actions.lock` in sync. Update
+  both READMEs when changing the public API.
