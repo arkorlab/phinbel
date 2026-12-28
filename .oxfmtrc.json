@@ -1,0 +1,12 @@
+{
+  "semi": false,
+  "singleQuote": true,
+  "printWidth": 100,
+  "ignorePatterns": [
+    "dist/**",
+    "test/worker-*/**",
+    "test/bundlers-*/**",
+    "test/cli-*/**",
+    "upwind-fixture-*/**"
+  ]
+}
