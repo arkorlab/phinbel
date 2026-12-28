@@ -386,6 +386,35 @@ test('bundlers resolve automatic and explicit fallbacks under a directory contai
   }
 });
 
+test('webpack and Rspack preserve both module formats of the same installed version', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(join(root, 'package.json'), '{}');
+  const entry = join(root, 'worker.js');
+  await writeFile(
+    entry,
+    `
+    import bigint, { toBigIntLE } from '@vekexasia/bigint-buffer2'
+    const { toBufferBE } = require('@vekexasia/bigint-buffer2')
+    globalThis.result = [bigint.getImplementation(), toBigIntLE(toBufferBE(0x1234n, 2))]
+  `,
+  );
+  for (const name of ['webpack', 'rspack']) {
+    await t.test(name, async () => {
+      const files = new Set();
+      const code = await builds[name](
+        entry,
+        { nodeCompat: false, onFinding: (row) => files.add(basename(row.replacement)) },
+        { conditionNames: ['node', '...'] },
+      );
+      assert.deepEqual(files, new Set(['browser.cjs.js', 'browser.esm.mjs']));
+      const context = {};
+      runInNewContext(code, context);
+      assert.deepEqual(Array.from(context.result), ['js', 0x3412n]);
+    });
+  }
+});
+
 test('explicit overrides respect package export conditions', async (t) => {
   const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
   t.after(() => rm(root, { recursive: true, force: true }));

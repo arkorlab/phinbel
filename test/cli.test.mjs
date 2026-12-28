@@ -152,6 +152,20 @@ test('static Node imports fail with instructions when Node compatibility is disa
   assert.equal(existsSync(join(root, 'bundle.mjs')), false);
 });
 
+test('check validates Buffer even when the browser mapping already selected keccak JS', (t) => {
+  const { add, run } = project(t);
+  add('index.js', "export {default} from 'keccak'");
+  const check = (status) => JSON.parse(run(status, 'check', '--strict', '--json'));
+  assert.deepEqual(check(0).findings, []);
+  add('phinbel.json', '{"nodeCompat":false}');
+  const { findings } = check(1);
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].action, 'unsupported');
+  assert.equal(findings[0].source, 'keccak');
+  assert.ok(findings[0].resolved.endsWith(join('keccak', 'js.js')));
+  assert.match(findings[0].reason, /Buffer/);
+});
+
 test('config overrides work for nested imports and can be selected explicitly', async (t) => {
   const { root, add, run } = project(t);
   add('worker.js', "export {default} from 'consumer'");

@@ -54,13 +54,22 @@ Configure the bundler to include dependencies and the `workerd` export condition
 
 The resolver checks the import, the installed package name, the exact version and the entry selected by the bundler. A nested dependency may use a different version than your application. Each gets its own decision.
 
-| Package                | Entry       | Same-package JS implementation |
-| ---------------------- | ----------- | ------------------------------ |
-| `fast-crc32c@2.0.0`    | `loader.js` | `impls/js_crc32c.js`           |
-| `bufferutil@4.3.0`     | `index.js`  | `fallback.js`                  |
-| `utf-8-validate@6.2.0` | `index.js`  | `fallback.js`                  |
+| Package                           | Entry               | Same-package JS implementation |
+| --------------------------------- | ------------------- | ------------------------------ |
+| `fast-crc32c@2.0.0`               | `loader.js`         | `impls/js_crc32c.js`           |
+| `@chainsafe/fast-crc32c@4.2.0`    | `loader.js`         | `impls/js_crc32c.js`           |
+| `bufferutil@4.3.0`                | `index.js`          | `fallback.js`                  |
+| `@audc/bufferutil@4.1.0-ac.2`     | `index.js`          | `fallback.js`                  |
+| `utf-8-validate@6.2.0`            | `index.js`          | `fallback.js`                  |
+| `crc-universal@1.0.5`             | `index.js`          | `fallback.js`                  |
+| `crc32-universal@1.0.1`           | `index.js`          | `crc32.js`                     |
+| `keccak@3.0.4`                    | `index.js`          | `js.js`                        |
+| `@vekexasia/bigint-buffer2@1.1.1` | `dist/node.cjs.js`  | `dist/browser.cjs.js`          |
+| `@vekexasia/bigint-buffer2@1.1.1` | `dist/node.esm.mjs` | `dist/browser.esm.mjs`         |
 
-The first rule needs global `Buffer`. The test Worker uses `nodejs_compat` with a compatibility date of 2025-10-01. Set `nodeCompat: false` if your target lacks it. This option describes the runtime and does not configure Cloudflare.
+Phinbel preserves the CommonJS and ESM entry points of `@vekexasia/bigint-buffer2` separately. If the bundler already selected a listed JS implementation through a browser mapping or conditional export, Phinbel leaves that file in place.
+
+`fast-crc32c`, `@chainsafe/fast-crc32c` and `keccak` need global `Buffer`. For `keccak`, the bundler also needs to resolve the Node built-ins used by `readable-stream`. We test these packages with `nodejs_compat` and a compatibility date of 2025-10-01. Set `nodeCompat: false` if your target lacks Node.js compatibility. Phinbel then reports the missing `Buffer` requirement even when the bundler selected the JS implementation directly. This option does not configure Cloudflare.
 
 Phinbel flags `bcrypt`, `better-sqlite3` and `sharp` for review. Their APIs and runtime requirements need an application-specific decision. Unknown packages pass through. Unverified versions of registered packages are skipped. This is a finite rule set, so successful builds alone cannot establish runtime compatibility.
 

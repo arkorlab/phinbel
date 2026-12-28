@@ -788,6 +788,7 @@ for (const bundler of ['turbopack', 'webpack']) {
         join(root, 'app/checksum/route.js'),
         `
       import pair from 'consumer'
+      import bigint, { toBigIntBE } from '@vekexasia/bigint-buffer2'
       import server from 'server-dep'
       import extra from 'server-dep/extra'
       import { value } from 'named-dep'
@@ -797,7 +798,9 @@ for (const bundler of ['turbopack', 'webpack']) {
       import { helper } from 'redis/helper'
       export const dynamic = 'force-static'
       export function GET() {
-        return new Response([pair[0].calculate('123456789').toString(16), pair[1], server, value, extra, client, helper, child, invoke()].join(':'))
+        const checksum = pair[0].calculate('123456789')
+        const bytes = bigint.toBufferBE(BigInt(checksum), 4)
+        return new Response([toBigIntBE(bytes).toString(16), bigint.getImplementation(), pair[1], server, value, extra, client, helper, child, invoke()].join(':'))
       }
     `,
       );
@@ -810,7 +813,7 @@ for (const bundler of ['turbopack', 'webpack']) {
       assert.ok(body, 'Next.js generated the checksum route');
       assert.equal(
         await readFile(join(server, body), 'utf8'),
-        'e3069283:override:server:named:extra:worker:helper:child:invoked',
+        'e3069283:js:override:server:named:extra:worker:helper:child:invoked',
       );
       const bundle = JSON.parse(await readFile(join(root, '.arkor/bundle.json'), 'utf8'));
       assert.ok(Object.keys(bundle.functions).length);

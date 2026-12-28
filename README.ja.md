@@ -49,13 +49,24 @@ npx phinbel add
 
 ## 置換の範囲
 
-| 対象                 | 選択する実装              |
-| -------------------- | ------------------------- |
-| fast-crc32c@2.0.0    | 同梱の impls/js_crc32c.js |
-| bufferutil@4.3.0     | 同梱の fallback.js        |
-| utf-8-validate@6.2.0 | 同梱の fallback.js        |
+バンドラーが実際に解決したパッケージの名前、バージョン、エントリーを照合します。同じ名前の異なるバージョンが混在しても個別に判定します。
 
-バンドラーが実際に解決したパッケージの名前、バージョン、エントリーを照合します。同じ名前の異なるバージョンが混在しても個別に判定します。fast-crc32c にはグローバルの Buffer が必要です。`nodeCompat` は実行環境の互換設定を伝えるための値です。Workers 側の設定は変更しません。
+| 対象                              | エントリー          | 同梱の JavaScript 実装 |
+| --------------------------------- | ------------------- | ---------------------- |
+| `fast-crc32c@2.0.0`               | `loader.js`         | `impls/js_crc32c.js`   |
+| `@chainsafe/fast-crc32c@4.2.0`    | `loader.js`         | `impls/js_crc32c.js`   |
+| `bufferutil@4.3.0`                | `index.js`          | `fallback.js`          |
+| `@audc/bufferutil@4.1.0-ac.2`     | `index.js`          | `fallback.js`          |
+| `utf-8-validate@6.2.0`            | `index.js`          | `fallback.js`          |
+| `crc-universal@1.0.5`             | `index.js`          | `fallback.js`          |
+| `crc32-universal@1.0.1`           | `index.js`          | `crc32.js`             |
+| `keccak@3.0.4`                    | `index.js`          | `js.js`                |
+| `@vekexasia/bigint-buffer2@1.1.1` | `dist/node.cjs.js`  | `dist/browser.cjs.js`  |
+| `@vekexasia/bigint-buffer2@1.1.1` | `dist/node.esm.mjs` | `dist/browser.esm.mjs` |
+
+`@vekexasia/bigint-buffer2` では CommonJS と ESM のそれぞれに対応する実装を選びます。`browser` 設定や条件付きエクスポートによってバンドラーがすでに表の JavaScript 実装を選んでいる場合は、そのまま使います。
+
+`fast-crc32c`、`@chainsafe/fast-crc32c`、`keccak` にはグローバルの `Buffer` が必要です。`keccak` では、`readable-stream` が使う Node.js 組み込みモジュールもバンドラーで解決できるようにしてください。これらのパッケージは互換性日付を 2025-10-01 とし、`nodejs_compat` を有効にしてテストしています。Node.js 互換機能を使わない場合は `nodeCompat: false` を指定します。バンドラーが JavaScript 実装を直接選んだ場合も、Phinbel は `Buffer` が必要なことを報告します。Workers 側の設定は変更しません。
 
 `bcrypt`、`better-sqlite3`、`sharp` は要確認として報告します。未登録のパッケージはそのまま通します。
 

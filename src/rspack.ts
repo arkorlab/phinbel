@@ -142,8 +142,8 @@ export function applyRspack(compiler: Compiler, resolver: Resolver, options: Opt
   const sources = new Set(Object.keys(options.overrides ?? {}).filter(resolver.has));
   if (sources.size) installOverrides(compiler, resolver, options, sources);
   compiler.hooks.normalModuleFactory.tap(name, (factory) => {
-    // Automatic rules switch only between sibling CommonJS files. Match the
-    // file Rspack actually selected, keeping per-category aliases intact.
+    // Automatic rules preserve the module format. Match the file Rspack
+    // actually selected, keeping per-category aliases intact.
     factory.hooks.afterResolve.tap(name, ({ request, contextInfo, createData }) => {
       const importer = contextInfo.issuer;
       if (!importer || !createData || sources.has(request) || !resolver.has(request)) return;
