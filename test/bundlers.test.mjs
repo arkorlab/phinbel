@@ -9,7 +9,7 @@ import { runInNewContext } from 'node:vm';
 import commonjs from '@rollup/plugin-commonjs';
 import { nodeResolve } from '@rollup/plugin-node-resolve';
 import { rspack } from '@rspack/core';
-import { build as esbuild } from 'esbuild';
+import { build as esbuild, context as esbuildContext } from 'esbuild';
 import phinbel from 'phinbel';
 import { rolldown } from 'rolldown';
 import { rollup } from 'rollup';
@@ -404,6 +404,51 @@ test('explicit overrides respect package export conditions', async (t) => {
         assert.deepEqual(Array.from(result), ['import branch', 'require branch', 'require branch']);
       });
     }
+  }
+});
+
+test('esbuild watch selects a newly created higher-priority override', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const entry = join(root, 'worker.js');
+  await writeFile(entry, "import value from 'source'; globalThis.result = value");
+  await install(root, 'source', { main: 'index.js' }, { 'index.js': "export default 'source'" });
+  const dir = join(root, 'adapters');
+  await mkdir(dir);
+  await writeFile(join(dir, 'shim.ts'), "export default 'typescript'");
+
+  let next = Promise.withResolvers();
+  const context = await esbuildContext({
+    entryPoints: [entry],
+    bundle: true,
+    write: false,
+    plugins: [
+      phinbel.esbuild({ root, overrides: { source: './adapters/shim' } }),
+      {
+        name: 'watch-results',
+        setup(build) {
+          build.onEnd((result) => next.resolve(result));
+        },
+      },
+    ],
+  });
+  async function check(expected) {
+    const timeout = setTimeout(() => next.reject(new Error('esbuild watch timed out')), 20_000);
+    const result = await next.promise.finally(() => clearTimeout(timeout));
+    next = Promise.withResolvers();
+    assert.deepEqual(result.errors, []);
+    const scope = {};
+    runInNewContext(result.outputFiles[0].text, scope);
+    assert.equal(scope.result, expected);
+  }
+  try {
+    await context.watch();
+    await check('typescript');
+    // The selected .ts file is unchanged. Only the previously absent .js appears.
+    await writeFile(join(dir, 'shim.js'), "export default 'javascript'");
+    await check('javascript');
+  } finally {
+    await context.dispose();
   }
 });
 

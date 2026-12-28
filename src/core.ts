@@ -196,7 +196,7 @@ function workerResolver(kind: ImportKind) {
 }
 const worker = { import: workerResolver('import'), require: workerResolver('require') };
 
-function resolveWorker(
+export function resolveWorker(
   root: string,
   target: string,
   kind?: ImportKind,
@@ -361,16 +361,23 @@ export function createResolver(options: Options = {}) {
 
   // null means the host failed to resolve this import under Worker conditions.
   // Only a project mapping can redirect a request without a verified original.
-  function resolve(source: string, importer: string, resolved?: string | null, kind?: ImportKind) {
+  function resolve(
+    source: string,
+    importer: string,
+    resolved?: string | null,
+    kind?: ImportKind,
+    dependencies?: enhancedResolve.ResolveContext,
+  ) {
     if (!has(source)) return;
     const file =
       resolved === undefined && isAbsolute(importer) ? lookup(source, importer) : resolved;
     if (!file) {
-      if (overrides.has(source)) return decide(source, importer, undefined, undefined, kind);
+      if (overrides.has(source))
+        return decide(source, importer, undefined, undefined, kind, dependencies);
       return;
     }
     if (!fileId(file)) return;
-    return decide(source, importer, file, packageAt(file), kind);
+    return decide(source, importer, file, packageAt(file, dependencies), kind, dependencies);
   }
 
   // Loader integrations receive the already-selected file instead of an import.

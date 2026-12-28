@@ -436,21 +436,42 @@ async function runNextBuild(t, root, bundler) {
   );
 }
 
+const clientOverrides = {
+  'client-widget': './widget.js',
+  'widget-label': './worker-label.mjs',
+};
+
 async function clientFixture(root, page) {
   await mkdir(join(root, 'app'));
   await writeFile(
     join(root, 'app/layout.js'),
-    'export default function Layout({ children }) { return <html><body>{children}</body></html> }',
+    `
+      import label from 'widget-label'
+      export default function Layout({ children }) {
+        return <html><body><strong>{label()}</strong>{children}</body></html>
+      }
+    `,
   );
   await writeFile(join(root, 'app/page.js'), page);
+  // The same plain helper belongs to the server layout and the widget's
+  // client graph. Only the widget declares the client boundary.
+  const helper = join(root, 'node_modules/widget-label');
+  await mkdir(helper, { recursive: true });
+  await writeFile(join(helper, 'package.json'), '{"name":"widget-label","main":"index.mjs"}');
+  await writeFile(join(helper, 'index.mjs'), "export default () => 'original-helper'");
+  await writeFile(join(root, 'worker-label.mjs'), "export default () => 'worker-helper'");
   const widget = join(root, 'node_modules/client-widget');
   await mkdir(widget, { recursive: true });
   await writeFile(join(widget, 'package.json'), '{"name":"client-widget","main":"index.js"}');
   const component = (marker) => `
     import { createElement, useState } from 'react'
+    import helper from 'widget-label'
     export default function Widget() {
       const [label] = useState('${marker}')
-      return createElement('span', null, label)
+      return createElement('div', null,
+        createElement('span', null, label),
+        createElement('em', null, helper()),
+      )
     }
   `;
   await writeFile(join(widget, 'index.js'), `'use client';${component('original-widget')}`);
@@ -466,6 +487,8 @@ async function checkClientPage(root) {
   const html = await readFile(join(server, page), 'utf8');
   assert.match(html, /<span>original-widget<\/span>/);
   assert.doesNotMatch(html, /replacement-widget/);
+  assert.match(html, /<em>original-helper<\/em>/);
+  assert.match(html, /<strong>worker-helper<\/strong>/);
 
   const chunks = join(root, '.next/static');
   const scripts = (await readdir(chunks, { recursive: true })).filter((file) =>
@@ -474,6 +497,8 @@ async function checkClientPage(root) {
   const client = await Promise.all(scripts.map((file) => readFile(join(chunks, file), 'utf8')));
   assert.ok(client.some((code) => code.includes('original-widget')));
   assert.ok(client.every((code) => !code.includes('replacement-widget')));
+  assert.ok(client.some((code) => code.includes('original-helper')));
+  assert.ok(client.every((code) => !code.includes('worker-helper')));
   return html;
 }
 
@@ -554,7 +579,7 @@ test(
       root,
       'turbopack',
       {
-        'client-widget': './widget.js',
+        ...clientOverrides,
         'conditional-dep': 'worker-adapter',
         'extension-dep': './extension.mjs',
         'module-dep': './bundled.mjs',
@@ -679,7 +704,7 @@ for (const bundler of ['turbopack', 'webpack']) {
           root,
           "import Widget from 'client-widget'; export default function Page() { return <Widget /> }",
         );
-        overrides['client-widget'] = './widget.js';
+        Object.assign(overrides, clientOverrides);
         await mkdir(join(root, 'pages/api'), { recursive: true });
         await writeFile(
           join(root, 'pages/api/edge.js'),

@@ -1,3 +1,5 @@
+import { statSync } from 'node:fs';
+
 import { createUnplugin } from 'unplugin';
 
 import { createResolver, type Options } from './core.js';
@@ -55,13 +57,27 @@ export const phinbel = createUnplugin<Options | undefined, false>((options = {},
               args.kind === 'require-call' || args.kind === 'require-resolve'
                 ? 'require'
                 : 'import';
-            const target = resolver.resolve(
-              args.path,
-              args.importer,
-              original.errors.length ? null : original.path,
-              kind,
+            const inputs = new Set<string>();
+            let path, errors;
+            try {
+              path = resolver.resolve(
+                args.path,
+                args.importer,
+                original.errors.length ? null : original.path,
+                kind,
+                { fileDependencies: inputs, missingDependencies: inputs },
+              );
+            } catch (error) {
+              // Keep watching missing candidates even when no override resolves yet.
+              const text = error instanceof Error ? error.message : String(error);
+              errors = [{ text, detail: error }];
+            }
+            // enhanced-resolve also records ancestor directories up to the filesystem
+            // root. Watch only individual files, including absent higher-priority ones.
+            const watchFiles = [...inputs].filter(
+              (file) => !statSync(file, { throwIfNoEntry: false })?.isDirectory(),
             );
-            if (target) return { path: target };
+            return { path, errors, watchFiles };
           });
         },
       },

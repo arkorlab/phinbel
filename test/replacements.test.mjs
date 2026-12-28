@@ -45,6 +45,21 @@ test('discovers installed and missing explicit replacements by bare registry nam
   ]);
 });
 
+test('scans both module and main for directory overrides alongside literal hash paths', async (t) => {
+  const { root, add } = project(t);
+  add('adapter/package.json', '{"module":"./esm.mjs","main":"./cjs.cjs"}');
+  add('adapter/esm.mjs', "export * from 'esm-shim'");
+  add('adapter/cjs.cjs', "module.exports = require('cjs-shim')");
+  const absolute = add('shim#local.ts', "import 'hash-shim'");
+  const overrides = { dual: './adapter', local: absolute, pending: 'uninstalled' };
+  assert.deepEqual(await replacementPackages({ overrides }, root), [
+    'cjs-shim',
+    'esm-shim',
+    'hash-shim',
+    'uninstalled',
+  ]);
+});
+
 test('discards non-registry, runtime and unsafe replacement specifiers', async (t) => {
   const { root } = project(t);
   const specs = [

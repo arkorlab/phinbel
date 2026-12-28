@@ -9,9 +9,10 @@ import boundary = require('./next-boundary.js');
 
 interface LoaderContext {
   resourcePath: string;
+  rootContext?: string;
   addDependency?(file: string): void;
   addMissingDependency?(file: string): void;
-  getResolve?(): (dir: string, name: string) => Promise<string | false>;
+  getResolve?(options: object): (dir: string, name: string) => Promise<string | false>;
   getOptions(): { phinbel: string; cacheComponents?: boolean; resolveExtensions?: string[] };
 }
 
@@ -44,6 +45,24 @@ function analyze(file: string, contents: string): Entry {
 }
 
 function loader(this: LoaderContext, contents: string) {
+  // Next runs the same loader for RSC and for Client Component SSR, even
+  // on the same physical file. Its server-only marker resolves to the
+  // throwing entry in the client graph and the empty entry on the server.
+  const resolveRoot = this.getResolve?.({});
+  if (resolveRoot && this.rootContext) {
+    return resolveRoot(this.rootContext, 'server-only').then((marker) => {
+      if (marker && /(?:^|[\\/])server-only[\\/]index\.js$/.test(marker)) return contents;
+      return rewrite.call(this, contents, resolveRoot);
+    });
+  }
+  return rewrite.call(this, contents, resolveRoot);
+}
+
+function rewrite(
+  this: LoaderContext,
+  contents: string,
+  resolveRoot: ReturnType<NonNullable<LoaderContext['getResolve']>> | undefined,
+) {
   const { phinbel, cacheComponents, resolveExtensions } = this.getOptions();
   const options: unknown = JSON.parse(phinbel);
   core.validateOptions(options);
@@ -58,7 +77,7 @@ function loader(this: LoaderContext, contents: string) {
       dependencies: { fileDependencies: files, missingDependencies: missing },
       cacheComponents,
       resolveExtensions,
-      resolveRoot: this.getResolve?.(),
+      resolveRoot,
       skip: () => boundary.isClientEntry(this.resourcePath, contents),
     });
   const forward = (target: string | undefined) => {

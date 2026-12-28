@@ -107,6 +107,9 @@ const nextWebpack = createWebpackPlugin<UpwindOptions, false>((options) =>
       isAbsolute(file) &&
       /\.[cm]?[jt]sx?$/.test(file) &&
       isClientEntry(file, readFileSync(file, 'utf8')),
+    // Client Component dependencies inherit the SSR layer even if only
+    // their parent declares 'use client'.
+    (layer) => layer === 'ssr',
   ),
 );
 

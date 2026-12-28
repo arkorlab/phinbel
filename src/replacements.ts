@@ -1,10 +1,10 @@
-import { statSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { isBuiltin } from 'node:module';
-import { isAbsolute, resolve } from 'node:path';
+import { extname, isAbsolute, resolve } from 'node:path';
 
 import { build } from 'esbuild';
 
-import type { Options } from './core.js';
+import { resolveWorker, type Options } from './core.js';
 
 // Only pass a bare registry name to a package manager. Reject flags, version
 // selectors, URL/Git specs and traversal segments before trimming any subpath.
@@ -23,16 +23,13 @@ function registryName(source: string) {
 
 const extensions = ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.jsx', '.tsx'];
 
-function localAdapter(root: string, source: string) {
-  const file = resolve(root, source);
-  const stat = statSync(file, { throwIfNoEntry: false });
-  if (stat?.isDirectory()) return file;
-  if (stat?.isFile() && extensions.some((extension) => file.endsWith(extension))) return file;
-  if (
-    !stat &&
-    extensions.some((extension) => statSync(file + extension, { throwIfNoEntry: false })?.isFile())
-  ) {
-    return file;
+function localAdapter(root: string, source: string, kind: 'import' | 'require') {
+  try {
+    const file = resolveWorker(root, source, kind);
+    if (file && extensions.includes(extname(file))) return file;
+  } catch (error) {
+    // An adapter may not have been created yet. Keep errors for existing files.
+    if (existsSync(resolve(root, source))) throw error;
   }
 }
 
@@ -52,8 +49,11 @@ export async function replacementPackages(options: Options, root: string): Promi
 
   for (const target of active.values()) {
     if (isAbsolute(target) || /^\.{1,2}[\\/]/u.test(target)) {
-      const file = localAdapter(root, target);
-      if (file) adapters.add(file);
+      // Directory overrides may expose separate module and main entries.
+      for (const kind of ['import', 'require'] as const) {
+        const file = localAdapter(root, target, kind);
+        if (file) adapters.add(file);
+      }
     } else {
       collect(target);
     }
