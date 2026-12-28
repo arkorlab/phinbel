@@ -1,3 +1,5 @@
+import { join, relative, sep } from 'node:path';
+
 import type { Compiler } from '@rspack/core';
 
 import { createResolver, type Options } from './core.js';
@@ -18,33 +20,31 @@ function installOverrides(
   sources: Set<string>,
 ) {
   const routes = new Map<string, Category | 'both'>();
+  // The native alias table is frozen on the first build. Point it to
+  // virtual package directories so each live lookup can select a new file
+  // before Rspack applies its loader and parser rules.
+  const virtual = new compiler.rspack.experiments.VirtualModulesPlugin({});
+  const current = new Map<string, string>();
+  const directory = (category: Category, source: string) =>
+    join(compiler.context, '.phinbel', encodeURIComponent(source), category);
   if (options.mode !== 'audit') {
-    // Alias setup runs before any importer exists. Only report real edges.
-    const targets = createResolver({
-      root: options.root,
-      overrides: options.overrides,
-      onFinding() {},
-    });
+    virtual.apply(compiler);
     const byDependency = (compiler.options.resolve.byDependency ??= {});
     for (const category of ['esm', 'commonjs'] as const) {
       const branch = (byDependency[category] ??= {});
+      const fields = branch.mainFields ?? compiler.options.resolve.mainFields;
+      // Even with mainFields disabled, only our private manifests should
+      // opt into directory entry resolution.
+      if (fields?.length === 0) branch.mainFields = ['\0phinbel/entry'];
       const alias = { ...branch.alias };
       for (const source of sources) {
         const id = privateId(source);
         // An ignored or query-qualified edge keeps its original lookup, even
         // if the other category is redirected in the very same source file.
         alias[id + (category === 'esm' ? 'commonjs$' : 'esm$')] = source;
-        try {
-          const kind = category === 'commonjs' ? 'require' : 'import';
-          const target = targets.resolve(source, '', null, kind);
-          if (target) {
-            alias[id + category + '$'] = target;
-            alias[id + 'both$'] = target;
-          }
-        } catch {
-          // Unused export conditions can be absent. The live probe below
-          // reports an error if a caller actually needs the missing branch.
-        }
+        const dir = directory(category, source);
+        alias[id + category + '$'] = dir;
+        alias[id + 'both$'] = dir;
       }
       branch.alias = alias;
     }
@@ -72,7 +72,24 @@ function installOverrides(
       });
       if (original === false) return;
       const kind = dependencyType === 'commonjs' ? 'require' : 'import';
-      if (!resolver.resolve(request, issuer, original, kind)) return;
+      const target = resolver.resolve(request, issuer, original, kind);
+      if (!target) return;
+      const dir = directory(dependencyType, request);
+      // writeModule emits a watch event. Avoid re-triggering the same build.
+      if (current.get(dir) !== target) {
+        const main = relative(dir, target.replaceAll('\0#', '#')).split(sep).join('/');
+        const { mainFields, byDependency } = compiler.options.resolve;
+        const fields = [
+          'main',
+          ...(mainFields ?? []),
+          ...(byDependency?.[dependencyType]?.mainFields ?? []),
+        ];
+        const manifest = Object.fromEntries(
+          fields.filter((key) => key !== '...').map((key) => [key, main]),
+        );
+        virtual.writeModule(join(dir, 'package.json'), JSON.stringify(manifest));
+        current.set(dir, target);
+      }
       // Record the enabled categories, never the order of concurrent hooks.
       const id = key(issuer, contextInfo.issuerLayer, request);
       const previous = routes.get(id);

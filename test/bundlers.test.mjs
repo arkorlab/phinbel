@@ -469,6 +469,11 @@ test('Rspack honors edge-specific aliases and reports the matching override once
     runInNewContext(code, ctx);
     return { result: Array.from(ctx.result), findings };
   }
+  const custom = await run(
+    {},
+    { byDependency: { esm: { mainFields: ['worker'] }, commonjs: { mainFields: [] } } },
+  );
+  assert.deepEqual(custom.result, ['replacement import', 'replacement require']);
   const audit = await run({ mode: 'audit' });
   assert.deepEqual(audit.result, ['source import', 'source require']);
   assert.equal(audit.findings.length, 2);
@@ -495,4 +500,77 @@ test('Rspack honors edge-specific aliases and reports the matching override once
   assert.deepEqual(aliased.result, ['source import', 'replacement require']);
   assert.equal(aliased.findings.length, 1);
   assert.equal(aliased.findings[0].resolved, join(root, 'node_modules/source/r.cjs'));
+});
+
+test('Rspack watch follows moved import and require exports without restarting', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-#'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(join(root, 'package.json'), '{}');
+  const entry = join(root, 'worker.js');
+  await writeFile(
+    entry,
+    `
+    import value from 'source'
+    globalThis.result = [value(), require('source')()]
+  `,
+  );
+  await install(root, 'source', { main: 'index.cjs' }, { 'index.cjs': 'module.exports = () => 0' });
+  const adapter = (version) => ({
+    exports: { import: `./${version}.mjs`, require: `./${version}.cjs` },
+  });
+  const files = (version) => ({
+    [`${version}.mjs`]: `export default () => '${version} import'`,
+    [`${version}.cjs`]: `module.exports = () => '${version} require'`,
+  });
+  const pkg = await install(root, 'adapter', adapter('old'), {
+    ...files('old'),
+    ...files('latest'),
+  });
+  const manifest = join(pkg, 'package.json');
+  const output = join(root, 'dist');
+  const compiler = rspack({
+    context: root,
+    mode: 'development',
+    devtool: false,
+    target: 'webworker',
+    entry,
+    output: { path: output, filename: 'worker.js' },
+    plugins: [phinbel.rspack({ root, overrides: { source: 'adapter' } })],
+  });
+
+  // Deliver one change set after all writes instead of racing filesystem events.
+  let next = Promise.withResolvers();
+  const watching = compiler.watch({ ignored: /.*/ }, (error, stats) => {
+    if (error) next.reject(error);
+    else next.resolve(stats);
+  });
+  async function check(version) {
+    const timeout = setTimeout(() => next.reject(new Error('Rspack watch timed out')), 20_000);
+    const stats = await next.promise.finally(() => clearTimeout(timeout));
+    assert.ok(!stats.hasErrors(), stats.toString({ all: false, errors: true }));
+    assert.ok(stats.compilation.fileDependencies.has(manifest));
+    const ctx = {};
+    runInNewContext(await readFile(join(output, 'worker.js'), 'utf8'), ctx);
+    assert.deepEqual(Array.from(ctx.result), [`${version} import`, `${version} require`]);
+  }
+  try {
+    await check('old');
+    await install(root, 'adapter', adapter('new'), files('new'));
+    const removed = new Set([join(pkg, 'old.mjs'), join(pkg, 'old.cjs')]);
+    for (const file of removed) await rm(file);
+    next = Promise.withResolvers();
+    watching.invalidateWithChangesAndRemovals(
+      new Set([manifest, join(pkg, 'new.mjs'), join(pkg, 'new.cjs')]),
+      removed,
+    );
+    await check('new');
+    // Changing just the manifest must work even when the old files still exist.
+    await install(root, 'adapter', adapter('latest'), {});
+    next = Promise.withResolvers();
+    watching.invalidateWithChangesAndRemovals(new Set([manifest]), new Set());
+    await check('latest');
+  } finally {
+    await promisify(watching.close.bind(watching))();
+    await promisify(compiler.close.bind(compiler))();
+  }
 });

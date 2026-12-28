@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from 'node:fs';
+import fs, { readFileSync, statSync } from 'node:fs';
 import { createRequire, isBuiltin } from 'node:module';
 import { basename, dirname, isAbsolute, join, relative, resolve as absolute } from 'node:path';
 
@@ -157,6 +157,9 @@ const extensions = ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.jsx', '.tsx'
 
 function workerResolver(kind: ImportKind) {
   return enhancedResolve.create.sync({
+    // The default filesystem caches package.json for four seconds, which
+    // can outlive a complete watch rebuild.
+    fileSystem: fs,
     conditionNames: ['workerd', 'worker', 'browser', 'module', kind, 'production'],
     // Package fields predate conditional exports. A require() caller can
     // expect module.exports itself (e.g. a function), not an ESM namespace.
