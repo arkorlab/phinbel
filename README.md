@@ -1,1 +1,139 @@
-# phinbel
+# Phinbel
+
+Build npm dependencies for Cloudflare Workers, including the ones imported by other packages.
+
+Some libraries choose between a native addon and JavaScript at runtime. When a bundler cannot follow that choice, a Worker may build successfully and fail on its first request. Phinbel selects a tested implementation during module resolution. It leaves the installed files untouched.
+
+**Phin** comes from Oddphin, Arkor’s mascot. **Phinbel** combines Phin and Babel.
+
+[日本語](README.ja.md) · [Built-in rules](#built-in-rules) · [Next.js with Upwind](#nextjs-with-upwind) · [CLI](#cli)
+
+## Try the source build
+
+Use Node.js 24.10 or newer. Until the first npm release, build a tarball from this checkout.
+
+```sh
+npm ci --ignore-scripts
+npm pack
+```
+
+In the application, install the resulting file with `npm install -D /path/to/phinbel-0.1.0.tgz`. The app still needs its dependencies installed. Phinbel never installs replacements or changes the lockfile at build time.
+
+## Bundlers
+
+```ts
+// vite.config.ts
+import { cloudflare } from '@cloudflare/vite-plugin'
+import phinbel from 'phinbel'
+import { defineConfig } from 'vite'
+
+export default defineConfig({
+  plugins: [
+    phinbel.vite({ environments: ['worker'] }),
+    cloudflare({ viteEnvironment: { name: 'worker' } }),
+  ],
+})
+```
+
+The Vite plugin applies to server environments during `vite build`. Use `environments` to select only your Worker when building multiple server targets. Client bundles and the dev optimizer are outside its scope.
+
+Add the corresponding [unplugin](https://github.com/unjs/unplugin) instance to the plugins of the **Worker build**. Each factory accepts the same options.
+
+| Bundler  | Plugin                                              |
+| -------- | --------------------------------------------------- |
+| Vite     | `phinbel.vite()`                                    |
+| Rollup   | `phinbel.rollup()` before node-resolve and commonjs |
+| Rolldown | `phinbel.rolldown()`                                |
+| esbuild  | `phinbel.esbuild()`                                 |
+| webpack  | `phinbel.webpack()`                                 |
+| Rspack   | `phinbel.rspack()`                                  |
+
+Configure the bundler to include dependencies and the `workerd` export condition. The [integration tests](test/bundlers.test.mjs) include complete build options for each host. A package already marked external cannot be inspected through its imports.
+
+## Built-in rules
+
+The resolver checks the import, the installed package name, the exact version and the entry selected by the bundler. A nested dependency may use a different version than your application. Each gets its own decision.
+
+| Package                | Entry       | Same-package JS implementation |
+| ---------------------- | ----------- | ------------------------------ |
+| `fast-crc32c@2.0.0`    | `loader.js` | `impls/js_crc32c.js`           |
+| `bufferutil@4.3.0`     | `index.js`  | `fallback.js`                  |
+| `utf-8-validate@6.2.0` | `index.js`  | `fallback.js`                  |
+
+The first rule needs global `Buffer`. The test Worker uses `nodejs_compat` with a compatibility date of 2025-10-01. Set `nodeCompat: false` if your target lacks it. This option describes the runtime and does not configure Cloudflare.
+
+Phinbel flags `bcrypt`, `better-sqlite3` and `sharp` for review. Their APIs and runtime requirements need an application-specific decision. Unknown packages pass through. Unverified versions of registered packages are skipped. This is a finite rule set, so successful builds alone cannot establish runtime compatibility.
+
+## CLI
+
+```sh
+npx phinbel check src/worker.ts --json
+npx phinbel check --strict
+npx phinbel build src/worker.ts -o dist/worker.mjs --strict
+```
+
+- `check` builds the reachable graph in memory, following replacements, without executing the application. Omit the entry to look for `src/index` or `index` in JS or TS. The JSON report includes findings, one importer trail per finding, warnings and errors.
+- `build` uses esbuild to write an ES module. It leaves Worker APIs and Node built-ins for the runtime. It does not deploy, inject Wrangler polyfills or change your compatibility flags.
+- Both accept `--config path.json`, `--json` and `--strict`. The default config is `phinbel.json` in the working directory. Exit codes are 0 for success, 1 for build or strict failures and 2 for invalid arguments or configuration.
+
+### Configuration
+
+```json
+{
+  "mode": "safe",
+  "nodeCompat": true,
+  "exclude": ["bufferutil"],
+  "overrides": {
+    "legacy-library": "./src/worker-adapter.js"
+  }
+}
+```
+
+- `safe` applies tested rules and explicit overrides and reports known unsupported dependencies. `strict` also fails on these findings. `audit` reports proposed changes while traversing the original graph.
+- `exclude` takes precedence over `overrides`, which take precedence over built-ins. Overrides map exact imports to project files or installed packages. Resolve them relative to `root` (the current working directory by default), using Worker export conditions. The application owns compatibility for these mappings.
+- Pass the same options directly to a bundler plugin. In JS, use `onFinding(finding)` to collect decisions. The CLI reads JSON. The plugins use their explicit arguments.
+
+## Next.js with Upwind
+
+Install `@stayingupwind/adapter@0.10.0` alongside Phinbel in a Next.js 16 application. Use the [Upwind](https://github.com/arkorlab/upwind) adapter through Phinbel.
+
+```js
+// next.config.mjs
+import { createRequire } from 'node:module'
+
+export default {
+  adapterPath: createRequire(import.meta.url).resolve('phinbel/upwind'),
+}
+```
+
+For custom options, create a local adapter and point `adapterPath` to `createRequire(import.meta.url).resolve('./adapter.mjs')`.
+
+```js
+// adapter.mjs
+import upwind from '@stayingupwind/adapter'
+import { withPhinbel } from 'phinbel/upwind'
+
+export default withPhinbel(upwind, {
+  exclude: ['bufferutil'],
+  overrides: { 'legacy-library': './src/worker-adapter.cjs' },
+})
+```
+
+Run `next build` or `next build --webpack`. Phinbel composes the Next.js Adapter API's `modifyConfig` hook for Cloudflare production builds. Upwind retains its capabilities and `onBuildComplete` hook and writes the deployment bundle. Node targets, browser builds and development are left alone.
+
+Turbopack uses a loader for selected package entry files in `node_modules`. Overrides there are package-root only and use a CommonJS forwarding module. Direct imports of the same physical entry share the rewrite. For an externalized parent, add the parent to Next's `transpilePackages` so the bundler can see its dependencies. A strict check cannot inspect externalized code or arbitrary computed imports.
+
+## Development
+
+```sh
+npm ci --ignore-scripts
+npm run format
+npm test
+npm run test:upwind
+```
+
+The suite builds six bundlers and runs real CLI and Cloudflare Vite bundles in local workerd through Miniflare. The additional Upwind suite runs production Next.js builds with Turbopack and webpack. CI enables both. No Cloudflare credentials or deployment are required.
+
+To add a rule, reproduce the original failure, pin the affected version, and test both the replacement and the cases that must keep their original resolution.
+
+[MIT](LICENSE)

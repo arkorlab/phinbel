@@ -1,0 +1,64 @@
+# Phinbel
+
+Phinbel は、Cloudflare Workers 向けのビルド時に npm パッケージの互換実装を選ぶツールです。アプリから直接読み込むパッケージと、ライブラリーが内部で読み込む間接依存の両方を処理します。
+
+名前は Arkor のマスコット Oddphin に由来する製品プレフィックス Phin と Babel を組み合わせました。
+
+## 試す
+
+Node.js 24.10 以降でこのリポジトリーを開き、次のコマンドを実行します。
+
+```sh
+npm ci --ignore-scripts
+npm pack
+```
+
+npm 公開前は、利用するアプリ側で `npm install -D /path/to/phinbel-0.1.0.tgz` を実行してください。
+
+```sh
+npx phinbel check src/worker.ts --json
+npx phinbel build src/worker.ts -o dist/worker.mjs --strict
+```
+
+`check` はアプリを実行せずに、置換後の依存関係をメモリー上で解析します。`build` は ES モジュールを生成します。どちらも作業ディレクトリーの `phinbel.json` を読み込みます。デプロイは行いません。
+
+## 置換の範囲
+
+| 対象                 | 選択する実装              |
+| -------------------- | ------------------------- |
+| fast-crc32c@2.0.0    | 同梱の impls/js_crc32c.js |
+| bufferutil@4.3.0     | 同梱の fallback.js        |
+| utf-8-validate@6.2.0 | 同梱の fallback.js        |
+
+バンドラーが実際に解決したパッケージの名前、バージョン、エントリーを照合します。同じ名前の異なるバージョンが混在しても個別に判定します。fast-crc32c にはグローバルの Buffer が必要です。`nodeCompat` は実行環境の互換設定を伝えるための値です。Workers 側の設定は変更しません。
+
+`bcrypt`、`better-sqlite3`、`sharp` は要確認として報告します。未登録のパッケージはそのまま通します。
+
+```json
+{
+  "mode": "safe",
+  "exclude": ["bufferutil"],
+  "overrides": { "legacy-library": "./src/worker-adapter.js" }
+}
+```
+
+`safe` は検証済みルールと明示的な置換を適用します。`strict` は既知の非互換が残ると失敗します。`audit` は置換前の依存関係を調査します。`exclude`、`overrides`、組み込みルールの順で優先します。別パッケージへの置換は API の互換性を確認の上で指定してください。
+
+## バンドラーと Next.js
+
+`import phinbel from 'phinbel'` で読み込み、Worker 向けのビルドに `phinbel.vite()`、`phinbel.rollup()`、`phinbel.rolldown()`、`phinbel.esbuild()`、`phinbel.webpack()`、`phinbel.rspack()` のいずれかを追加します。プラグインには設定を引数で渡します。
+
+Next.js では `@stayingupwind/adapter@0.10.0` をインストールし、次のように指定します。
+
+```js
+// next.config.mjs
+import { createRequire } from 'node:module'
+
+export default {
+  adapterPath: createRequire(import.meta.url).resolve('phinbel/upwind'),
+}
+```
+
+Cloudflare 向けの本番サーバービルドで Next.js Adapter API の `modifyConfig` を拡張し、成果物の生成は Upwind に委ねます。Turbopack はパッケージのエントリーファイル単位で置換します。外部化された親パッケージは必要に応じて `transpilePackages` に追加してください。
+
+[詳しい設定と制約](README.md) · [バンドラー別のテスト](test/bundlers.test.mjs) · [ライセンス](LICENSE)
