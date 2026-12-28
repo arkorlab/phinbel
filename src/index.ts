@@ -3,6 +3,7 @@ import { statSync } from 'node:fs';
 import { createUnplugin } from 'unplugin';
 
 import { createResolver, type Options } from './core.js';
+import { browserDisabled } from './esbuild-browser.js';
 import { applyRspack } from './rspack.js';
 import { webpackHooks } from './webpack.js';
 
@@ -58,6 +59,13 @@ export const phinbel = createUnplugin<Options | undefined, false>((options = {},
                 ? 'require'
                 : 'import';
             const inputs = new Set<string>();
+            if (
+              !original.errors.length &&
+              browserDisabled(build.initialOptions, args, original.path, inputs)
+            ) {
+              // Leave esbuild in charge of emitting its disabled module.
+              return;
+            }
             let path, errors;
             try {
               path = resolver.resolve(
@@ -72,6 +80,7 @@ export const phinbel = createUnplugin<Options | undefined, false>((options = {},
               const text = error instanceof Error ? error.message : String(error);
               errors = [{ text, detail: error }];
             }
+            if (!path && !errors) return;
             // enhanced-resolve also records ancestor directories up to the filesystem
             // root. Watch only individual files, including absent higher-priority ones.
             const watchFiles = [...inputs].filter(

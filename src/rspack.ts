@@ -1,3 +1,4 @@
+import { statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 
 import type { Compiler } from '@rspack/core';
@@ -53,6 +54,30 @@ function installOverrides(
   const key = (issuer: string, layer: string | null | undefined, request: string) =>
     JSON.stringify([issuer, layer, request]);
 
+  // A private manifest hides the other candidates from Rspack. Keep their
+  // paths across incremental builds that reuse this resolution entirely.
+  const inputs = new Map<string, Set<string>>();
+  compiler.hooks.afterCompile.tap(name, (compilation) => {
+    for (const paths of inputs.values()) {
+      for (const path of paths) {
+        const stat = statSync(path, { throwIfNoEntry: false });
+        if (!stat) compilation.missingDependencies.add(path);
+        else if (stat.isFile()) compilation.fileDependencies.add(path);
+      }
+    }
+  });
+  compiler.hooks.watchRun.tap(name, () => {
+    // Watching a candidate triggers a build. Invalidate its manifest too
+    // so the native resolver actually revisits the corresponding import.
+    const changed = [...(compiler.modifiedFiles ?? []), ...(compiler.removedFiles ?? [])];
+    if (!changed.length) return;
+    const modified = new Set(compiler.modifiedFiles);
+    for (const [manifest, paths] of inputs) {
+      if (changed.some((path) => paths.has(path))) modified.add(manifest);
+    }
+    compiler.modifiedFiles = modified;
+  });
+
   // This is the category-aware hook before module creation. Run after project
   // externals, leaving bundling to Rspack. getResolve inherits the exact
   // byDependency settings for the request, including project aliases.
@@ -72,9 +97,15 @@ function installOverrides(
       });
       if (original === false) return;
       const kind = dependencyType === 'commonjs' ? 'require' : 'import';
-      const target = resolver.resolve(request, issuer, original, kind);
-      if (!target) return;
       const dir = directory(dependencyType, request);
+      const filename = join(dir, 'package.json');
+      const paths = new Set<string>();
+      inputs.set(filename, paths);
+      const target = resolver.resolve(request, issuer, original, kind, {
+        fileDependencies: paths,
+        missingDependencies: paths,
+      });
+      if (!target) return;
       // writeModule emits a watch event. Avoid re-triggering the same build.
       if (current.get(dir) !== target) {
         const main = relative(dir, target).split(sep).join('/');
@@ -87,7 +118,7 @@ function installOverrides(
         const manifest = Object.fromEntries(
           fields.filter((key) => key !== '...').map((key) => [key, main]),
         );
-        virtual.writeModule(join(dir, 'package.json'), JSON.stringify(manifest));
+        virtual.writeModule(filename, JSON.stringify(manifest));
         current.set(dir, target);
       }
       // Record the enabled categories, never the order of concurrent hooks.
