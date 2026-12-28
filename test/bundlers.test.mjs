@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { runInNewContext } from 'node:vm';
 
@@ -274,6 +275,27 @@ test('bundlers replace transitive CommonJS dependencies and preserve other impor
   });
 });
 
+test('esbuild selects the CRC fallback under a directory containing #', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-ticket#42-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const pkg = join(root, 'node_modules', 'fast-crc32c');
+  await cp(dirname(fileURLToPath(import.meta.resolve('fast-crc32c'))), pkg, { recursive: true });
+  const entry = join(root, 'worker.mjs');
+  await writeFile(
+    entry,
+    "import crc from 'fast-crc32c'; globalThis.result = crc.calculate('123456789')",
+  );
+  const replacements = [];
+  const code = await builds.esbuild(entry, {
+    root,
+    onFinding: (f) => replacements.push(f.replacement),
+  });
+  assert.deepEqual(replacements, [join(pkg, 'impls/js_crc32c.js')]);
+  const context = { Buffer };
+  runInNewContext(code, context);
+  assert.equal(context.result, 0xe3069283);
+});
+
 test('explicit overrides respect package export conditions', async (t) => {
   const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -286,6 +308,19 @@ test('explicit overrides respect package export conditions', async (t) => {
   }
 
   await writeFile(join(root, 'adapter.mjs'), "export default 'adapter'");
+  await t.test('esbuild overrides a package with an unnamed manifest', async () => {
+    await install(
+      root,
+      'unnamed',
+      { name: undefined, main: 'index.js' },
+      {
+        'index.js': "module.exports = 'original'",
+      },
+    );
+    const source = "import value from 'unnamed'; globalThis.result = value";
+    assert.equal(await run(builds.esbuild, source, { unnamed: './adapter.mjs' }), 'adapter');
+  });
+
   for (const [name, build, condition] of [
     ['Rspack', builds.rspack, 'import'],
     ['esbuild', builds.esbuild, 'node'],

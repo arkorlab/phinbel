@@ -163,6 +163,52 @@ test('Turbopack forwards default and named-only ES module exports without touchi
   }
 });
 
+for (const [source, manifest, entry, contents] of [
+  [
+    'legacy-client',
+    { name: 'redis', type: 'module', main: './src/index.js' },
+    'index.js',
+    "export default 'original'",
+  ],
+  [
+    'unnamed-ui',
+    { main: './src/index' },
+    'index.tsx',
+    'export default function View() { return <div>original</div> }',
+  ],
+]) {
+  test(`Turbopack overrides the installed ${source} root and preserves its subpaths`, async (t) => {
+    t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
+    const root = await mkdtemp(join(process.cwd(), 'upwind-fixture-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const pkg = join(root, 'node_modules', source);
+    const dir = join(pkg, 'src');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(pkg, 'package.json'), JSON.stringify(manifest));
+    await writeFile(join(dir, entry), contents);
+    await writeFile(join(root, 'adapter.mjs'), "export default 'adapted'");
+    const config = await withPhinbel(
+      { name: 'host' },
+      { root, overrides: { [source]: './adapter.mjs' } },
+    ).modifyConfig({}, context);
+    const [rule] = config.turbopack.rules[turboGlob(source)].loaders;
+    function transform(file, input) {
+      return require(rule.loader).call(
+        { resourcePath: join(dir, file), getOptions: () => rule.options },
+        input,
+      );
+    }
+    const subpath = 'child' + entry.slice('index'.length);
+    await writeFile(join(dir, subpath), contents);
+    assert.equal(transform(subpath, contents), contents);
+    const forwarder = transform(entry, contents);
+    assert.notEqual(forwarder, contents);
+    const output = join(dir, 'forwarder.mjs');
+    await writeFile(output, forwarder);
+    assert.equal((await import(pathToFileURL(output).href)).default, 'adapted');
+  });
+}
+
 test('Turbopack normalizes JSX roots, skips subpaths and preserves TS CommonJS calls', async (t) => {
   t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
   const root = await mkdtemp(join(process.cwd(), 'upwind-fixture-'));

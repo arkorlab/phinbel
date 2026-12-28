@@ -112,17 +112,37 @@ export function validateOptions(value: unknown): asserts value is Options {
   }
 }
 
+// Hosts may pass a virtual ID or append a query. A literal # or ? can also
+// belong to the actual file name, so verify ambiguous paths on disk.
+function fileId(file: string) {
+  if (!isAbsolute(file) || file.includes('\0')) return false;
+  return !/[?#]/.test(file) || statSync(file, { throwIfNoEntry: false })?.isFile();
+}
+
+function installedName(dir: string) {
+  const parent = dirname(dir);
+  if (basename(parent) === 'node_modules') return basename(dir);
+  if (basename(parent).startsWith('@') && basename(dirname(parent)) === 'node_modules') {
+    return basename(parent) + '/' + basename(dir);
+  }
+}
+
 function packageAt(file: string) {
-  if (!isAbsolute(file) || file.includes('\0') || /[?#]/.test(file)) return;
   let dir = dirname(file);
   while (basename(dir) !== 'node_modules' && dirname(dir) !== dir) {
+    let pkg: unknown;
     try {
-      const pkg: unknown = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
-      if (record(pkg) && text(pkg.name)) {
-        return { dir, name: pkg.name, version: text(pkg.version) ? pkg.version : 'unknown' };
-      }
+      pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    const name = record(pkg) && text(pkg.name) ? pkg.name : undefined;
+    // npm aliases and nameless packages still have an import specifier.
+    // Keep it separate from the verified name used by automatic rules.
+    const source = installedName(dir) ?? name;
+    if (source) {
+      const version = record(pkg) && text(pkg.version) ? pkg.version : 'unknown';
+      return { dir, name, source, version };
     }
     dir = dirname(dir);
   }
@@ -133,13 +153,15 @@ function packageAt(file: string) {
 type ImportKind = 'import' | 'require';
 type EntryKind = ImportKind | (() => ImportKind);
 
+const extensions = ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.jsx', '.tsx', '.json'];
+
 function workerResolver(kind: ImportKind) {
   return enhancedResolve.create.sync({
     conditionNames: ['workerd', 'worker', 'browser', 'module', kind, 'production'],
     mainFields: ['browser', 'module', 'main'],
     // Object-form browser fields redirect individual files, including main.
     aliasFields: ['browser'],
-    extensions: ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.json'],
+    extensions,
   });
 }
 const worker = { import: workerResolver('import'), require: workerResolver('require') };
@@ -160,12 +182,16 @@ function resolveWorker(root: string, target: string, kind?: ImportKind) {
 
 const resolveImport = enhancedResolve.create.sync({
   conditionNames: ['node', 'import', 'production'],
+  extensions,
 });
 
 // Next selects the root export under react-server in the App Router. Keep
 // both dependency kinds separate so an unrelated subpath never qualifies.
 const resolveServerEntries = ['import', 'require'].map((kind) =>
-  enhancedResolve.create.sync({ conditionNames: ['react-server', 'node', kind, 'production'] }),
+  enhancedResolve.create.sync({
+    conditionNames: ['react-server', 'node', kind, 'production'],
+    extensions,
+  }),
 );
 
 function lookup(source: string, importer: string) {
@@ -269,27 +295,28 @@ export function createResolver(options: Options = {}) {
       if (overrides.has(source)) return decide(source, importer, undefined, undefined, kind);
       return;
     }
-    const pkg = packageAt(file);
-    if (pkg) return decide(source, importer, file, pkg, kind);
+    if (!fileId(file)) return;
+    return decide(source, importer, file, packageAt(file), kind);
   }
 
   // Loader integrations receive the already-selected file instead of an import.
   function resolveEntry(file: string, kind?: EntryKind) {
+    if (!fileId(file)) return;
     const pkg = packageAt(file);
-    if (!pkg || !has(pkg.name)) return;
-    if (overrides.has(pkg.name) || unsupported.has(pkg.name)) {
+    if (!pkg || !has(pkg.source)) return;
+    if (overrides.has(pkg.source) || unsupported.has(pkg.source)) {
       const isEntry =
-        lookup(pkg.name, file) === file ||
+        lookup(pkg.source, file) === file ||
         [resolveImport, worker.import, worker.require, ...resolveServerEntries].some((resolve) => {
           try {
-            return resolve(pkg.dir, pkg.name) === file;
+            return resolve(pkg.dir, pkg.source) === file;
           } catch {
             return false;
           }
         });
       if (!isEntry) return;
     }
-    return decide(pkg.name, file, file, pkg, kind);
+    return decide(pkg.source, file, file, pkg, kind);
   }
   return { has, resolve, resolveEntry };
 }
