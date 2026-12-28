@@ -1,3 +1,5 @@
+import { createRequire } from 'node:module';
+import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import upwind from '@stayingupwind/adapter';
@@ -8,6 +10,19 @@ import { phinbel } from './index.js';
 
 type NextBuildConfig = Parameters<NonNullable<NextAdapter['modifyConfig']>>[0];
 export type UpwindOptions = Pick<Options, 'root' | 'mode' | 'nodeCompat' | 'exclude' | 'overrides'>;
+
+// Next 16.2 records the build directory before loading the adapter but does
+// not pass it to modifyConfig. Read the running build's context, as Upwind
+// does, since a workspace may install a different copy of Next next to us.
+function legacyBuildRoot() {
+  const cache = createRequire(import.meta.url).cache;
+  for (const filename of Object.keys(cache)) {
+    if (!/[\\/]next[\\/]dist[\\/]build[\\/]build-context\.js$/.test(filename)) continue;
+    const dir: unknown = cache[filename]?.exports?.NextBuildContext?.dir;
+    if (typeof dir === 'string' && isAbsolute(dir)) return dir;
+  }
+  return process.cwd();
+}
 
 // Next externalizes some packages, including bcrypt and sharp, by default.
 // An external does not pass through either the loader or the webpack resolver.
@@ -95,7 +110,10 @@ export function withPhinbel(adapter: NextAdapter, options: UpwindOptions = {}): 
       ) {
         return next;
       }
-      const settings = { root: context.projectDir ?? process.cwd(), ...options };
+      const settings = {
+        ...options,
+        root: options.root ?? context.projectDir ?? legacyBuildRoot(),
+      };
       bundleCandidates(next, settings, projectExternals);
       if (process.env.TURBOPACK) {
         installTurbopack(next, settings);

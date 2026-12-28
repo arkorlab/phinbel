@@ -120,7 +120,9 @@ export default withPhinbel(upwind, {
 });
 ```
 
-Run `next build` or `next build --webpack`. Phinbel composes the Next.js Adapter API's `modifyConfig` hook for Cloudflare production builds. Upwind retains its capabilities and `onBuildComplete` hook and writes the deployment bundle. Node targets, browser builds and development are left alone.
+Run `next build` or `next build --webpack`. The adapter resolves override targets relative to the Next.js app directory, including when you run `next build apps/web` from a workspace root. To select a different directory, pass its absolute path as `root` to `withPhinbel`.
+
+Phinbel composes the Next.js Adapter API's `modifyConfig` hook for Cloudflare production builds. Upwind retains its capabilities and `onBuildComplete` hook and writes the deployment bundle. Node targets, browser builds and development are left alone.
 
 Turbopack uses a loader for selected package entry files in `node_modules`. Overrides there require a resolvable JavaScript or TypeScript package root, including JSX or TSX. A project override takes precedence over Upwind's default externalization. Remove the package from your own `serverExternalPackages` before overriding it. The loader recognizes React Server and Edge runtime entries and forwards the original entry’s ESM or CommonJS exports. Direct imports of the same physical entry share the rewrite. For an externalized parent, add the parent to Next's `transpilePackages` so the bundler can see its dependencies. A strict check cannot inspect externalized code or arbitrary computed imports.
 

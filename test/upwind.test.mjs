@@ -25,6 +25,30 @@ test('Upwind keeps its own build output, capabilities and name', () => {
   assert.notEqual(adapter.modifyConfig, upwind.modifyConfig);
 });
 
+test('Next 16.2 uses the active workspace app directory unless root is explicit', async (t) => {
+  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
+  const { NextBuildContext } = require('next/dist/build/build-context.js');
+  const saved = Object.getOwnPropertyDescriptor(NextBuildContext, 'dir');
+  t.after(() => {
+    if (saved) Object.defineProperty(NextBuildContext, 'dir', saved);
+    else delete NextBuildContext.dir;
+  });
+  const app = join(process.cwd(), 'apps/web');
+  NextBuildContext.dir = app;
+  const legacy = { phase: context.phase, nextVersion: '16.2.0' };
+  async function configuredRoot(ctx, root) {
+    const adapter = withPhinbel({ name: 'host' }, { root });
+    const config = await adapter.modifyConfig({}, ctx);
+    const [entry] = config.turbopack.rules[glob].loaders;
+    return JSON.parse(entry.options.phinbel).root;
+  }
+  assert.equal(await configuredRoot(legacy), app);
+  assert.equal(await configuredRoot(context), context.projectDir);
+  const explicit = join(process.cwd(), 'packages/compat');
+  assert.equal(await configuredRoot(legacy, explicit), explicit);
+  assert.equal(await configuredRoot(context, explicit), explicit);
+});
+
 test('Turbopack checks the resolved package entry only on production server builds', async (t) => {
   t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
   const base = {
@@ -487,9 +511,10 @@ for (const bundler of ['turbopack', 'webpack']) {
       );
       await promisify(execFile)(
         process.execPath,
-        [require.resolve('next/dist/bin/next'), 'build', '--' + bundler],
+        [require.resolve('next/dist/bin/next'), 'build', root, '--' + bundler],
         {
-          cwd: root,
+          // Run from the workspace, as with next build apps/web.
+          cwd: process.cwd(),
           env: { ...process.env, NEXT_TELEMETRY_DISABLED: '1', UPWIND_TELEMETRY_DISABLED: '1' },
           maxBuffer: 2 ** 22,
           signal: t.signal,
