@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
@@ -33,13 +34,19 @@ function entryFiles(pkg) {
     if (typeof value === 'string') return [value];
     return Object.values(value ?? {}).flatMap(targets);
   }
-  const files = [
+  const roots = [
     pkg.main ?? 'index.js',
     pkg.module,
-    pkg.browser?.[pkg.main],
-    pkg.browser?.['./' + (pkg.main ?? 'index.js').replace(/^\.\//, '')],
-    typeof pkg.browser === 'string' && pkg.browser,
     ...targets(pkg.exports?.['.'] ?? pkg.exports),
+  ].filter(Boolean);
+  const files = [
+    ...roots,
+    // A browser mapping can target the ESM root independently of main.
+    ...roots.flatMap((file) => {
+      const path = file.replace(/^\.\//, '');
+      return [pkg.browser?.[path], pkg.browser?.['./' + path]];
+    }),
+    typeof pkg.browser === 'string' && pkg.browser,
   ];
   return files.filter(Boolean).flatMap((file) => {
     const path = file.replace(/^\.\//, '');
@@ -69,6 +76,13 @@ test('every published version and entry has a working replacement', async (t) =>
       const manifest = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'));
       assert.equal(manifest.name, name);
       assert.equal(manifest.version, version);
+      // A file can exist even when the package's exports map is invalid.
+      // Resolve the real bare import before checking the other host conditions.
+      const main = createRequire(join(root, version, 'consumer.cjs')).resolve(name);
+      assert.ok(
+        versions.get(version).some((rule) => join(dir, rule.entry) === main),
+        main,
+      );
       for (const rule of versions.get(version)) {
         const file = join(dir, rule.entry);
         const id = name + '@' + version + '/' + rule.entry;

@@ -306,7 +306,7 @@ test('no-argument factories load phinbel.config.ts from the host project', async
 test('no-argument factories bundle package replacements and adapters through dependencies', async (t) => {
   const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await install(
+  const consumer = await install(
     root,
     'consumer',
     { main: 'index.cjs' },
@@ -315,8 +315,21 @@ test('no-argument factories bundle package replacements and adapters through dep
       const {crc32} = require('crc-native')
       const {crc32c} = require('@node-rs/crc32')
       const {fromUtf8} = require('@aws-sdk/util-utf8-node')
-      module.exports = bytes => [crc32(bytes), crc32c(bytes.subarray(3), crc32c(bytes.subarray(0, 3))), fromUtf8('☕')[0]]
+      const {customAlphabet} = require('nanoid')
+      module.exports = bytes => [
+        crc32(bytes), crc32c(bytes.subarray(3), crc32c(bytes.subarray(0, 3))),
+        fromUtf8('☕')[0], customAlphabet('x', 4)(2)
+      ]
     `,
+    },
+  );
+  await install(
+    consumer,
+    'nanoid',
+    { version: '3.1.19', browser: { './index.js': './index.browser.js' } },
+    {
+      'index.js': "throw new Error('old Node entry')",
+      'index.browser.js': "throw new Error('old browser entry')",
     },
   );
   const entry = join(root, 'worker.mjs');
@@ -335,13 +348,14 @@ test('no-argument factories bundle package replacements and adapters through dep
   );
   for (const [name, build] of Object.entries(builds)) {
     await t.test(name, async () => {
-      const context = { TextEncoder, TextDecoder, Uint8Array };
+      const context = { TextEncoder, TextDecoder, Uint8Array, crypto };
       const code = await build(entry);
       runInNewContext(code, context);
       assert.deepEqual(Array.from(context.result), [
         0xcbf43926,
         0xe3069283,
         226,
+        'xxxx',
         1826273797,
         '4piV',
         '☕',

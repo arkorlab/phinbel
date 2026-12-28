@@ -69,6 +69,29 @@ test('get-random-values keeps the 1.2 return-value boundary and Web Crypto quota
   assert.throws(() => current(new Uint8Array(65537)), { name: 'QuotaExceededError' });
 });
 
+test('Nano ID 3 keeps the exported alphabet and generator size behavior of each entry', () => {
+  const early = adapter('nanoid', '3.0.0');
+  const middle = adapter('nanoid', '3.1.27');
+  const fixed = adapter('nanoid', '3.2.0');
+  const flexible = adapter('nanoid', '3.3.0');
+  assert.equal(
+    early.urlAlphabet,
+    '_-0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ',
+  );
+  assert.equal(
+    middle.urlAlphabet,
+    'ModuleSymbhasOwnPr-0123456789ABCDEFGHNRVfgctiUvz_KqYTJkLxpZXIjQW',
+  );
+  assert.equal(fixed.urlAlphabet, flexible.urlAlphabet);
+  const random = (size) => Uint8Array.from({ length: size }, (_, i) => (i % 8) + 1);
+  for (const api of [early, middle, fixed]) {
+    assert.equal(api.customRandom('abcdef', 8, random)(5), 'fedcbafe');
+    assert.equal(api.customAlphabet('x', 8)(5), 'xxxxxxxx');
+  }
+  assert.equal(flexible.customRandom('abcdef', 8, random)(5), 'fedcb');
+  assert.equal(flexible.customAlphabet('x', 8)(5), 'xxxxx');
+});
+
 test('callable Nano ID releases retain lengths and alphabets without a Node random pool', () => {
   const fixed = adapter('nanoid', '0.1.1');
   const first = adapter('nanoid', '0.2.0');

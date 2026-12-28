@@ -113,6 +113,17 @@ async function exercise(name, version, entry, api) {
       }
       equal(api.nanoid(17).length, 17);
       equal(/^[abc]{8}$/.test(api.customAlphabet('abc', 8)()), true);
+      if (version.startsWith('3.')) {
+        const [, minor, patch] = version.split('.').map(Number);
+        const fixed = minor < 3;
+        const original =
+          (minor === 0 || (minor === 1 && patch < 8)) && entry !== 'index.browser.js';
+        const optimized = minor === 0 || (minor === 1 && patch < 30);
+        equal(api.urlAlphabet.slice(0, 6), original ? '_-0123' : optimized ? 'Module' : 'useand');
+        const source = (n) => Uint8Array.from({ length: n }, (_, i) => (i % 8) + 1);
+        equal(api.customRandom('abcdef', 8, source)(5), fixed ? 'fedcbafe' : 'fedcb');
+        equal(api.customAlphabet('x', 8)(5), fixed ? 'xxxxxxxx' : 'xxxxx');
+      }
       equal(api.random(5).length, 5);
       break;
     case 'uuid':

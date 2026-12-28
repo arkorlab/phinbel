@@ -88,12 +88,13 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 | `@lukeed/csprng`              | 1.0.0–1.1.0             | Bundled  | `Web Crypto`                     |
 | `get-random-values`           | 1.0.0–5.0.1             | Adapter  | `crypto.getRandomValues`         |
 | `nanoid`                      | 0.1.0–2.1.11            | Adapter  | `nanoid(size)`                   |
+| `nanoid`                      | 3.0.0–3.3.0             | Adapter  | Legacy generators                |
 | `nanoid`                      | 3.1.17–6.0.2            | Bundled  | `Web Crypto`                     |
 
 - Fixed-width BigInt conversions keep the low bytes. `bigint-buffer` and its Truffle fork use the magnitude and `@vekexasia/bigint-buffer2` uses two’s complement.
 - `sse4_crc32` runs in software. Versions 1–5 expose the incremental `CRC32` class and 6–7 provide `fromStream`.
 - AWS SDK and Smithy adapters preserve each version’s Base64 padding checks and string input support. The browser UTF-8 decoder strips a leading byte order mark (BOM). The Node.js decoder preserves it. The bundler’s browser mappings and export conditions select the decoder.
-- `nanoid` 0–2 keeps its callable CommonJS API, default lengths and version-specific URL alphabet. Releases 3.1.17–3.3.0 use the production ESM build where available. The CommonJS entry in those releases has no automatic rule. Web Crypto limits each `getRandomValues` call to 65,536 bytes.
+- `nanoid` 0–2 keeps its callable CommonJS API, default lengths and version-specific URL alphabet. For 3.0.0–3.3.0, Phinbel prefers the bundled production ESM file where available. Other entries use adapters that preserve the exported alphabet and the fixed generator size before 3.3. The invalid exports map in 3.1.14 prevents resolution, so that release is excluded. Web Crypto limits each `getRandomValues` call to 65,536 bytes.
 - Enable `nodejs_compat` to provide global `Buffer` for the three `fast-crc32c` packages, `bufferutil` 1–2, `utf-8-validate` 2–3, `keccak`, `bigint-buffer` and `@trufflesuite/bigint-buffer`. `keccak` also needs Node built-ins used by `readable-stream` and `sse4_crc32` 6–7 needs `node:stream`. We test with compatibility date 2025-10-01. Set `nodeCompat: false` to report unmet requirements on other targets. Phinbel leaves Cloudflare settings unchanged.
 
 Phinbel flags `bcrypt`, `better-sqlite3` and `sharp` for application-specific review. Unknown packages pass through. Check the APIs your Worker uses on a real request.

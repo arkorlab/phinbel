@@ -123,7 +123,23 @@ const nanoid1Browser = [
   ...patches('1.3', 0, 4),
 ];
 const nanoid2 = [...patches('2.0', 0, 4), ...patches('2.1', 0, 11)];
+const nanoid3Original = [...patches('3.0', 0, 2), ...patches('3.1', 0, 7)];
+// 3.1.14 mixes subpaths and conditions in exports, so hosts cannot resolve it.
+const nanoid3Early = [...patches('3.1', 8, 13), '3.1.15', '3.1.16'];
+const nanoid3BrowserCjs = ['3.1.25', '3.1.26', '3.1.28', '3.1.29'];
+const nanoid3Production = ['3.1.17', '3.1.18', ...patches('3.1', 20, 24), ...nanoid3BrowserCjs];
+const nanoid3NewAlphabet = [...patches('3.1', 30, 32), '3.2.0'];
 const nanoidDual = [...patches('3.3', 1, 4), ...patches('3.3', 6, 20)];
+
+function nanoid3(versions: string[], entries: string[], adapter: string): RuleGroup[] {
+  return entries.map((entry) => ({
+    ...nanoidLegacy,
+    versions,
+    entry,
+    replacement: 'adapters/nanoid/' + adapter,
+    reason: 'Keep the Nano ID alphabet and generator API without process.env or Node crypto.',
+  }));
+}
 
 const uuid = {
   name: 'uuid',
@@ -458,21 +474,24 @@ export const ruleGroups: readonly RuleGroup[] = [
     entry: 'index.browser.js',
     replacement: 'adapters/nanoid/2.cjs',
   },
-  // Earlier .browser builds read process.env. These releases also ship a
-  // production ESM entry that runs without a process shim.
-  {
+  // The 3.0–3.3.0 browser builds read process.env. Where available, the
+  // production ESM file already has that check removed.
+  ...nanoid3(nanoid3Original, ['index.js'], '3.0.js'),
+  ...nanoid3(nanoid3Original, ['index.cjs'], '3.0.cjs'),
+  ...nanoid3(nanoid3Early, ['index.js'], '3.1.js'),
+  ...nanoid3([...nanoid3Original, ...nanoid3Early], ['index.browser.js'], '3.1.js'),
+  ...nanoid3([...nanoid3Early, ...nanoid3Production], ['index.cjs'], '3.1.cjs'),
+  ...nanoid3(nanoid3BrowserCjs, ['index.browser.cjs'], '3.1.cjs'),
+  // Two otherwise similar releases only published CommonJS .js entries.
+  ...nanoid3(['3.1.19', '3.1.27'], ['index.js', 'index.browser.js'], '3.1.cjs'),
+  ...nanoid3(nanoid3NewAlphabet, ['index.cjs', 'index.browser.cjs'], '3.2.cjs'),
+  ...nanoid3(['3.3.0'], ['index.cjs', 'index.browser.cjs'], '3.3.cjs'),
+  ...['index.js', 'index.browser.js'].map((entry) => ({
     ...nanoid,
-    versions: [
-      '3.1.17',
-      '3.1.18',
-      ...patches('3.1', 20, 26),
-      ...patches('3.1', 28, 32),
-      '3.2.0',
-      '3.3.0',
-    ],
-    entry: 'index.js',
+    versions: [...nanoid3Production, ...nanoid3NewAlphabet, '3.3.0'],
+    entry,
     replacement: 'index.prod.js',
-  },
+  })),
   {
     ...nanoid,
     versions: [
