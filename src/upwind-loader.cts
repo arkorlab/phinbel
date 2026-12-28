@@ -5,10 +5,11 @@ import url = require('node:url');
 import lexer = require('es-module-lexer/js');
 import esbuild = require('esbuild');
 import core = require('./core.js');
+import boundary = require('./next-boundary.js');
 
 interface LoaderContext {
   resourcePath: string;
-  getOptions(): { phinbel: string };
+  getOptions(): { phinbel: string; cacheComponents?: boolean };
 }
 
 type Entry = { kind: 'require' } | { kind: 'import'; names: string[]; all: boolean };
@@ -40,14 +41,18 @@ function analyze(file: string, contents: string): Entry {
 }
 
 function loader(this: LoaderContext, contents: string): string {
-  const options: unknown = JSON.parse(this.getOptions().phinbel);
+  const { phinbel, cacheComponents } = this.getOptions();
+  const options: unknown = JSON.parse(phinbel);
   core.validateOptions(options);
   // Only analyze selected package roots. The glob also covers subpaths.
   let entry: Entry | undefined;
   const inspect = () => (entry ??= analyze(this.resourcePath, contents));
   const replacement = core
     .createResolver(options)
-    .resolveEntry(this.resourcePath, () => inspect().kind);
+    .resolveEntry(this.resourcePath, () => inspect().kind, {
+      cacheComponents,
+      skip: () => boundary.isClientEntry(this.resourcePath, contents),
+    });
   if (!replacement) return contents;
 
   // Absolute paths in JS source are server-root URLs in Turbopack. A static

@@ -1,12 +1,15 @@
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import upwind from '@stayingupwind/adapter';
 import type { NextAdapter } from 'next';
+import { createWebpackPlugin } from 'unplugin';
 
-import { rules, unsupported, validateOptions, type Options } from './core.js';
-import { phinbel } from './index.js';
+import { createResolver, rules, unsupported, validateOptions, type Options } from './core.js';
+import { isClientEntry } from './next-boundary.js';
+import { webpackHooks } from './webpack.js';
 
 type NextBuildConfig = Parameters<NonNullable<NextAdapter['modifyConfig']>>[0];
 export type UpwindOptions = Pick<Options, 'root' | 'mode' | 'nodeCompat' | 'exclude' | 'overrides'>;
@@ -65,7 +68,10 @@ function installTurbopack(config: NextBuildConfig, options: UpwindOptions) {
   const loaders = [
     {
       loader: fileURLToPath(new URL('./upwind-loader.cjs', import.meta.url)),
-      options: { phinbel: JSON.stringify(options) },
+      options: {
+        phinbel: JSON.stringify(options),
+        cacheComponents: config.cacheComponents === true,
+      },
     },
   ];
   const packages = new Set([...unsupported.keys(), ...Object.keys(options.overrides ?? {})]);
@@ -89,6 +95,18 @@ function installTurbopack(config: NextBuildConfig, options: UpwindOptions) {
   }
   config.turbopack = { ...config.turbopack, rules: merged };
 }
+
+// The server compilation also discovers Client Components. Leave these
+// modules in place so Next can generate its client references.
+const nextWebpack = createWebpackPlugin<UpwindOptions, false>((options) =>
+  webpackHooks(
+    createResolver(options),
+    (file) =>
+      isAbsolute(file) &&
+      /\.[cm]?[jt]sx?$/.test(file) &&
+      isClientEntry(file, readFileSync(file, 'utf8')),
+  ),
+);
 
 /**
  * Compose with Upwind before Next.js compiles any server chunks. Keep
@@ -122,7 +140,7 @@ export function withPhinbel(adapter: NextAdapter, options: UpwindOptions = {}): 
         next.webpack = function (base, ctx) {
           const result = previous ? previous.call(this, base, ctx) : base;
           if (ctx.isServer && !ctx.dev) {
-            result.plugins = [...(result.plugins ?? []), phinbel.webpack(settings)];
+            result.plugins = [...(result.plugins ?? []), nextWebpack(settings)];
           }
           return result;
         };

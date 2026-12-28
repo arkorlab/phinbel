@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import test from 'node:test';
+
+import { withPhinbel } from 'phinbel/upwind';
+
+const require = createRequire(import.meta.url);
+
+async function fixture(t, manifest) {
+  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
+  const root = await mkdtemp(join(process.cwd(), 'upwind-fixture-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dir = join(root, 'node_modules/ui');
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'package.json'), JSON.stringify({ name: 'ui', ...manifest }));
+  await writeFile(join(root, 'worker.mjs'), "export default 'replacement'");
+
+  async function loader(cacheComponents, target = './worker.mjs') {
+    const adapter = withPhinbel({ name: 'host' }, { overrides: { ui: target } });
+    const config = await adapter.modifyConfig(
+      { cacheComponents },
+      { phase: 'phase-production-build', projectDir: root },
+    );
+    const rule = Object.entries(config.turbopack.rules).find(([key]) =>
+      key.includes('/node_modules/ui/'),
+    )[1];
+    const [entry] = rule.loaders;
+    return (file, source) =>
+      require(entry.loader).call(
+        { resourcePath: join(dir, file), getOptions: () => entry.options },
+        source,
+      );
+  }
+  return { dir, loader };
+}
+
+test('Next preserves client entry directives before resolving a server override', async (t) => {
+  const { dir, loader } = await fixture(t, { main: 'index.tsx' });
+  const file = 'index.tsx';
+  await writeFile(join(dir, file), '');
+  const transform = await loader(false, './missing.mjs');
+  for (const source of [
+    "'use client'; export default () => <section />",
+    '/* header */ "use strict"\n// comment\n"use client"\nexport default function App() {}',
+    "'use client'\n@decorator class View {}\nexport default View",
+  ]) {
+    assert.equal(transform(file, source), source);
+  }
+  const replace = await loader(false);
+  for (const source of [
+    "/* 'use client' */ export default 1",
+    "('use client'); export default 1",
+    "'use client' + suffix; export default 1",
+    "'use client'\n[0]; export default 1",
+    "export type Value = string; 'use client'; export default 1",
+    "export default function nested() { 'use client' }",
+  ]) {
+    assert.match(replace(file, source), /worker\.mjs/);
+  }
+});
+
+test('Cache Components recognizes conditional roots only when enabled and preserves subpaths', async (t) => {
+  const { dir, loader } = await fixture(t, {
+    exports: {
+      '.': {
+        'next-js': {
+          'react-server': './rsc.mjs',
+          import: './import.mjs',
+          require: './require.cjs',
+        },
+        default: './index.mjs',
+      },
+      './child': './child.mjs',
+    },
+  });
+  const source = "export default 'source'";
+  const conditional = ['rsc.mjs', 'import.mjs', 'require.cjs'];
+  for (const file of [...conditional, 'index.mjs', 'child.mjs']) {
+    await writeFile(join(dir, file), source);
+  }
+  const adapter = join(dir, '../adapter');
+  await mkdir(adapter);
+  await writeFile(
+    join(adapter, 'package.json'),
+    JSON.stringify({ exports: { 'next-js': './next.mjs', workerd: './worker.mjs' } }),
+  );
+  for (const file of ['next.mjs', 'worker.mjs']) await writeFile(join(adapter, file), source);
+  const on = await loader(true, 'adapter');
+  const off = await loader(false);
+  for (const file of conditional) {
+    const input = file.endsWith('.cjs') ? "module.exports = 'source'" : source;
+    assert.equal(off(file, input), input);
+    assert.match(on(file, input), /adapter\/worker\.mjs/);
+  }
+  for (const transform of [on, off]) {
+    assert.match(transform('index.mjs', source), /worker\.mjs/);
+    assert.equal(transform('child.mjs', source), source);
+  }
+});

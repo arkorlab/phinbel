@@ -400,6 +400,127 @@ test('development and Upwind Node builds skip Workers rewrites', async (t) => {
   assert.deepEqual(await host.modifyConfig({}, context), { applied: true });
 });
 
+async function buildNext(t, root, bundler, overrides, config = {}) {
+  await writeFile(
+    join(root, 'adapter.mjs'),
+    `
+      import upwind from '@stayingupwind/adapter'
+      import { withPhinbel } from 'phinbel/upwind'
+      export default withPhinbel(upwind, { overrides: ${JSON.stringify(overrides)} })
+    `,
+  );
+  await writeFile(
+    join(root, 'next.config.mjs'),
+    `
+      import { createRequire } from 'node:module'
+      export default {
+        adapterPath: createRequire(import.meta.url).resolve('./adapter.mjs'),
+        experimental: { cpus: 1 },
+        ...${JSON.stringify(config)}
+      }
+    `,
+  );
+  await promisify(execFile)(
+    process.execPath,
+    [require.resolve('next/dist/bin/next'), 'build', root, '--' + bundler],
+    {
+      // Run from the workspace, as with next build apps/web.
+      cwd: process.cwd(),
+      env: { ...process.env, NEXT_TELEMETRY_DISABLED: '1', UPWIND_TELEMETRY_DISABLED: '1' },
+      maxBuffer: 2 ** 22,
+      signal: t.signal,
+    },
+  );
+}
+
+async function clientFixture(root, page) {
+  await mkdir(join(root, 'app'));
+  await writeFile(
+    join(root, 'app/layout.js'),
+    'export default function Layout({ children }) { return <html><body>{children}</body></html> }',
+  );
+  await writeFile(join(root, 'app/page.js'), page);
+  const widget = join(root, 'node_modules/client-widget');
+  await mkdir(widget, { recursive: true });
+  await writeFile(join(widget, 'package.json'), '{"name":"client-widget","main":"index.js"}');
+  const component = (marker) => `
+    import { createElement, useState } from 'react'
+    export default function Widget() {
+      const [label] = useState('${marker}')
+      return createElement('span', null, label)
+    }
+  `;
+  await writeFile(join(widget, 'index.js'), `'use client';${component('original-widget')}`);
+  await writeFile(join(root, 'widget.js'), component('replacement-widget'));
+}
+
+async function checkClientPage(root) {
+  const server = join(root, '.next/server');
+  const page = (await readdir(server, { recursive: true })).find((file) =>
+    file.endsWith('index.html'),
+  );
+  assert.ok(page, 'Next.js prerendered the App Router page');
+  const html = await readFile(join(server, page), 'utf8');
+  assert.match(html, /<span>original-widget<\/span>/);
+  assert.doesNotMatch(html, /replacement-widget/);
+
+  const chunks = join(root, '.next/static');
+  const scripts = (await readdir(chunks, { recursive: true })).filter((file) =>
+    file.endsWith('.js'),
+  );
+  const client = await Promise.all(scripts.map((file) => readFile(join(chunks, file), 'utf8')));
+  assert.ok(client.some((code) => code.includes('original-widget')));
+  assert.ok(client.every((code) => !code.includes('replacement-widget')));
+  return html;
+}
+
+// Cache Components is incompatible with the Edge runtime in the route fixture.
+test(
+  'next build --turbopack preserves client boundaries and rewrites next-js entries',
+  {
+    skip: process.env.PHINBEL_UPWIND_E2E !== '1',
+    timeout: 240_000,
+  },
+  async (t) => {
+    const root = await mkdtemp(join(process.cwd(), 'upwind-fixture-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    await clientFixture(
+      root,
+      `
+        import Widget from 'client-widget'
+        import condition from 'condition-probe'
+        import value from 'conditional-dep'
+        export default function Page() {
+          return <main><Widget /><p>{condition}</p><p>{value}</p></main>
+        }
+      `,
+    );
+    // The unmodified probe proves Next selected the next-js branch.
+    for (const name of ['conditional-dep', 'condition-probe']) {
+      const dir = join(root, 'node_modules', name);
+      await mkdir(dir);
+      await writeFile(
+        join(dir, 'package.json'),
+        JSON.stringify({ name, exports: { 'next-js': './next.mjs', default: './default.mjs' } }),
+      );
+      await writeFile(join(dir, 'next.mjs'), `export default '${name}-next-js'`);
+      await writeFile(join(dir, 'default.mjs'), `export default '${name}-default'`);
+    }
+    await writeFile(join(root, 'worker.mjs'), "export default 'worker-override'");
+    await buildNext(
+      t,
+      root,
+      'turbopack',
+      { 'client-widget': './widget.js', 'conditional-dep': './worker.mjs' },
+      { cacheComponents: true, partialPrefetching: true },
+    );
+    const html = await checkClientPage(root);
+    assert.match(html, /<p>condition-probe-next-js<\/p>/);
+    assert.match(html, /<p>worker-override<\/p>/);
+    assert.doesNotMatch(html, /conditional-dep-(next-js|default)/);
+  },
+);
+
 // A throwing entry makes a missed rewrite fail during static generation.
 // This uses the real JS fallback and the published Upwind adapter.
 for (const bundler of ['turbopack', 'webpack']) {
@@ -442,14 +563,6 @@ for (const bundler of ['turbopack', 'webpack']) {
       await writeFile(join(external, 'index.js'), "throw new Error('Next externalized bcrypt')");
       await writeFile(join(root, 'fallback.cjs'), "module.exports = 'override'");
       await writeFile(
-        join(root, 'adapter.mjs'),
-        `
-      import upwind from '@stayingupwind/adapter'
-      import { withPhinbel } from 'phinbel/upwind'
-      export default withPhinbel(upwind, { overrides: ${JSON.stringify({ bcrypt: './fallback.cjs', 'edge-dep': './edge-worker.mjs', ...esmOverrides })} })
-    `,
-      );
-      await writeFile(
         join(dep, 'package.json'),
         JSON.stringify({
           name: 'fast-crc32c',
@@ -483,8 +596,12 @@ for (const bundler of ['turbopack', 'webpack']) {
         );
       }
       await writeFile(join(root, 'edge-worker.mjs'), "export default 'phinbel-edge-replacement'");
-      // Exercise both routers. In Next 16.5.3 a webpack app with only
-      // route handlers can lack the Edge client reference manifest.
+      const overrides = {
+        bcrypt: './fallback.cjs',
+        'edge-dep': './edge-worker.mjs',
+        ...esmOverrides,
+      };
+      // Exercise both the App Router and Pages Router Edge compilers.
       if (bundler === 'turbopack') {
         await mkdir(join(root, 'app/edge'), { recursive: true });
         await writeFile(
@@ -496,6 +613,11 @@ for (const bundler of ['turbopack', 'webpack']) {
         `,
         );
       } else {
+        await clientFixture(
+          root,
+          "import Widget from 'client-widget'; export default function Page() { return <Widget /> }",
+        );
+        overrides['client-widget'] = './widget.js';
         await mkdir(join(root, 'pages/api'), { recursive: true });
         await writeFile(
           join(root, 'pages/api/edge.js'),
@@ -524,27 +646,8 @@ for (const bundler of ['turbopack', 'webpack']) {
       }
     `,
       );
-      await writeFile(
-        join(root, 'next.config.mjs'),
-        `
-      import { createRequire } from 'node:module'
-      export default {
-        adapterPath: createRequire(import.meta.url).resolve('./adapter.mjs'),
-        experimental: { cpus: 1 },
-      }
-    `,
-      );
-      await promisify(execFile)(
-        process.execPath,
-        [require.resolve('next/dist/bin/next'), 'build', root, '--' + bundler],
-        {
-          // Run from the workspace, as with next build apps/web.
-          cwd: process.cwd(),
-          env: { ...process.env, NEXT_TELEMETRY_DISABLED: '1', UPWIND_TELEMETRY_DISABLED: '1' },
-          maxBuffer: 2 ** 22,
-          signal: t.signal,
-        },
-      );
+      await buildNext(t, root, bundler, overrides);
+      if (bundler === 'webpack') await checkClientPage(root);
       const server = join(root, '.next/server');
       const body = (await readdir(server, { recursive: true })).find((file) =>
         file.endsWith('checksum.body'),

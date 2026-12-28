@@ -200,25 +200,36 @@ function resolveWorker(root: string, target: string, kind?: ImportKind) {
   }
 }
 
-// Next may select a separate root for an Edge route or a Server Component.
-// Probe each condition set separately and compare the actual file so unrelated
-// subpaths never qualify. A Node require is already covered by lookup().
-const resolveServerEntries = [
-  ['node', 'import'],
-  ...['import', 'require'].flatMap((kind) => [
-    ['react-server', 'node', kind],
-    ['edge-light', kind],
-    ['react-server', 'edge-light', kind],
-  ]),
-].map((conditions) =>
-  fileResolver({
+// Probe Next's original entry separately from Worker replacement resolution.
+// Each condition set can select a different file for the same package root.
+function serverResolver(conditions: string[]) {
+  return fileResolver({
     conditionNames: [...conditions, 'production'],
-    // A Next.js server entry may be the module field even when Worker
-    // probes choose browser and Node's require resolver chooses main.
     mainFields: ['module', 'main'],
     extensions,
-  }),
-);
+  });
+}
+
+const kinds = ['import', 'require'];
+const serverEntries = [
+  worker.import,
+  worker.require,
+  ...kinds.flatMap((kind) => [
+    serverResolver(['node', kind]),
+    serverResolver(['react-server', 'node', kind]),
+    serverResolver(['edge-light', kind]),
+    serverResolver(['react-server', 'edge-light', kind]),
+  ]),
+];
+// Cache Components adds next-js on eligible Node routes. Keep ordinary
+// entries for other routes, and avoid matching cache-only files when off.
+const cacheEntries = [
+  ...serverEntries,
+  ...kinds.flatMap((kind) => [
+    serverResolver(['next-js', 'node', kind]),
+    serverResolver(['next-js', 'react-server', 'node', kind]),
+  ]),
+];
 
 function lookup(source: string, importer: string) {
   try {
@@ -326,14 +337,19 @@ export function createResolver(options: Options = {}) {
   }
 
   // Loader integrations receive the already-selected file instead of an import.
-  function resolveEntry(file: string, kind?: EntryKind) {
+  function resolveEntry(
+    file: string,
+    kind?: EntryKind,
+    context: { cacheComponents?: boolean; skip?: () => boolean } = {},
+  ) {
     if (!fileId(file)) return;
     const pkg = packageAt(file);
     if (!pkg || !has(pkg.source)) return;
     if (overrides.has(pkg.source) || unsupported.has(pkg.source)) {
+      const entries = context.cacheComponents ? cacheEntries : serverEntries;
       const isEntry =
         lookup(pkg.source, file) === file ||
-        [worker.import, worker.require, ...resolveServerEntries].some((resolve) => {
+        entries.some((resolve) => {
           try {
             return resolve(pkg.dir, pkg.source) === file;
           } catch {
@@ -342,6 +358,7 @@ export function createResolver(options: Options = {}) {
         });
       if (!isEntry) return;
     }
+    if (context.skip?.()) return;
     return decide(pkg.source, file, file, pkg, kind);
   }
   return { has, resolve, resolveEntry };
