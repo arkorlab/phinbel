@@ -1,6 +1,7 @@
-import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+
+import { spawnSync } from 'cross-spawn';
 
 import type { Options } from './core.js';
 import { replacementPackages } from './replacements.js';
@@ -56,6 +57,7 @@ function detectManager(root: string, pkg: Manifest): Manager {
 }
 
 function run(root: string, pm: Manager, args: string[]) {
+  // Package managers on Windows often resolve to .cmd shims.
   const result = spawnSync(pm, args, {
     cwd: root,
     encoding: 'utf8',

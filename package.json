@@ -37,6 +37,7 @@
   },
   "dependencies": {
     "@babel/parser": "^7.29.21",
+    "cross-spawn": "^8.0.0",
     "enhanced-resolve": "^5.27.3",
     "es-module-lexer": "^3.0.6",
     "esbuild": "^0.28.2",

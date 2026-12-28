@@ -44,3 +44,17 @@ jobs:
           npm pack --dry-run --ignore-scripts --json > "$RUNNER_TEMP/pack.json"
           jq -e '.[0].files | map(.path) | contains(["dist/cli.js", "dist/index.js", "dist/upwind.js", "dist/upwind-loader.cjs", "LICENSE-APACHE", "LICENSE-MIT", "NOTICE"])' "$RUNNER_TEMP/pack.json"
           test "$(node -p 'require("./package.json").license')" = 'MIT OR Apache-2.0'
+  windows-add:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: node --test test/add-npm.test.mjs
