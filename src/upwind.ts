@@ -65,12 +65,14 @@ function bundleCandidates(
 function installTurbopack(config: NextBuildConfig, options: UpwindOptions) {
   // Turbopack cannot run unplugin's resolveId. Use the file it actually
   // selected, preserving package versions and conditional exports.
+  const resolveExtensions = config.turbopack?.resolveExtensions;
   const loaders = [
     {
       loader: fileURLToPath(new URL('./upwind-loader.cjs', import.meta.url)),
       options: {
         phinbel: JSON.stringify(options),
         cacheComponents: config.cacheComponents === true,
+        ...(resolveExtensions && { resolveExtensions }),
       },
     },
   ];

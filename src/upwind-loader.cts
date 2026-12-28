@@ -9,7 +9,8 @@ import boundary = require('./next-boundary.js');
 
 interface LoaderContext {
   resourcePath: string;
-  getOptions(): { phinbel: string; cacheComponents?: boolean };
+  getResolve?(): (dir: string, name: string) => Promise<string | false>;
+  getOptions(): { phinbel: string; cacheComponents?: boolean; resolveExtensions?: string[] };
 }
 
 type Entry = { kind: 'require' } | { kind: 'import'; names: string[]; all: boolean };
@@ -40,8 +41,8 @@ function analyze(file: string, contents: string): Entry {
   return { kind: 'import', names, all };
 }
 
-function loader(this: LoaderContext, contents: string): string {
-  const { phinbel, cacheComponents } = this.getOptions();
+function loader(this: LoaderContext, contents: string) {
+  const { phinbel, cacheComponents, resolveExtensions } = this.getOptions();
   const options: unknown = JSON.parse(phinbel);
   core.validateOptions(options);
   // Only analyze selected package roots. The glob also covers subpaths.
@@ -51,19 +52,24 @@ function loader(this: LoaderContext, contents: string): string {
     .createResolver(options)
     .resolveEntry(this.resourcePath, () => inspect().kind, {
       cacheComponents,
+      resolveExtensions,
+      resolveRoot: this.getResolve?.(),
       skip: () => boundary.isClientEntry(this.resourcePath, contents),
     });
-  if (!replacement) return contents;
+  const forward = (target: string | undefined) => {
+    if (!target) return contents;
 
-  // Absolute paths in JS source are server-root URLs in Turbopack. A static
-  // relative request also lets Next trace, bundle and watch the replacement.
-  const relative = path.relative(path.dirname(this.resourcePath), replacement);
-  const request = JSON.stringify('./' + relative.split(path.sep).join('/'));
-  const info = inspect();
-  if (info.kind === 'require') return `module.exports = require(${request})\n`;
-  const named = info.names.length ? `export { ${info.names.join(', ')} } from ${request}\n` : '';
-  if (info.all) return named + `export * from ${request}\n`;
-  return named || `import ${request}\n`;
+    // Absolute paths in JS source are server-root URLs in Turbopack. A static
+    // relative request also lets Next trace, bundle and watch the replacement.
+    const relative = path.relative(path.dirname(this.resourcePath), target);
+    const request = JSON.stringify('./' + relative.split(path.sep).join('/'));
+    const info = inspect();
+    if (info.kind === 'require') return `module.exports = require(${request})\n`;
+    const named = info.names.length ? `export { ${info.names.join(', ')} } from ${request}\n` : '';
+    if (info.all) return named + `export * from ${request}\n`;
+    return named || `import ${request}\n`;
+  };
+  return replacement instanceof Promise ? replacement.then(forward) : forward(replacement);
 }
 
 export = loader;

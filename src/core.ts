@@ -152,6 +152,12 @@ function packageAt(file: string) {
 // from a nested dependency. Prefer Worker and browser exports over Node's.
 type ImportKind = 'import' | 'require';
 type EntryKind = ImportKind | (() => ImportKind);
+interface EntryContext {
+  cacheComponents?: boolean;
+  resolveExtensions?: string[];
+  skip?: () => boolean;
+  resolveRoot?: (dir: string, name: string) => Promise<string | false>;
+}
 
 const extensions = ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.jsx', '.tsx', '.json'];
 
@@ -200,36 +206,46 @@ function resolveWorker(root: string, target: string, kind?: ImportKind) {
   }
 }
 
-// Probe Next's original entry separately from Worker replacement resolution.
-// Each condition set can select a different file for the same package root.
-function serverResolver(conditions: string[]) {
-  return fileResolver({
-    conditionNames: [...conditions, 'production'],
-    mainFields: ['module', 'main'],
-    extensions,
-  });
+// An extensionless server entry can have JS and TS siblings. Every probe
+// for the original file must follow Turbopack's order. Node's require.resolve
+// and the Worker resolver can otherwise mistake a direct subpath for the root.
+const nextExtensions = ['.tsx', '.ts', '.jsx', '.js', '.mjs', '.node', '.json'];
+
+function serverResolvers(extensions: string[]) {
+  function probe(kind: ImportKind, ...conditions: string[]) {
+    return fileResolver({
+      conditionNames: [...conditions, kind, 'production'],
+      mainFields: kind === 'require' ? ['main', 'module'] : ['module', 'main'],
+      extensions,
+    });
+  }
+
+  const kinds = ['import', 'require'] as const;
+  const ordinary = kinds.flatMap((kind) => [
+    probe(kind, 'node'),
+    probe(kind, 'react-server', 'node'),
+    probe(kind, 'edge-light'),
+    probe(kind, 'react-server', 'edge-light'),
+  ]);
+  // Cache Components adds next-js on eligible Node routes only.
+  const cached = [
+    ...ordinary,
+    ...kinds.flatMap((kind) => [
+      probe(kind, 'next-js', 'node'),
+      probe(kind, 'next-js', 'react-server', 'node'),
+    ]),
+  ];
+  return { ordinary, cached };
 }
 
-const kinds = ['import', 'require'];
-const serverEntries = [
-  worker.import,
-  worker.require,
-  ...kinds.flatMap((kind) => [
-    serverResolver(['node', kind]),
-    serverResolver(['react-server', 'node', kind]),
-    serverResolver(['edge-light', kind]),
-    serverResolver(['react-server', 'edge-light', kind]),
-  ]),
-];
-// Cache Components adds next-js on eligible Node routes. Keep ordinary
-// entries for other routes, and avoid matching cache-only files when off.
-const cacheEntries = [
-  ...serverEntries,
-  ...kinds.flatMap((kind) => [
-    serverResolver(['next-js', 'node', kind]),
-    serverResolver(['next-js', 'react-server', 'node', kind]),
-  ]),
-];
+// Loader options are deserialized for each file. Reuse the last configuration
+// without retaining a resolver set for every application in a long-lived process.
+let lastServer: { key: string; resolvers: ReturnType<typeof serverResolvers> } | undefined;
+function serverEntries(extensions = nextExtensions) {
+  const key = JSON.stringify(extensions);
+  if (lastServer?.key !== key) lastServer = { key, resolvers: serverResolvers(extensions) };
+  return lastServer.resolvers;
+}
 
 function lookup(source: string, importer: string) {
   try {
@@ -337,29 +353,41 @@ export function createResolver(options: Options = {}) {
   }
 
   // Loader integrations receive the already-selected file instead of an import.
+  function resolveEntry(file: string, kind?: EntryKind): string | undefined;
   function resolveEntry(
     file: string,
-    kind?: EntryKind,
-    context: { cacheComponents?: boolean; skip?: () => boolean } = {},
-  ) {
+    kind: EntryKind | undefined,
+    context: EntryContext,
+  ): string | undefined | Promise<string | undefined>;
+  function resolveEntry(file: string, kind?: EntryKind, context: EntryContext = {}) {
     if (!fileId(file)) return;
     const pkg = packageAt(file);
     if (!pkg || !has(pkg.source)) return;
+    const select = () => {
+      if (context.skip?.()) return;
+      return decide(pkg.source, file, file, pkg, kind);
+    };
     if (overrides.has(pkg.source) || unsupported.has(pkg.source)) {
-      const entries = context.cacheComponents ? cacheEntries : serverEntries;
-      const isEntry =
-        lookup(pkg.source, file) === file ||
-        entries.some((resolve) => {
-          try {
-            return resolve(pkg.dir, pkg.source) === file;
-          } catch {
-            return false;
-          }
-        });
-      if (!isEntry) return;
+      const { ordinary, cached } = serverEntries(context.resolveExtensions);
+      const entries = context.cacheComponents ? cached : ordinary;
+      const isEntry = entries.some((resolve) => {
+        try {
+          return resolve(pkg.dir, pkg.source) === file;
+        } catch {
+          return false;
+        }
+      });
+      if (!isEntry) {
+        // A tsconfig can make a .js request select a .ts source. Ask the
+        // host to verify the actual entry instead of guessing from the stem.
+        if (!/\.[cm]?tsx?$/.test(file)) return;
+        return context.resolveRoot?.(pkg.dir, pkg.source).then(
+          (selected) => (selected === file ? select() : undefined),
+          () => undefined,
+        );
+      }
     }
-    if (context.skip?.()) return;
-    return decide(pkg.source, file, file, pkg, kind);
+    return select();
   }
   return { has, resolve, resolveEntry };
 }

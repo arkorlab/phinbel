@@ -476,7 +476,7 @@ async function checkClientPage(root) {
 
 // Cache Components is incompatible with the Edge runtime in the route fixture.
 test(
-  'next build --turbopack preserves client boundaries and rewrites next-js entries',
+  'next build --turbopack preserves client boundaries and rewrites next-js and extensionless entries',
   {
     skip: process.env.PHINBEL_UPWIND_E2E !== '1',
     timeout: 240_000,
@@ -490,8 +490,14 @@ test(
         import Widget from 'client-widget'
         import condition from 'condition-probe'
         import value from 'conditional-dep'
+        import extension from 'extension-probe'
+        import entry from 'extension-dep'
+        import sibling from 'extension-dep/helper.js'
         export default function Page() {
-          return <main><Widget /><p>{condition}</p><p>{value}</p></main>
+          return <main>
+            <Widget /><p>{condition}</p><p>{value}</p>
+            <p>{extension}</p><p>{entry}</p><p>{sibling}</p>
+          </main>
         }
       `,
     );
@@ -506,18 +512,38 @@ test(
       await writeFile(join(dir, 'next.mjs'), `export default '${name}-next-js'`);
       await writeFile(join(dir, 'default.mjs'), `export default '${name}-default'`);
     }
+    // Next transpiles both packages, but Phinbel only overrides extension-dep.
+    for (const name of ['extension-dep', 'extension-probe']) {
+      const dir = join(root, 'node_modules', name);
+      await mkdir(dir);
+      await writeFile(join(dir, 'package.json'), JSON.stringify({ name, main: './index' }));
+      await writeFile(join(dir, 'index.ts'), `export default '${name}-ts'`);
+      await writeFile(join(dir, 'index.js'), `export default '${name}-js'`);
+    }
+    await writeFile(join(root, 'node_modules/extension-dep/helper.js'), "export default 'helper'");
     await writeFile(join(root, 'worker.mjs'), "export default 'worker-override'");
+    await writeFile(join(root, 'extension.mjs'), "export default 'extension-override'");
     await buildNext(
       t,
       root,
       'turbopack',
-      { 'client-widget': './widget.js', 'conditional-dep': './worker.mjs' },
-      { cacheComponents: true, partialPrefetching: true },
+      {
+        'client-widget': './widget.js',
+        'conditional-dep': './worker.mjs',
+        'extension-dep': './extension.mjs',
+      },
+      {
+        cacheComponents: true,
+        partialPrefetching: true,
+        transpilePackages: ['extension-probe'],
+      },
     );
     const html = await checkClientPage(root);
     assert.match(html, /<p>condition-probe-next-js<\/p>/);
     assert.match(html, /<p>worker-override<\/p>/);
     assert.doesNotMatch(html, /conditional-dep-(next-js|default)/);
+    assert.match(html, /<p>extension-probe-ts<\/p>/);
+    assert.match(html, /<p>extension-override<\/p><p>helper<\/p>/);
   },
 );
 

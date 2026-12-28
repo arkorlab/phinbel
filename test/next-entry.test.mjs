@@ -17,19 +17,19 @@ async function fixture(t, manifest) {
   await writeFile(join(dir, 'package.json'), JSON.stringify({ name: 'ui', ...manifest }));
   await writeFile(join(root, 'worker.mjs'), "export default 'replacement'");
 
-  async function loader(cacheComponents, target = './worker.mjs') {
+  async function loader(cacheComponents, target = './worker.mjs', resolveExtensions) {
     const adapter = withPhinbel({ name: 'host' }, { overrides: { ui: target } });
     const config = await adapter.modifyConfig(
-      { cacheComponents },
+      { cacheComponents, turbopack: { resolveExtensions } },
       { phase: 'phase-production-build', projectDir: root },
     );
     const rule = Object.entries(config.turbopack.rules).find(([key]) =>
       key.includes('/node_modules/ui/'),
     )[1];
     const [entry] = rule.loaders;
-    return (file, source) =>
+    return (file, source, getResolve) =>
       require(entry.loader).call(
-        { resourcePath: join(dir, file), getOptions: () => entry.options },
+        { resourcePath: join(dir, file), getOptions: () => entry.options, getResolve },
         source,
       );
   }
@@ -43,6 +43,10 @@ test('Next preserves client entry directives before resolving a server override'
   const transform = await loader(false, './missing.mjs');
   for (const source of [
     "'use client'; export default () => <section />",
+    String.raw`'use\x20client'; export default 1`,
+    String.raw`'use\u0020client'; export default 1`,
+    "'use client'; export @decorator class View { accessor value = 42 }",
+    "'use client'; import data from './file.json' assert {type:'json'}; export default data",
     '/* header */ "use strict"\n// comment\n"use client"\nexport default function App() {}',
     "'use client'\n@decorator class View {}\nexport default View",
   ]) {
@@ -98,4 +102,44 @@ test('Cache Components recognizes conditional roots only when enabled and preser
     assert.match(transform('index.mjs', source), /worker\.mjs/);
     assert.equal(transform('child.mjs', source), source);
   }
+});
+
+test('Turbopack extension priority affects only the original package root', async (t) => {
+  const { dir, loader } = await fixture(t, { main: './entry' });
+  const source = "export default 'original'";
+  for (const extension of ['.tsx', '.ts', '.jsx', '.js', '.mjs']) {
+    await writeFile(join(dir, 'entry' + extension), source);
+  }
+  // A separate, extensionless Worker override retains JavaScript-first lookup.
+  await writeFile(join(dir, '../../shim.js'), "export default 'worker'");
+  await writeFile(join(dir, '../../shim.ts'), "export default 'wrong'");
+  for (const [extensions, selected] of [
+    [undefined, '.tsx'],
+    [['.ts', '.tsx', '.js'], '.ts'],
+    [['.js', '.tsx', '.ts'], '.js'],
+    [['.mjs', '.js'], '.mjs'],
+  ]) {
+    const transform = await loader(false, './shim', extensions);
+    for (const extension of ['.tsx', '.ts', '.jsx', '.js', '.mjs']) {
+      const result = transform('entry' + extension, source);
+      if (extension === selected) assert.match(result, /shim\.js/);
+      else assert.equal(result, source);
+    }
+  }
+});
+
+test('Turbopack must confirm an explicit .js entry resolves to its TypeScript sibling', async (t) => {
+  const { dir, loader } = await fixture(t, { main: './entry.js' });
+  const source = "export default 'original'";
+  for (const file of ['entry.ts', 'entry.js', 'helper.ts'])
+    await writeFile(join(dir, file), source);
+  const transform = await loader(false);
+  const host = (file) => () => async (context, request) => {
+    assert.equal(context, dir);
+    assert.equal(request, 'ui');
+    return join(context, file);
+  };
+  assert.match(await transform('entry.ts', source, host('entry.ts')), /worker\.mjs/);
+  assert.equal(await transform('entry.ts', source, host('entry.js')), source);
+  assert.equal(await transform('helper.ts', source, host('entry.ts')), source);
 });
