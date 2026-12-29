@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
 
@@ -47,7 +47,7 @@ test('only the installed package, verified file and version can trigger source e
   assert.ok(code.includes('Promise.reject('));
   assert.ok(code.includes('import(otherName("fs"))'));
   assert.ok(code.includes('const text=\'import($("fs"))\''));
-  for (const path of [file + '?raw', '\\0' + file, join(dir, 'unrelated.js')])
+  for (const path of [file + '?raw', '\0' + file, join(dir, 'unrelated.js')])
     assert.equal(resolver.transform(path, body), undefined);
   for (const options of [{ exclude: [name] }, { overrides: { [name]: './custom.js' } }])
     assert.equal(createResolver(options).transform(file, body), undefined);
@@ -55,12 +55,46 @@ test('only the installed package, verified file and version can trigger source e
   const audit = createResolver({ mode: 'audit', onFinding: (e) => events.push(e) });
   assert.equal(audit.transform(file, body), undefined);
   assert.equal(events.length, 1);
-  assert.equal(events[0].source, name);
+  const [finding] = events;
+  assert.equal(finding.source, name);
+  assert.equal(finding.action, 'replace');
+  assert.equal(finding.importer, file);
+  assert.equal(finding.resolved, file);
+  assert.equal(finding.replacement, undefined);
   assert.equal(resolver.transform(file, code), undefined);
+  assert.equal(resolver.transform(file, 'const local=()=>import($("fs"))'), undefined);
+  assert.equal(
+    resolver.transform(file, 'var $=m=>"node:"+m; const local=()=>import($("path"))'),
+    undefined,
+  );
+  assert.equal(await readFile(file, 'utf8'), body);
   await manifest('2.13.1');
   assert.equal(resolver.transform(file, body), undefined);
   await manifest('2.13.0', 'other');
   assert.equal(resolver.transform(file, body), undefined);
+});
+
+test('native and WASM rewrites leave customized loaders and unrelated imports alone', async () => {
+  const resolver = createResolver();
+  const native = require.resolve('node-liblzma');
+  const root = dirname(native);
+  const custom =
+    "import * as path from 'node:path';\nconst workers = os.cpus().length;\nexport const binding = require('node-gyp-build')(customPath)";
+  for (const file of [
+    native,
+    join(root, 'wasm/bindings.js'),
+    join(root, 'wasm/stream.js'),
+    join(root, 'lzma.inline.js'),
+  ]) {
+    assert.equal(resolver.transform(file, custom), undefined);
+    const original = await readFile(file, 'utf8');
+    const result = resolver.transform(file, original);
+    assert.ok(result, file);
+    assert.equal(resolver.transform(file, result), undefined);
+  }
+  for (const name of ['node-gyp-build', 'cpu-features', 'fs', 'child_process']) {
+    assert.equal(resolver.has(name), false);
+  }
 });
 
 test('strict mode reports Node requirements only on SSH and native XZ files', async () => {

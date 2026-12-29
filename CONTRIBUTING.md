@@ -30,10 +30,11 @@ For a focused test, run `pnpm run build` first, then `node --test test/<name>.te
 Run `pnpm run format:write` to apply the formatter and `pnpm pack` to try a local build in
 another application.
 
-Run `pnpm run test:releases` when widening the version list. This optional test downloads the
-registered npm archives with lifecycle scripts disabled, checks their published entry points and
-exercises each selected implementation in workerd. It repeats the checks without `nodejs_compat`
-for entries that need no Node APIs. It uses the npm cache and requires registry access on a cold cache.
+Run `pnpm run test:releases` when widening the version list. This optional test uses
+`npm pack --ignore-scripts` to download the registered releases from npm. It checks their published
+entry points and source files, then exercises representative APIs in workerd. Entries that need
+no Node APIs run without `nodejs_compat`. Keep the npm CLI available for this test. It uses the
+npm cache and needs registry access on a cold cache.
 
 Until Upwind publishes [its plugin API](https://github.com/arkorlab/upwind/pull/955), the
 `upwind-source` dev dependency pins the upstream workspace by commit. TypeScript checks the

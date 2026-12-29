@@ -523,8 +523,9 @@ test('Cloudflare Vite handles SSH, XZ and QStash with phinbel() and no package s
     export default {async fetch(){
       const client = new Client({token:'fixture'})
       const data = await unxzAsync(await xzAsync('abc'))
-      return Response.json([(await (await ssh.fetch()).json())[0],
-        new TextDecoder().decode(data),typeof client.publishJSON])
+      const response = await ssh.fetch()
+      const [version] = await response.json()
+      return Response.json([version, new TextDecoder().decode(data), typeof client.publishJSON])
     }}
   `,
   );

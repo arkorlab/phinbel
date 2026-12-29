@@ -42,6 +42,23 @@ async function unpack(root, dir, name, { version, filename }) {
   return manifest;
 }
 
+// pnpm keeps dependencies private. Link the lockfile versions from their
+// actual consumers and unpack the dependencies used only by historical releases.
+async function dependencies(root, historical, installed) {
+  const modules = join(root, 'node_modules');
+  const require = createRequire(import.meta.url);
+  for (const [name, version] of Object.entries(historical)) {
+    const [archive] = pack(root, name, [version]);
+    await unpack(root, join(modules, name), name, archive);
+  }
+  for (const [consumer, names] of Object.entries(installed)) {
+    for (const name of names) {
+      const dir = dirname(findPackageJSON(name, require.resolve(consumer)));
+      await symlink(dir, join(modules, name), 'junction');
+    }
+  }
+}
+
 function entryFiles(pkg) {
   function targets(value) {
     if (typeof value === 'string') return [value];
@@ -71,6 +88,11 @@ test('every published version and entry has a working replacement', async (t) =>
   const root = await mkdtemp(join(import.meta.dirname, 'worker-releases-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const resolver = createResolver({ mode: 'strict' });
+  await dependencies(
+    root,
+    { inherits: '2.0.4', 'safe-buffer': '5.2.1' },
+    { keccak: ['readable-stream'] },
+  );
   const calls = [];
   const web = [];
   for (const [name, rows] of Map.groupBy(rules, (rule) => rule.name)) {
@@ -141,33 +163,24 @@ test('the published SSH, XZ and QStash files can be bundled and used in workerd'
   const root = await mkdtemp(join(import.meta.dirname, 'worker-source-releases-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const resolver = createResolver({ mode: 'strict' });
-  // Supply dependencies used only by historical releases. Newer dependencies
-  // come from the lockfile in the test project as usual.
-  for (const [name, version] of Object.entries({
-    jsbn: '1.1.0',
-    semver: '5.7.2',
-    'readable-stream': '1.0.27-1',
-    isarray: '0.0.1',
-    inherits: '2.0.4',
-    'core-util-is': '1.0.3',
-    'crypto-js': '4.2.0',
-  })) {
-    const [archive] = pack(root, name, [version]);
-    await unpack(root, join(root, 'node_modules', name), name, archive);
-  }
-  // pnpm keeps dependencies private. Share each installed dependency with
-  // the archived fixtures without changing which package owns its imports.
-  const require = createRequire(import.meta.url);
-  for (const [consumer, dependencies] of Object.entries({
-    'ssh2-streams': ['asn1', 'bcrypt-pbkdf', 'streamsearch'],
-    'ssh2-sftp-client': ['concat-stream'],
-    '@upstash/qstash': ['jose', 'neverthrow', 'uncrypto'],
-  })) {
-    for (const name of dependencies) {
-      const dir = dirname(findPackageJSON(name, require.resolve(consumer)));
-      await symlink(dir, join(root, 'node_modules', name), 'junction');
-    }
-  }
+  await dependencies(
+    root,
+    {
+      jsbn: '1.1.0',
+      semver: '5.7.2',
+      'readable-stream': '1.0.27-1',
+      string_decoder: '0.10.31',
+      isarray: '0.0.1',
+      inherits: '2.0.4',
+      'core-util-is': '1.0.3',
+      'crypto-js': '4.2.0',
+    },
+    {
+      'ssh2-streams': ['asn1', 'bcrypt-pbkdf', 'streamsearch'],
+      'ssh2-sftp-client': ['concat-stream'],
+      '@upstash/qstash': ['jose', 'neverthrow', 'uncrypto'],
+    },
+  );
   const node = [];
   const web = [];
   let files = 0;

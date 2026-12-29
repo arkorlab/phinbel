@@ -43,6 +43,12 @@ async function exercise(name, version, entry, api) {
         equal(compressed[7], 0);
         equal(api.unxzSync(compressed).toString(), 'abc');
       }
+      const callback = (fn, input) =>
+        new Promise((resolve, reject) =>
+          fn(input, (error, bytes) => (error ? reject(error) : resolve(bytes))),
+        );
+      const bytes = await callback(api.unxz, await callback(api.xz, 'abc'));
+      equal(new TextDecoder().decode(bytes), 'abc');
       if (api.xzAsync) {
         const compressed = await api.xzAsync('abc', { check: 4 });
         equal(compressed[7], 4);
