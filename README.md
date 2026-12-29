@@ -236,15 +236,13 @@ The project directory is the CLI working directory, Vite root, webpack or Rspack
 
 The default export of `phinbel/upwind` returns an `UpwindPlugin`. Add it to the `plugins` array in your existing adapter or create an adapter module in your Next.js app. Upwind handles build completion and deployment output.
 
-**Requires the plugin API from [Upwind #955](https://github.com/arkorlab/upwind/pull/955).** The npm release `@stayingupwind/adapter@0.10.0` ignores `plugins`. Use a build that includes #955. Phinbel tests against the [merged revision](https://github.com/arkorlab/upwind/commit/73825c9bf6370dedd27b5c8fb846803f04280c42).
+Use [Upwind 0.11.0](https://github.com/arkorlab/upwind/releases/tag/v0.11.0) or later in the 0.x series with Next.js 16.2 or later in the 16.x series. Upwind is optional for other bundlers. In the Next.js app, install the adapter alongside Phinbel.
 
-To try it before release, run `pnpm install --frozen-lockfile` in the Upwind checkout. Then use [Upwind’s packing commands](https://github.com/arkorlab/upwind/blob/73825c9bf6370dedd27b5c8fb846803f04280c42/.github/workflows/ci.yaml#L271-L277) to run `pnpm pack` for the adapter, core and runtime from the same checkout. Put `adapter.tgz`, `core.tgz` and `runtime.tgz` in the app root. Add `"@stayingupwind/adapter": "file:./adapter.tgz"` to `devDependencies` in `package.json`. Set the following overrides in `pnpm-workspace.yaml` and run `pnpm install` to update the lockfile.
-
-```yaml
-overrides:
-  '@stayingupwind/core': file:./core.tgz
-  '@stayingupwind/runtime': file:./runtime.tgz
+```sh
+pnpm add -D @stayingupwind/adapter@0.11.0
 ```
+
+If you used the preview build, first remove the local `@stayingupwind/core` and `@stayingupwind/runtime` overrides from `pnpm-workspace.yaml`. The command above replaces the adapter's local tarball reference. Keep your existing `plugins: [phinbel()]` configuration.
 
 ```js
 // adapter.mjs

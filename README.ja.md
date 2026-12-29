@@ -214,15 +214,13 @@ export default defineConfig({
 
 `phinbel/upwind` の `phinbel()` は `UpwindPlugin` を返します。既存のアダプターの `plugins` に追加するか、Next.js アプリに次のファイルを作成してください。ビルド完了処理と成果物の生成は Upwind が担当します。
 
-**[Upwind #955](https://github.com/arkorlab/upwind/pull/955) のプラグイン API が必要です。** npm で公開済みの `@stayingupwind/adapter@0.10.0` は `plugins` を無視するため、#955 を含むビルドを使ってください。Phinbel では[マージ時のコミット](https://github.com/arkorlab/upwind/commit/73825c9bf6370dedd27b5c8fb846803f04280c42)で検証しています。
+[Upwind 0.11.0](https://github.com/arkorlab/upwind/releases/tag/v0.11.0) 以降の 0.x 系と、Next.js 16.2 以降の 16.x 系に対応しています。Next.js アプリに Phinbel とあわせて次のアダプターを追加します。他のバンドラーだけで使う場合は Upwind のインストールは不要です。
 
-公開前に試すには、まず Upwind のリポジトリーで `pnpm install --frozen-lockfile` を実行してください。次に、[Upwind のパッケージ作成例](https://github.com/arkorlab/upwind/blob/73825c9bf6370dedd27b5c8fb846803f04280c42/.github/workflows/ci.yaml#L271-L277)に従って、同じコミットで adapter、core、runtime の各パッケージに対して `pnpm pack` を実行します。アプリのルートに `adapter.tgz`、`core.tgz`、`runtime.tgz` を置き、`package.json` の `devDependencies` に `"@stayingupwind/adapter": "file:./adapter.tgz"` を追加します。`pnpm-workspace.yaml` に次の設定を追加し、`pnpm install` でロックファイルを更新してください。
-
-```yaml
-overrides:
-  '@stayingupwind/core': file:./core.tgz
-  '@stayingupwind/runtime': file:./runtime.tgz
+```sh
+pnpm add -D @stayingupwind/adapter@0.11.0
 ```
+
+公開前のビルドを使っていた場合は、先に `pnpm-workspace.yaml` の `overrides` から `@stayingupwind/core` と `@stayingupwind/runtime` のローカル指定を削除してください。上のコマンドでアダプターの参照もローカルの tarball から公開版に切り替わります。`plugins: [phinbel()]` の設定はそのまま使えます。
 
 ```js
 // adapter.mjs

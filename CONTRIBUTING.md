@@ -36,13 +36,10 @@ entry points and source files, then exercises representative APIs in workerd. En
 no Node APIs run without `nodejs_compat`. Keep the npm CLI available for this test. It uses the
 npm cache and needs registry access on a cold cache.
 
-Until Upwind publishes [its plugin API](https://github.com/arkorlab/upwind/pull/955), the
-`upwind-source` dev dependency pins the upstream workspace by commit. TypeScript checks the
-adapter's public declarations and [the test fixture](test/upwind-host.mjs) runs its source from
-that same revision. The snapshot still identifies itself as 0.10.0, so the optional peer range
-allows that version for local builds. The npm release with that version predates plugins.
-When switching to a published adapter, raise the minimum peer version and remove the path mapping,
-temporary workspace setup and dev dependencies used only by that fixture.
+The Next.js integration tests use the published `@stayingupwind/adapter@0.11.0`, the first
+version with config plugins. The adapter is an optional peer and a pinned development dependency.
+Keep the tests on the minimum supported version. CI typechecks a separate app against the packed
+Phinbel plugin and the installed adapter's public types.
 
 ## Adding a fallback
 
