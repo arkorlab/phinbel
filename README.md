@@ -102,6 +102,21 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 
 Phinbel flags `bcrypt`, `better-sqlite3` and `sharp` for application-specific review. Unknown packages pass through. Check the APIs your Worker uses on a real request.
 
+### Compression with `node:zlib`
+
+Keep your existing imports. The CLI and Worker bundlers can supply a JavaScript adapter for `node:zlib` and `zlib` without `nodejs_compat`, a global `Buffer` or an extra installation. Static imports, literal dynamic imports and CommonJS calls work in dependencies too.
+
+```ts
+import { gzipSync, gunzipSync } from 'node:zlib';
+
+const message = gunzipSync(gzipSync('hello'), { maxOutputLength: 1024 }).toString();
+```
+
+- The adapter provides gzip, zlib-wrapped and raw DEFLATE, automatic `unzip`, Brotli and Zstandard through synchronous functions, callbacks and Transform streams. It also exports `crc32`, `codes` and `constants`. Prefer named imports so bundlers can drop unused codecs.
+- The CLI selects this adapter by default. Cloudflare Vite keeps the runtime module when the environment provides it. With Upwind, Edge routes can use the adapter and ordinary Node routes keep their native imports by default. Set `nodeCompat: true` to leave compression to the host or `nodeCompat: false` for a target without Node built-ins. Explicit externals, existing shims and project aliases take priority. To exclude both spellings use `exclude: ['node:zlib', 'zlib']`.
+- JavaScript compression runs on the Worker thread. Brotli and Zstandard decoders buffer their input until completion. Zstandard compression buffers until an explicit flush or the end of the stream. Bound input sizes and use `maxOutputLength` with convenience methods. Compressed bytes can differ from Node's output. For advanced tuning, native flush behavior or mid-stream `params()` changes, use the runtime's public API with `nodejs_compat` and `nodeCompat: true`. Private Node handles are unavailable on Workers even with that flag.
+- This is a runtime module. The CLI and `onFinding` report `version: 'builtin'` with a `replacement` path and no package entry in `resolved`. A custom registry can enable just this adapter with `{ builtins: ['node:zlib'] }`.
+
 ### SSH, XZ and QStash
 
 These rules run with the same `phinbel()` or CLI defaults. Phinbel changes only the listed packages’ verified files in memory. Other uses of `fs`, `child_process`, `cpu-features` and `node-gyp-build` keep their original resolution.
@@ -114,7 +129,7 @@ These rules run with the same `phinbel()` or CLI defaults. Phinbel changes only 
 | `node-liblzma`     | 0.4.1-rc4–5.2.0 | Keep the installed JS API and use a bundled XZ codec in place of the native or WebAssembly binding.                          |
 | `@upstash/qstash`  | 2.11.0–2.13.0   | Remove computed Node imports such as `import($("fs"))` in the local dev server code, including the shared ESM chunk.         |
 
-- **SSH** needs `nodejs_compat`. The same changes apply when `node-ssh` loads `ssh2`. The local Worker test opens SFTP sessions with both client wrappers over in-memory streams. The server uses `node:timers` to refresh its keepalive interval after authentication. Worker TCP and crypto support still determine which connections work. Windows agent executables cannot run in a Worker.
+- **SSH** needs `nodejs_compat`. The same changes apply when `node-ssh` loads `ssh2`. For `ssh2` 1.0.0–2.0.0, Phinbel adapts the private zlib binding that handles compressed packets. The local Worker test opens SFTP sessions with both `zlib` and delayed `zlib@openssh.com` compression over in-memory streams. The server uses `node:timers` to refresh its keepalive interval after authentication. Worker TCP and crypto support still determine which connections work. Windows agent executables cannot run in a Worker.
 - **XZ** supports XZ/LZMA2 buffers, callbacks and streams. The Node entry requires `nodejs_compat` for `Buffer` and Node streams. From 3.0.0, browser, `/inline` and `/wasm` entries support promises and Web Streams without that flag. Browser sync methods still throw. The codec collects the input in memory and emits output on completion. Use it for bounded inputs. A decoder `memlimit` caps both the dictionary and output size. Native threading, custom filter chains, raw WASM pointers and custom WASM loaders are unavailable.
 - **QStash** keeps its publishing, verification and Worker dev server health check. For local development, run the QStash server separately. The Worker cannot launch a binary.
 
@@ -148,7 +163,7 @@ export default defineConfig({
 A custom registry replaces the entire default registry. Omitted sections are empty. To extend the defaults, import `defaultRegistry` from `phinbel/registry` and use `defineRegistry({ ...defaultRegistry, rules: [...defaultRegistry.rules, myRule] })`. You can also import a registry object from a shared package or provide the same data in JSON. `defineRegistry` validates and freezes a copy. The public types are `CompatibilityRule` and `CompatibilityRegistry`.
 
 - Use exact package names, versions and entry paths. Both paths use `/` relative to the same installed package. Paths must be literal, without `./`, `..`, globs or queries. Add `needsBuffer: true` if the implementation requires global `Buffer`. Test custom rules in your Worker.
-- `builtins` selects built-in source transformations by package name, for example `["ssh2", "@upstash/qstash"]`. To keep all shipped integrations, include `...defaultRegistry` as shown above. Shipped package and adapter rules can be copied unchanged, including through JSON.
+- `builtins` selects source transformations and runtime adapters by name, for example `["ssh2", "@upstash/qstash", "node:zlib"]`. To keep all shipped integrations, include `...defaultRegistry` as shown above. Shipped package and adapter rules can be copied unchanged, including through JSON.
 - `unsupported` maps a package name to a reason for all versions. Duplicate rules for the same name, version and entry, chained replacements within a version, or marking a package both supported and unsupported, fail validation.
 - Set `registry: false` to disable automatic replacements and unsupported-package checks. `exclude` and `overrides` still apply, in that order. Use `overrides` for a different package and `phinbel add` to install it. Registry rules only select files already installed.
 
@@ -169,7 +184,7 @@ pnpm exec phinbel build src/worker.ts -o dist/worker.mjs --strict
 ```
 
 - `check` builds the reachable graph in memory, following replacements, without executing the application. Omit the entry to look for `src/index` or `index` in JS or TS. The JSON report includes findings, one importer trail per finding, warnings and errors. If a build fails without a dependency graph, the CLI can make a second pass in memory to recover the trails. The reported diagnostics come from the original build.
-- `build` uses esbuild to write an ES module. By default it leaves Worker APIs and explicit `node:` imports for the runtime. For bare built-in names such as `events`, it first checks installed shims and browser mappings. It does not deploy, inject Wrangler polyfills or change your compatibility flags.
+- `build` uses esbuild to write an ES module. By default it leaves Worker APIs and explicit `node:` imports other than `node:zlib` for the runtime. For bare built-in names such as `events`, it first checks installed shims and browser mappings. It does not deploy, inject Wrangler polyfills or change your compatibility flags.
 - Both accept `--config path/to/file.ts`, `--json` and `--strict`. The flag `--strict` takes precedence over the configured mode for both commands. Exit codes are 0 for success, 1 for a failed check, build or installation and 2 for invalid arguments or configuration.
 
 Set `nodeCompat: false` for a Worker without Node.js compatibility. The CLI rejects static ES imports of unavailable Node built-ins. A CommonJS `require()` or dynamic `import()` fails only when called, so a dependency can catch the error and load a JavaScript fallback. An unconditional call still fails at runtime.

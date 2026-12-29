@@ -1,7 +1,7 @@
 import { isBuiltin } from 'node:module';
 import { isDeepStrictEqual } from 'node:util';
 
-import { rules as shipped, sourceRules } from './rules.js';
+import { rules as shipped, sourceRules, zlibRule } from './rules.js';
 
 /** Custom rule paths are relative to the installed package, with forward slashes. */
 export interface CompatibilityRule {
@@ -28,7 +28,7 @@ export interface CompatibilityRegistry {
 type Registry = Required<Pick<CompatibilityRegistry, 'rules' | 'unsupported'>> &
   Pick<CompatibilityRegistry, 'builtins'>;
 
-const builtinNames = new Set(sourceRules.map((r) => r.name));
+const builtinNames = new Set([...sourceRules.map((r) => r.name), zlibRule.name]);
 const keyOf = ({ name, version, entry }: CompatibilityRule) => name + '@' + version + '/' + entry;
 const shippedRules = new Map(
   shipped.map((rule) => {

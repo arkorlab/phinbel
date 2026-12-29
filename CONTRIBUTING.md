@@ -55,6 +55,9 @@ temporary workspace setup and dev dependencies used only by that fixture.
    When the public API can stay in place, register the affected files in `sourceRules` and
    limit the edits in [src/source-rules.ts](src/source-rules.ts) to those files. Test the
    published sources and all affected entry points in [the release suite](test/releases.mjs).
+   For runtime built-ins without a package version, test the adapter against Node in both
+   directions and verify that a plain Worker can load the bundle. The [zlib suite](test/zlib.test.mjs)
+   also checks native resolution, aliases, disabled imports and explicit externals.
 3. Exercise the replacement in [the local Worker](test/worker.test.mjs). Cover a transitive import
    and cases where the resolver must leave a different version, entry or excluded package alone.
    Add a representative API check to [the release test](test/release-worker.mjs).

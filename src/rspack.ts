@@ -5,6 +5,7 @@ import type { Compiler } from '@rspack/core';
 
 import { createResolver, type Options } from './core.js';
 import { getRegistry, getSourceRules } from './registry.js';
+import { zlibRule } from './rules.js';
 import { sourceLoader } from './webpack.js';
 
 type Resolver = ReturnType<typeof createResolver>;
@@ -22,6 +23,7 @@ export function applyRspack(compiler: Compiler, resolver: Resolver, options: Opt
   if (getSourceRules(registry).length) compiler.options.module.rules.unshift(sourceLoader(options));
   const sources = new Set(
     [
+      ...zlibRule.sources,
       ...Object.keys(options.overrides ?? {}),
       ...rules.map((rule) => rule.name),
       ...Object.keys(unsupported),

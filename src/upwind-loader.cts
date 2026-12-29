@@ -14,7 +14,12 @@ interface LoaderContext {
   addDependency?(file: string): void;
   addMissingDependency?(file: string): void;
   getResolve?(options: object): (dir: string, name: string) => Promise<string | false>;
-  getOptions(): { phinbel: string; cacheComponents?: boolean; resolveExtensions?: string[] };
+  getOptions(): {
+    phinbel: string;
+    builtinImports?: boolean;
+    cacheComponents?: boolean;
+    resolveExtensions?: string[];
+  };
 }
 
 type Entry = { kind: 'require' } | { kind: 'import'; names: string[]; all: boolean };
@@ -64,7 +69,7 @@ function rewrite(
   contents: string,
   resolveRoot: ReturnType<NonNullable<LoaderContext['getResolve']>> | undefined,
 ) {
-  const { phinbel, cacheComponents, resolveExtensions } = this.getOptions();
+  const { phinbel, cacheComponents, resolveExtensions, builtinImports } = this.getOptions();
   const options: unknown = JSON.parse(phinbel);
   core.validateOptions(options);
   // Only analyze selected package roots. The glob also covers subpaths.
@@ -76,6 +81,11 @@ function rewrite(
   const dependencies = { fileDependencies: files, missingDependencies: missing };
   let client: boolean | undefined;
   const skip = () => (client ??= boundary.isClientEntry(this.resourcePath, contents));
+  if (builtinImports) {
+    if (skip()) return contents;
+    const replace = require('./upwind-imports.cjs') as typeof import('./upwind-imports.cjs');
+    return replace(this.resourcePath, contents, resolver, resolveRoot);
+  }
   const replacement = resolver.resolveEntry(this.resourcePath, () => inspect().kind, {
     dependencies,
     cacheComponents,

@@ -1,0 +1,82 @@
+import fs = require('node:fs');
+import path = require('node:path');
+import traverse = require('@babel/traverse');
+import core = require('./core.js');
+import boundary = require('./next-boundary.js');
+
+type Resolve = (dir: string, name: string) => Promise<string | false>;
+
+// The content filter is a fast preselection. Only redirect actual imports,
+// leaving unrelated strings, types and locally defined require functions alone.
+async function replace(
+  file: string,
+  contents: string,
+  resolver: ReturnType<typeof core.createResolver>,
+  resolve?: Resolve,
+) {
+  const imports: { start: number; end: number; source: string }[] = [];
+  const tree = boundary.parseModule(file, contents);
+  traverse.default(tree, {
+    'StringLiteral|TemplateLiteral'({ node, parent, scope, parentPath }) {
+      const source =
+        node.type === 'StringLiteral'
+          ? node.value
+          : node.type === 'TemplateLiteral' && !node.expressions.length
+            ? node.quasis[0].value.cooked
+            : undefined;
+      if (!source || !resolver.has(source) || node.start == null || node.end == null) return;
+      switch (parent.type) {
+        case 'ImportDeclaration':
+          if (parent.importKind === 'type') return;
+          break;
+        case 'ExportNamedDeclaration':
+        case 'ExportAllDeclaration':
+          if (parent.exportKind === 'type') return;
+          break;
+        case 'ImportExpression':
+          if (parent.source !== node) return;
+          break;
+        case 'TSExternalModuleReference':
+          if (
+            parentPath?.parent.type === 'TSImportEqualsDeclaration' &&
+            parentPath.parent.importKind === 'type'
+          )
+            return;
+          break;
+        case 'CallExpression':
+          if (
+            parent.callee.type !== 'Identifier' ||
+            parent.callee.name !== 'require' ||
+            parent.arguments.length !== 1 ||
+            scope.getBinding('require')
+          )
+            return;
+          break;
+        default:
+          return;
+      }
+      imports.push({ start: node.start, end: node.end, source });
+    },
+  });
+
+  const dir = path.dirname(file);
+  // An installed package can provide a bare zlib shim. Turbopack returns
+  // the project directory for some external modules, so verify actual files.
+  let shim = false;
+  if (resolve && imports.some(({ source }) => source === 'zlib')) {
+    const original = await resolve(dir, 'zlib').catch(() => undefined);
+    shim =
+      original === false ||
+      Boolean(original && fs.statSync(original, { throwIfNoEntry: false })?.isFile());
+  }
+  for (const { start, end, source } of imports.reverse()) {
+    if (source === 'zlib' && shim) continue;
+    const target = resolver.resolve(source, file, null);
+    if (!target) continue;
+    const request = './' + path.relative(dir, target).split(path.sep).join('/');
+    contents = contents.slice(0, start) + JSON.stringify(request) + contents.slice(end);
+  }
+  return contents;
+}
+
+export = replace;

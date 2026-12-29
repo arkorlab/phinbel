@@ -4,6 +4,13 @@ strictPeerDependencies: true
 # The optional adapter peer on the registry predates Upwind plugins.
 autoInstallPeers: false
 
+# The browser stream implementation is bundled with Phinbel. Its private
+# shims must not satisfy bare Node imports in unrelated test dependencies.
+hoistPattern:
+  - '*'
+  - '!buffer'
+  - '!process'
+
 # The fixtures use the JS fallbacks. esbuild and workerd resolve their
 # platform binaries from optional dependencies without postinstall scripts.
 allowBuilds:

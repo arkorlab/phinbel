@@ -4,8 +4,9 @@ import { createUnplugin } from 'unplugin';
 
 import { loadOptions, type PluginOptions } from './config.js';
 import { createResolver } from './core.js';
-import { browserDisabled } from './esbuild-browser.js';
+import { browserDisabled, browserProbe } from './esbuild-browser.js';
 import { applyRspack } from './rspack.js';
+import { zlibRule } from './rules.js';
 import { sourceFilter } from './source-rules.js';
 import { webpackHooks } from './webpack.js';
 
@@ -23,6 +24,15 @@ export {
 
 // Rollup-compatible hosts expose this.resolve; unplugin's common context does not.
 interface RollupContext {
+  environment?: {
+    config: {
+      resolve: {
+        conditions?: string[];
+        external?: true | string[];
+        builtins?: (string | RegExp)[];
+      };
+    };
+  };
   resolve: (
     source: string,
     importer: string,
@@ -30,6 +40,8 @@ interface RollupContext {
   ) => Promise<{
     id: string;
     external?: boolean;
+    resolvedBy?: string;
+    moduleSideEffects?: boolean | 'no-treeshake';
     meta?: { commonjs?: { resolved?: { id?: string } } };
   } | null>;
 }
@@ -82,16 +94,16 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
             });
             if (contents !== undefined) return { contents, loader: 'js', watchFiles: [...files] };
           });
-          const probe = Symbol('phinbel');
           build.onResolve({ filter: /^[\w@-]/ }, async (args) => {
-            if (!args.importer || args.pluginData === probe || !resolver.has(args.path)) return;
+            if (!args.importer || args.pluginData === browserProbe || !resolver.has(args.path))
+              return;
             const original = await build.resolve(args.path, {
               kind: args.kind,
               resolveDir: args.resolveDir,
               importer: args.importer,
               namespace: args.namespace,
               with: args.with,
-              pluginData: probe,
+              pluginData: browserProbe,
             });
             if (original.external || original.suffix) return;
             if (!original.errors.length && original.namespace !== 'file') return;
@@ -169,7 +181,7 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
       return result;
     },
     async resolveId(source, importer, context) {
-      const { resolver } = (state ??= initialize());
+      const { resolver, options: settings } = (state ??= initialize());
       if (!importer) return;
       const host = this as unknown as RollupContext;
       const edge = (context ?? {}) as ResolveEdge;
@@ -194,6 +206,24 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
       if (!('resolve' in this)) return resolver.resolve(source, importer);
       // Rolldown reports kind directly. Rollup's CommonJS plugin supplies a custom flag.
       const kind = edge.kind === 'require-call' || node?.isRequire ? 'require' : undefined;
+      const vite =
+        meta.framework === 'vite' && zlibRule.sources.includes(source)
+          ? host.environment?.config.resolve
+          : undefined;
+      if (vite?.external === true || vite?.external?.includes(source)) return;
+      const portable =
+        vite?.conditions?.includes('workerd') &&
+        !vite.builtins?.some((name) =>
+          typeof name === 'string' ? name === source : name.test(source),
+        );
+      // Cloudflare Vite registers a warning and externalizes the import even
+      // on a probe when Node support is off. Its environment already lists the
+      // built-ins workerd will provide. Vite applies project aliases first.
+      if (
+        portable &&
+        vite?.builtins?.some((id) => typeof id === 'string' && id.startsWith('cloudflare:'))
+      )
+        return resolver.resolve(source, importer, null, kind);
       const probe = { source, importer, handled: false };
       const options = { ...context, skipSelf: true };
       const original = await host.resolve(
@@ -203,7 +233,31 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
           ? { ...options, custom: { ...edge.custom, [rollupProbe]: probe } }
           : options,
       );
-      if (original?.external) return;
+      if (original?.external) {
+        if (original.id !== source || !zlibRule.sources.includes(source)) return;
+        // Vite SSR and node-resolve externalize Node built-ins by default.
+        // Cloudflare's Vite environment lists the ones supplied by workerd.
+        // Keep explicit externals and redirects owned by other plugins.
+        if (meta.framework === 'rollup') {
+          if (original.resolvedBy !== 'rollup') return;
+          // node-resolve returns false for built-ins, just like a project
+          // external. Recheck with its built-in decision already supplied.
+          const checked = await host.resolve(source, importer, {
+            ...options,
+            custom: { ...edge.custom, 'node-resolve': { ...node, resolved: { id: source } } },
+          });
+          if (!checked || checked.external || checked.id !== source) return;
+          return resolver.resolve(source, importer, null, kind);
+        }
+        // Rolldown alone doesn't externalize built-ins for a Worker. Vite
+        // marks its own built-ins as side-effect-free, unlike a project
+        // plugin returning an external module.
+        if (!vite || original.moduleSideEffects === true) return;
+        if (original.resolvedBy && original.resolvedBy !== 'rollup') return;
+        if (settings.nodeCompat === false || portable)
+          return resolver.resolve(source, importer, null, kind);
+        return;
+      }
       if (probe.handled) return original;
       if (!original) return resolver.resolve(source, importer, null, kind);
       // @rollup/plugin-commonjs can return a virtual import proxy. Its

@@ -9,6 +9,7 @@ import { loadOptions } from './config.js';
 import { validateOptions, type Options } from './core.js';
 import { isClientEntry } from './next-boundary.js';
 import { getRegistry, getSourceRules } from './registry.js';
+import { zlibRule } from './rules.js';
 import { webpackHooks } from './webpack.js';
 
 type NextBuildConfig = Parameters<NonNullable<UpwindPlugin['modifyConfig']>>[0];
@@ -94,6 +95,41 @@ function installTurbopack(
     const glob = `**/node_modules/${entry}`;
     // Leave an existing rule for exactly this file in charge.
     merged[glob] ??= { condition: { all: ['production', { not: 'browser' }] }, loaders };
+  }
+  // Built-ins have no on-disk entry to load. Inspect only candidate importers
+  // in Edge routes, and Node routes explicitly targeting a non-Node Worker.
+  if (registry.builtins?.includes(zlibRule.name) && options.nodeCompat !== true) {
+    const exclude = zlibRule.sources.filter(
+      (id) =>
+        options.exclude?.includes(id) ||
+        config.serverExternalPackages?.includes(id) ||
+        config.turbopack?.resolveAlias?.[id] !== undefined,
+    );
+    if (exclude.length < zlibRule.sources.length) {
+      const target =
+        options.nodeCompat === false ? { not: 'browser' as const } : ('edge-light' as const);
+      const settings: Options = {
+        mode: options.mode,
+        exclude,
+        registry: { builtins: [zlibRule.name] },
+      };
+      merged['*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}'] ??= {
+        condition: {
+          all: [
+            'production',
+            target,
+            { not: { path: '**/node_modules/next/**' } },
+            { content: /["'`](?:node:)?zlib["'`]/ },
+          ],
+        },
+        loaders: [
+          {
+            loader: loaders[0].loader,
+            options: { phinbel: JSON.stringify(settings), builtinImports: true },
+          },
+        ],
+      };
+    }
   }
   config.turbopack = { ...config.turbopack, rules: merged };
 }

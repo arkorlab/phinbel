@@ -165,6 +165,11 @@ export function rewriteSource(
       );
     case 'lib/protocol/constants.js':
       return code.replace(/try \{\s*cpuInfo = require\('cpu-features'\)\(\);\s*\} catch \{\}/, '');
+    case 'lib/protocol/zlib.js':
+      return code.replace(
+        'const ZlibHandle = createInflate()._handle.constructor;',
+        () => 'const ZlibHandle = require(' + adapterRequest(file, 'ssh2-zlib.cjs') + ');',
+      );
     case 'lib/protocol/crypto.js':
       return crypto(code, file);
     case 'lib/SFTP/Stats.js':

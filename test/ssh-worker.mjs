@@ -23,24 +23,27 @@ export default {
   async fetch() {
     const hostKey = utils.generateKeyPairSync('ed25519').private;
     const publicKey = utils.parseKey(hostKey).getPublicSSH();
-    const server = new Server({ hostKeys: [hostKey] }, (connection) => {
-      connection.on('authentication', (request) => {
-        if (request.method === 'none') request.accept();
-        else request.reject();
-      });
-      connection.on('session', (accept) => {
-        accept().on('sftp', (acceptSftp) => {
-          const sftp = acceptSftp();
-          sftp.on('REALPATH', (id, path) => {
-            const filename = '/fixture/' + path;
-            sftp.name(id, [{ filename, longname: filename, attrs: {} }]);
+    const server = new Server(
+      { hostKeys: [hostKey], algorithms: { compress: ['zlib', 'zlib@openssh.com'] } },
+      (connection) => {
+        connection.on('authentication', (request) => {
+          if (request.method === 'none') request.accept();
+          else request.reject();
+        });
+        connection.on('session', (accept) => {
+          accept().on('sftp', (acceptSftp) => {
+            const sftp = acceptSftp();
+            sftp.on('REALPATH', (id, path) => {
+              const filename = '/fixture/' + path;
+              sftp.name(id, [{ filename, longname: filename, attrs: {} }]);
+            });
           });
         });
-      });
-    });
+      },
+    );
 
     const sockets = [];
-    function options() {
+    function options(compress) {
       const left = new Socket();
       const right = new Socket();
       left.peer = right;
@@ -49,6 +52,7 @@ export default {
       server.injectSocket(right);
       return {
         sock: left,
+        algorithms: { compress: [compress] },
         username: 'fixture',
         readyTimeout: 5000,
         hostVerifier: (key) => key.equals(publicKey),
@@ -58,10 +62,10 @@ export default {
     const ftp = new SftpClient();
     const ssh = new NodeSSH();
     try {
-      await ftp.connect(options());
+      await ftp.connect(options('zlib'));
       // Exercise packets after authentication, when ssh2 refreshes its keepalive timer.
       const path = await ftp.realPath('sample.txt');
-      await ssh.connect(options());
+      await ssh.connect(options('zlib@openssh.com'));
       const channel = await ssh.requestSFTP();
       channel.end();
       return Response.json([

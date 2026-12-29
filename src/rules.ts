@@ -4,6 +4,14 @@ function patches(minor: string, first: number, last: number) {
   return Array.from({ length: last - first + 1 }, (_, i) => minor + '.' + (first + i));
 }
 
+// Both spellings refer to a runtime module with no npm version or entry file.
+export const zlibRule = {
+  name: 'node:zlib',
+  sources: ['node:zlib', 'zlib'],
+  replacement: 'adapters/zlib/index.js',
+  reason: 'Use the portable compression adapter when the target does not provide node:zlib.',
+};
+
 // These packages have usable public APIs, but individual files load native
 // code or development-only modules. Preserve their original entry points.
 interface SourceRule {
@@ -108,6 +116,7 @@ export const sourceRules: readonly SourceRule[] = [
       'lib/server.js',
       'lib/protocol/constants.js',
       'lib/protocol/crypto.js',
+      'lib/protocol/zlib.js',
       'lib/protocol/node-fs-compat.js',
     ],
   },

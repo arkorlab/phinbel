@@ -5,6 +5,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve as absolute, sep
 import enhancedResolve from 'enhanced-resolve';
 
 import { getRegistry, getSourceRules, type CompatibilityRegistry } from './registry.js';
+import { zlibRule } from './rules.js';
 import { rewriteSource, sourceFilter } from './source-rules.js';
 
 export { sourceRules } from './rules.js';
@@ -30,8 +31,9 @@ export interface Options {
 export interface Finding {
   source: string;
   importer: string;
-  /** Absent when only the explicit replacement resolves for this target. */
+  /** Absent for built-ins or when only the replacement resolves for this target. */
   resolved?: string;
+  /** Exact package version, 'unknown', or 'builtin' for runtime modules. */
   version: string;
   action: 'replace' | 'unsupported' | 'skip';
   reason: string;
@@ -263,7 +265,12 @@ export function createResolver(options: Options = {}) {
   const unsupported = new Map(Object.entries(reasons));
   const root = absolute(options.root ?? process.cwd());
   const overrides = new Map(Object.entries(options.overrides ?? {}));
+  const builtins =
+    options.nodeCompat !== true && registry.builtins?.includes(zlibRule.name)
+      ? zlibRule.sources
+      : [];
   const names = new Set([
+    ...builtins,
     ...rules.map((rule) => rule.name),
     ...sourceRules.map((rule) => rule.name),
     ...unsupported.keys(),
@@ -401,7 +408,7 @@ export function createResolver(options: Options = {}) {
   }
 
   // null means the host failed to resolve this import under Worker conditions.
-  // Only a project mapping can redirect a request without a verified original.
+  // Built-ins and explicit overrides can resolve without a package on disk.
   function resolve(
     source: string,
     importer: string,
@@ -410,6 +417,24 @@ export function createResolver(options: Options = {}) {
     dependencies?: enhancedResolve.ResolveContext,
   ) {
     if (!has(source)) return;
+    if (builtins.includes(source)) {
+      // Respect shims, virtual modules and browser mappings selected by the host.
+      if (resolved != null && !builtins.includes(resolved)) return;
+      const replacement = join(import.meta.dirname, zlibRule.replacement);
+      dependencies?.fileDependencies?.add(replacement);
+      if (
+        notify({
+          source,
+          importer,
+          version: 'builtin',
+          action: 'replace',
+          reason: zlibRule.reason,
+          replacement,
+        })
+      )
+        return replacement;
+      return;
+    }
     const file =
       resolved === undefined && isAbsolute(importer) ? lookup(source, importer) : resolved;
     if (!file) {
@@ -431,7 +456,7 @@ export function createResolver(options: Options = {}) {
   function resolveEntry(file: string, kind?: EntryKind, context: EntryContext = {}) {
     if (!names.size || !fileId(file)) return;
     const pkg = packageAt(file, context.dependencies);
-    if (!pkg || !has(pkg.source)) return;
+    if (!pkg || !has(pkg.source) || builtins.includes(pkg.source)) return;
     const select = () => {
       if (context.skip?.()) return;
       return decide(pkg.source, file, file, pkg, kind, context.dependencies);

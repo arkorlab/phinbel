@@ -198,7 +198,7 @@ const builds = {
       root: dirname(entry),
       configFile: false,
       logLevel: 'error',
-      ssr: { noExternal: true, resolve: { conditions: ['workerd'] } },
+      ssr: { target: 'webworker', noExternal: true, resolve: { conditions: ['workerd'] } },
       build: {
         ssr: entry,
         write: false,
@@ -254,6 +254,87 @@ const builds = {
     return readFile(join(root, 'rsbuild/worker.js'), 'utf8');
   },
 };
+
+test('Worker builds can load node:zlib and bare zlib without a global Buffer', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const entry = join(root, 'worker.mjs');
+  await writeFile(
+    entry,
+    `
+    import zlib, { gzipSync } from 'node:zlib'
+    import { gunzipSync } from 'zlib'
+    globalThis.result = [gunzipSync(gzipSync('worker')).toString(), zlib.crc32('123456789'), typeof Buffer]
+  `,
+  );
+  for (const [name, build] of Object.entries(builds)) {
+    await t.test(name, async () => {
+      const findings = [];
+      const code = await build(entry, {
+        onFinding: (f) => findings.push(f.source),
+      });
+      assert.ok(
+        findings.includes('node:zlib') && findings.includes('zlib'),
+        JSON.stringify(findings),
+      );
+      const context = {
+        TextEncoder,
+        TextDecoder,
+        queueMicrotask,
+        setTimeout,
+        clearTimeout,
+        atob,
+        navigator,
+        AbortController,
+        AbortSignal,
+      };
+      runInNewContext(code, context);
+      assert.deepEqual([...context.result], ['worker', 0xcbf43926, 'undefined']);
+    });
+  }
+});
+
+test('Rollup, Rolldown and Vite preserve zlib externals chosen by the project and other plugins', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const input = join(root, 'worker.mjs');
+  await writeFile(input, "export {gzipSync} from 'node:zlib'");
+  for (const decision of [false, { id: 'node:zlib', external: true }, undefined]) {
+    const findings = [];
+    const options = { nodeCompat: false, onFinding: (f) => findings.push(f) };
+    const external = decision === undefined ? ['node:zlib'] : [];
+    const project = {
+      name: 'project',
+      enforce: 'pre',
+      resolveId(id) {
+        if (id === 'node:zlib') return decision;
+      },
+    };
+    for (const build of [rollup, rolldown]) {
+      const plugins =
+        build === rollup
+          ? [rollupPlugin(options), project, nodeResolve(), commonjs()]
+          : [rolldownPlugin(options), project];
+      const bundle = await build({ input, external, plugins });
+      try {
+        const { output } = await bundle.generate({ format: 'esm' });
+        assert.deepEqual(output[0].imports, ['node:zlib']);
+      } finally {
+        await bundle.close();
+      }
+    }
+    const { output } = await vite({
+      root,
+      configFile: false,
+      logLevel: 'error',
+      plugins: [vitePlugin(options), project],
+      ssr: { target: 'webworker', noExternal: true, resolve: { conditions: ['workerd'] } },
+      build: { ssr: input, write: false, rolldownOptions: { external } },
+    });
+    assert.deepEqual(output[0].imports, ['node:zlib']);
+    assert.deepEqual(findings, []);
+  }
+});
 
 test('bundler subpaths expose the same no-argument default and named factory', async () => {
   for (const name of Object.keys(builds)) {

@@ -119,7 +119,7 @@ test('both ssh2 module shapes authenticate the exact header and payload slices',
   }
 });
 
-test('workerd negotiates local SSH and opens SFTP with both client wrappers', async (t) => {
+test('workerd negotiates immediate and delayed SSH compression and opens SFTP', async (t) => {
   const { code, findings } = await build(t, "export {default} from '../ssh-worker.mjs'");
   for (const name of ['ssh2', 'ssh2-streams', 'ssh2-sftp-client'])
     assert.ok(
@@ -128,9 +128,10 @@ test('workerd negotiates local SSH and opens SFTP with both client wrappers', as
       ),
       name,
     );
+  assert.ok(findings.some((f) => f.source === 'ssh2' && f.resolved.endsWith('zlib.js')));
   assert.doesNotMatch(
     code,
-    /sshcrypto\.node|cpufeatures\.node|node:child_process|WebAssembly\.instantiate|new Function\(/,
+    /createInflate\(\)\._handle|sshcrypto\.node|cpufeatures\.node|node:child_process|WebAssembly\.instantiate|new Function\(/,
   );
   assert.deepEqual(await request(code), {
     status: 200,

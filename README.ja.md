@@ -20,7 +20,7 @@ pnpm exec phinbel check src/worker.ts --json
 pnpm exec phinbel build src/worker.ts -o dist/worker.mjs --strict
 ```
 
-`check` はアプリを実行せずに、置換後の依存関係をメモリー上で解析します。`build` は ES モジュールを生成します。どちらも作業ディレクトリーの設定を自動で読み込みます。`--strict` を指定すると設定ファイルのモードより優先されます。CLI は `events` などの組み込みモジュール名について、インストール済みの互換パッケージと `browser` 設定を先に確認します。既定では明示的な `node:` の読み込みを実行環境に委ねます。デプロイは行いません。
+`check` はアプリを実行せずに、置換後の依存関係をメモリー上で解析します。`build` は ES モジュールを生成します。どちらも作業ディレクトリーの設定を自動で読み込みます。`--strict` を指定すると設定ファイルのモードより優先されます。CLI は `events` などの組み込みモジュール名について、インストール済みの互換パッケージと `browser` 設定を先に確認します。既定では `node:zlib` を除き、明示的な `node:` の読み込みを実行環境に委ねます。デプロイは行いません。
 
 Node.js 互換性のない Worker には `nodeCompat: false` を指定します。使えない Node.js 組み込みモジュールの静的な ES インポートは CLI がビルド時にエラーにします。`require()` や動的な `import()` は呼び出したときに失敗するため、依存ライブラリーがエラーを捕捉して JavaScript 実装に切り替えられます。
 
@@ -99,6 +99,21 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 
 `bcrypt`、`better-sqlite3`、`sharp` は要確認として報告します。未登録のパッケージはそのまま通します。実際に Worker にリクエストを送り、利用する API の動作を確認してください。
 
+### `node:zlib` による圧縮と展開
+
+既存の `node:zlib` と `zlib` の読み込みをそのまま使えます。CLI と Worker 向けバンドラーでは、`nodejs_compat` やグローバルの `Buffer` がなくても、同梱の JavaScript アダプターが動きます。依存パッケージ内の静的な `import`、文字列リテラルによる動的な `import()`、CommonJS の `require()` も対象です。
+
+```ts
+import { gzipSync, gunzipSync } from 'node:zlib';
+
+const message = gunzipSync(gzipSync('hello'), { maxOutputLength: 1024 }).toString();
+```
+
+- gzip、DEFLATE（zlib 形式と raw 形式）、形式を自動判別する `unzip`、Brotli、Zstandard で同期 API、コールバック、Transform ストリームを使えます。`crc32`、`codes`、`constants` も提供します。名前付きインポートを使うと、バンドラーが使わないコーデックを除外できます。
+- CLI は既定でアダプターを使います。Cloudflare Vite は実行環境に組み込み実装があればそれを使います。Upwind では既定で Edge ルートにアダプターを適用し、通常の Node.js ルートでは組み込み実装を維持します。実行環境に任せる場合は `nodeCompat: true`、Node.js 組み込みモジュールを使えない場合は `nodeCompat: false` を指定できます。明示的な外部化、既存の互換実装、プロジェクトのエイリアスを優先します。両方の名前を対象外にするには `exclude: ['node:zlib', 'zlib']` を指定します。
+- JavaScript 版は Worker のスレッド上で処理します。Brotli と Zstandard の展開では入力全体を、Zstandard の圧縮では明示的なフラッシュまたはストリームの終了までの入力をメモリーに保持します。入力サイズを制限し、一括処理では `maxOutputLength` を指定してください。圧縮後のバイト列は Node.js と異なる場合があります。高度な圧縮パラメーター、ネイティブのフラッシュ動作、処理途中の `params()` による変更が必要な場合は `nodejs_compat` と `nodeCompat: true` を指定して実行環境の公開 API を使います。この場合も Workers では Node.js 内部のハンドルを利用できません。
+- 組み込みモジュールのため、CLI と `onFinding` は `version: 'builtin'` と置換先の `replacement` を返し、`resolved` は省略します。独自レジストリーでは `{ builtins: ['node:zlib'] }` でこのアダプターだけを有効にできます。
+
 ### SSH、XZ、QStash
 
 `phinbel()` または CLI を使えば、次のパッケージにも追加設定なしで対応します。バンドラーが読み込んだ検証済みのファイルだけをメモリー上で書き換えます。インストール済みのファイルや、他のパッケージからの `fs`、`child_process`、`cpu-features`、`node-gyp-build` の読み込みには影響しません。
@@ -111,7 +126,7 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 | `node-liblzma`     | 0.4.1-rc4〜5.2.0   | 各版の JavaScript API を維持し、ネイティブ実装や WebAssembly を同梱の XZ コーデックに置き換えます。      |
 | `@upstash/qstash`  | 2.11.0〜2.13.0     | 共有 ESM チャンクを含め、ローカル開発サーバー用の `import($("fs"))` などの動的な読み込みを取り除きます。 |
 
-- **SSH** には `nodejs_compat` が必要です。`node-ssh` が内部で使う `ssh2` にも適用します。ローカルの Worker でメモリー上のストリームを使い、両クライアントの SFTP 接続を検証しています。認証後のキープアライブには `node:timers` を使います。実際に利用できる接続先と暗号方式は Workers の TCP と暗号 API によります。Windows のエージェント用の実行ファイルは起動できません。
+- **SSH** には `nodejs_compat` が必要です。`node-ssh` が内部で使う `ssh2` にも適用します。`ssh2` 1.0.0〜2.0.0 が圧縮パケットを処理するときに呼び出す zlib の内部 API も置換します。ローカルの Worker でメモリー上のストリームを使い、即時圧縮の `zlib` と認証後に圧縮を始める `zlib@openssh.com` の両方で SFTP 接続を検証しています。認証後のキープアライブには `node:timers` を使います。実際に利用できる接続先と暗号方式は Workers の TCP と暗号 API によります。Windows のエージェント用の実行ファイルは起動できません。
 - **XZ** は XZ/LZMA2 のバッファー処理、コールバック、ストリームに対応します。Node.js 向けは `Buffer` と Node.js のストリームを使うため `nodejs_compat` が必要です。3.0.0 以降のブラウザー向け、`/inline`、`/wasm` では互換フラグなしで Promise と Web Streams が使えます。ブラウザー向けの同期 API は元の仕様どおり例外になります。入力全体をメモリーに保持し、処理の終了時に出力するため、データ量を制限してください。展開時の `memlimit` は辞書と出力サイズの両方に適用します。ネイティブの並列処理、独自のフィルター列、WASM のポインターや独自ローダーは使えません。
 - **QStash** はメッセージの送信、検証、Worker からの開発サーバーの疎通確認を維持します。開発サーバーのバイナリーは Worker から起動できないため、別途起動してください。
 
@@ -166,7 +181,7 @@ export default defineConfig({
 独自のレジストリーを指定すると、組み込みのレジストリー全体が入れ替わり、省略した項目は空になります。組み込みルールを残して追加する場合は `phinbel/registry` から `defaultRegistry` をインポートし、`defineRegistry({ ...defaultRegistry, rules: [...defaultRegistry.rules, myRule] })` と書きます。共有パッケージからオブジェクトを読み込む方法や、同じ構造の JSON も使えます。`defineRegistry` はデータを検証し、変更できないコピーを返します。型は `CompatibilityRegistry` と `CompatibilityRule` を公開しています。
 
 - パッケージ名、バージョン、エントリーは完全一致で指定します。両方のパスは同じパッケージ内の相対パスで、区切りは `/` です。`./`、`..`、glob、クエリは使えません。グローバルの `Buffer` が必要な場合は `needsBuffer: true` を指定します。独自のルールは対象の Worker で動作を確認してください。
-- `builtins` では `["ssh2", "@upstash/qstash"]` のようにパッケージ名で組み込みのソース変換を選べます。すべて残す場合は上の例のように `...defaultRegistry` を指定します。同梱の互換パッケージやアダプターのルールは、内容を変えずに JSON で受け渡すこともできます。
+- `builtins` では `["ssh2", "@upstash/qstash", "node:zlib"]` のように名前でソース変換や組み込みモジュールのアダプターを選べます。すべて残す場合は上の例のように `...defaultRegistry` を指定します。同梱の互換パッケージやアダプターのルールは、内容を変えずに JSON で受け渡すこともできます。
 - `unsupported` には、すべてのバージョンを非対応とするパッケージ名と理由を指定します。名前・バージョン・エントリーが同じルールの重複や、同じバージョンで置換を連鎖させるルール、同一パッケージを `rules` と `unsupported` の両方に登録するとエラーになります。
 - `registry: false` で自動置換と非対応パッケージの検出を無効化できます。`exclude` と `overrides` は引き続き有効です。別のパッケージを使う場合は `overrides` を指定して `phinbel add` で追加します。レジストリーが選ぶのはインストール済みのファイルだけです。
 

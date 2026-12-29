@@ -21,6 +21,21 @@ async function exercise(name, version, entry, api) {
   const data = Bytes.from(encoder.encode('123456789'));
   switch (name) {
     case 'ssh2': {
+      if (entry === 'lib/protocol/zlib.js') {
+        const reader = new api.ZlibPacketReader();
+        const writer = new api.ZlibPacketWriter({
+          _cipher: { allocPacket: (size) => Buffer.alloc(size + 5) },
+        });
+        // Keep the compression dictionary across packets. Include data larger
+        // than ssh2's output buffer so the reader has to drain it twice.
+        for (const packet of [data, Buffer.alloc(33000, 65), data]) {
+          const payload = writer.finalize(packet).subarray(5);
+          equal(reader.read(payload).equals(packet), true);
+        }
+        writer.cleanup();
+        reader.cleanup();
+        break;
+      }
       const Client = api.Client ?? api;
       equal(typeof new Client().connect, 'function');
       break;

@@ -3,6 +3,10 @@ import { basename, dirname, join, relative, sep } from 'node:path';
 
 import type { BuildOptions, OnResolveArgs } from 'esbuild';
 
+// Probe the browser resolver without re-entering either Phinbel or the
+// CLI's native/optional built-in bridge.
+export const browserProbe = Symbol('phinbel-browser-resolution');
+
 const extensions = ['.tsx', '.ts', '.jsx', '.js', '.css', '.json'];
 
 // build.resolve() omits esbuild's disabled flag when the package exists.

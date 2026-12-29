@@ -220,6 +220,8 @@ test('the published SSH, XZ and QStash files can be bundled and used in workerd'
             : name === '@upstash/qstash'
               ? [manifest.main, manifest.module]
               : [manifest.main];
+        if (name === 'ssh2' && row.entries.includes('lib/protocol/zlib.js'))
+          entries.push('lib/protocol/zlib.js');
         for (const entry of entries) {
           const info = JSON.stringify({ name, version, entry });
           const id = JSON.stringify(join(dir, entry));
