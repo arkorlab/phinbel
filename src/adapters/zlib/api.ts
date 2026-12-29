@@ -1,6 +1,7 @@
 import type { TransformCallback } from 'node:stream';
 
 import crc from 'crc-32';
+import castagnoli from 'crc-32/crc32c.js';
 
 import {
   Bytes,
@@ -21,10 +22,18 @@ import { Buffer as StreamBuffer, Transform } from './stream.js';
 
 export * from './constants.js';
 
-export function crc32(data: string | ArrayBufferView, value = 0) {
+function checksum(fn: typeof crc.buf, data: string | ArrayBufferView, value: number) {
   if (typeof data !== 'string' && !ArrayBuffer.isView(data))
     throw invalid('Expected a string or ArrayBuffer view');
-  return crc.buf(bytes(data), range('value', value, 0, 0xffffffff)) >>> 0;
+  return fn(bytes(data), range('value', value, 0, 0xffffffff)) >>> 0;
+}
+
+export function crc32(data: string | ArrayBufferView, value = 0) {
+  return checksum(crc.buf, data, value);
+}
+
+export function crc32c(data: string | ArrayBufferView, value = 0) {
+  return checksum(castagnoli.buf, data, value);
 }
 
 const operation = Symbol('flush');

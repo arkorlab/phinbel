@@ -4,10 +4,10 @@ import zlib from 'node:zlib';
 import { build } from 'esbuild';
 
 // Snapshot Node's public numeric tables at pack time. No node: imports or
-// runtime lookup in Workers. CommonJS consumers also use the old Z_* names.
+// runtime lookup in Workers. CommonJS also exposes non-enumerable constants.
 const dir = 'dist/adapters/zlib/';
 const { Z_MAX_CHUNK, ...constants } = zlib.constants;
-const legacy = Object.keys(zlib.constants).filter((key) => key.startsWith('Z_'));
+const legacy = Object.keys(zlib.constants).filter((key) => Object.hasOwn(zlib, key));
 await writeFile(
   dir + 'constants.js',
   [

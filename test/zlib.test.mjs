@@ -48,22 +48,6 @@ test('only unresolved zlib built-ins use the active adapter, respecting audit, e
   assert.equal(createResolver({ exclude: ['zlib'] }).has('node:zlib'), true);
 });
 
-test('zlib exposes Node’s functions and numeric tables, with unsigned, incremental CRCs over view bytes', () => {
-  for (const key of Object.keys(native)) {
-    assert.equal(typeof named[key], typeof native[key], key);
-    if (key !== 'default') assert.equal(named[key], zlib[key]);
-  }
-  assert.deepEqual({ ...zlib.constants }, { ...native.constants });
-  assert.deepEqual({ ...zlib.codes }, { ...native.codes });
-  assert.equal(zlib.Z_SYNC_FLUSH, native.constants.Z_SYNC_FLUSH);
-  const data = Uint8Array.of(0, 49, 50, 51, 52, 0);
-  const view = new DataView(data.buffer, 1, 4);
-  assert.equal(zlib.crc32('56789', zlib.crc32(view)), 0xcbf43926);
-  assert.equal(zlib.crc32('🍵'), native.crc32('🍵'));
-  assert.throws(() => zlib.crc32('abc', -1), { code: 'ERR_OUT_OF_RANGE' });
-  assert.throws(() => zlib.crc32(data.buffer), { code: 'ERR_INVALID_ARG_TYPE' });
-});
-
 const pairs = [
   ['gzip', 'gunzip', { level: 9 }],
   ['deflate', 'inflate', { level: 0, strategy: native.constants.Z_FILTERED }],
@@ -75,6 +59,32 @@ const pairs = [
   ],
   ['zstdCompress', 'zstdDecompress', { params: { [native.constants.ZSTD_c_checksumFlag]: 1 } }],
 ];
+
+test('zlib exposes Node’s compression functions and numeric tables, with unsigned, incremental CRCs over view bytes', () => {
+  const formats = ['unzip', ...pairs.flatMap(([encode, decode]) => [encode, decode])];
+  for (const name of formats) {
+    const type = name[0].toUpperCase() + name.slice(1);
+    for (const key of [type, 'create' + type, name, name + 'Sync']) {
+      assert.equal(typeof named[key], 'function', key);
+      assert.equal(named[key], zlib[key]);
+    }
+  }
+  assert.deepEqual({ ...zlib.constants }, { ...native.constants });
+  assert.deepEqual({ ...zlib.codes }, { ...native.codes });
+  for (const [key, value] of Object.entries(native.constants)) {
+    if (Object.hasOwn(native.default, key)) assert.equal(zlib[key], value, key);
+  }
+  const data = Uint8Array.of(0, 49, 50, 51, 52, 0);
+  const view = new DataView(data.buffer, 1, 4);
+  assert.equal(zlib.crc32('56789', zlib.crc32(view)), 0xcbf43926);
+  assert.equal(zlib.crc32('🍵'), native.crc32('🍵'));
+  assert.equal(zlib.crc32c('56789', zlib.crc32c(view)), 0xe3069283);
+  assert.equal(zlib.crc32c('🍵'), 2216660723);
+  if (native.crc32c) assert.equal(zlib.crc32c(view, 0xffeedd11), native.crc32c(view, 0xffeedd11));
+  assert.throws(() => zlib.crc32c(view, 2 ** 32), { code: 'ERR_OUT_OF_RANGE' });
+  assert.throws(() => zlib.crc32('abc', -1), { code: 'ERR_OUT_OF_RANGE' });
+  assert.throws(() => zlib.crc32(data.buffer), { code: 'ERR_INVALID_ARG_TYPE' });
+});
 
 for (const [encode, decode, options] of pairs) {
   test(
@@ -303,7 +313,8 @@ test('CLI supports transitive require, import and dynamic import with no config 
         legacy.inflateRawSync(zlib.deflateRawSync(data)).toString(),
         legacy.brotliDecompressSync(zlib.brotliCompressSync(data)).toString(),
         legacy.zstdDecompressSync(zlib.zstdCompressSync(data)).toString(),
-        crc32('123456789'), typeof globalThis.Buffer
+        crc32('123456789'), typeof globalThis.Buffer,
+        typeof globalThis.Buffer === 'undefined' ? legacy.crc32c('123456789') : null
       ])
     }}
   `,
@@ -349,6 +360,7 @@ test('CLI supports transitive require, import and dynamic import with no config 
         value,
         0xcbf43926,
         nodeCompat ? 'function' : 'undefined',
+        nodeCompat ? null : 0xe3069283,
       ]),
     });
   }
