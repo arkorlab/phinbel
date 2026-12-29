@@ -41,6 +41,11 @@ interface Candidate {
   selected?: string;
 }
 
+// For "consumer > driver", the input already points at the nested copy.
+function importSource(id: string) {
+  return id.split(/\s*>\s*/).at(-1)!;
+}
+
 // When discovery is disabled we need the other names a glob can include,
 // even if they have no Phinbel rule. A flattened name alone cannot tell
 // "driver/api_/index.js" from "driver/api/_index.js".
@@ -95,7 +100,8 @@ function* packageSubpaths(name: string, root: string) {
 
 function optimizerInputs(
   input: Record<string, string>,
-  options: Options,
+  overrides: string[],
+  has: (source: string) => boolean,
   dependencies: () => OptimizedDepInfo[],
   explicit?: ExplicitInputs,
 ) {
@@ -128,12 +134,17 @@ function optimizerInputs(
     patterns.push(pattern);
     globs.set(root, patterns);
   }
+  if (!globs.size) return inputs;
 
   // A glob can overlap a subpath override or a literal such as
   // "consumer > driver" (which shares its name with "consumer/n/driver").
-  // Skip enumerating packages that cannot affect any of these inputs.
-  const overrides = Object.keys(options.overrides ?? {}).map(explicitInputName);
-  const names = [...inputs.keys(), ...overrides].filter((name) => Object.hasOwn(input, name));
+  // All inputs count for collisions, but only applicable rules and
+  // overrides justify walking the package's files.
+  const active = new Set(overrides);
+  for (const [name, candidate] of inputs) {
+    if (candidate && has(importSource(candidate.id))) active.add(name);
+  }
+  const names = [...active].filter((name) => Object.hasOwn(input, name));
   for (const [root, patterns] of globs) {
     const prefix = explicitInputName(root + '/').slice(0, inputPrefixLength);
     if (!names.some((name) => name.startsWith(prefix))) continue;
@@ -155,6 +166,9 @@ export function optimizerEntries(
   explicit?: ExplicitInputs,
 ): Plugin {
   const resolver = createResolver(options);
+  const overrides = Object.keys(options.overrides ?? {})
+    .filter(resolver.has)
+    .map(explicitInputName);
   const key = hash('sha256', JSON.stringify(options)).slice(0, 16);
   const entries = new Map<string, { source: string; file: string }>();
   return {
@@ -164,11 +178,11 @@ export function optimizerEntries(
       if (!config.input || typeof config.input !== 'object' || Array.isArray(config.input)) return;
       const input = { ...config.input };
       entries.clear();
-      for (const [name, candidate] of optimizerInputs(input, options, dependencies, explicit)) {
+      const inputs = optimizerInputs(input, overrides, resolver.has, dependencies, explicit);
+      for (const [name, candidate] of inputs) {
         if (!candidate) continue;
         const { id, selected } = candidate;
-        // For "consumer > driver", the input already points at the nested copy.
-        const source = id.split(/\s*>\s*/).at(-1)!;
+        const source = importSource(id);
         const file = input[name];
         if (!resolver.has(source) || typeof file !== 'string' || !isAbsolute(file)) continue;
         if (selected && normalize(selected) !== normalize(file)) continue;
