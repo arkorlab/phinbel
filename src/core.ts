@@ -4,9 +4,10 @@ import { basename, dirname, isAbsolute, join, relative, resolve as absolute, sep
 
 import enhancedResolve from 'enhanced-resolve';
 
-import { ruleGroups } from './rules.js';
+import { ruleGroups, sourceRules } from './rules.js';
+import { rewriteSource, sourceFilter } from './source-rules.js';
 
-export { rules } from './rules.js';
+export { rules, sourceRules } from './rules.js';
 
 export interface Options {
   mode?: 'safe' | 'strict' | 'audit';
@@ -257,11 +258,52 @@ export function createResolver(options: Options = {}) {
   const overrides = new Map(Object.entries(options.overrides ?? {}));
   const names = new Set([
     ...ruleGroups.map((rule) => rule.name),
+    ...sourceRules.map((rule) => rule.name),
     ...unsupported.keys(),
     ...overrides.keys(),
   ]);
   for (const name of options.exclude ?? []) names.delete(name);
   const has = (source: string) => names.has(source);
+
+  function notify(finding: Finding) {
+    const { action, source, version, importer, reason } = finding;
+    options.onFinding?.(finding);
+    if (action === 'unsupported' && options.mode === 'strict') {
+      throw new Error('[phinbel] ' + source + '@' + version + ' from ' + importer + ': ' + reason);
+    }
+    if (!options.onFinding && (action === 'unsupported' || options.mode === 'audit')) {
+      console.warn(
+        '[phinbel] ' + action + ' ' + source + '@' + version + ' from ' + importer + ': ' + reason,
+      );
+    }
+    return options.mode !== 'audit';
+  }
+
+  // Transform only files already loaded by the host. The entry, package
+  // scope, relative imports and resolution of external modules stay intact.
+  function transform(file: string, code: string, dependencies?: enhancedResolve.ResolveContext) {
+    if (!sourceFilter.test(file) || !fileId(file)) return;
+    const pkg = packageAt(file, dependencies);
+    if (!pkg || pkg.name !== pkg.source || !has(pkg.source) || overrides.has(pkg.source)) return;
+    const { source, version } = pkg;
+    const entry = relative(pkg.dir, file).split(sep).join('/');
+    const rule = sourceRules.find(
+      (r) => r.name === source && r.versions.includes(version) && r.entries.includes(entry),
+    );
+    if (!rule) return;
+    const context = { source, version, importer: file, resolved: file };
+    if (rule.needsNode && options.nodeCompat === false) {
+      notify({
+        ...context,
+        action: 'unsupported',
+        reason: 'SSH needs Node.js networking, streams and crypto. Enable nodejs_compat.',
+      });
+      return;
+    }
+    const result = rewriteSource(source, version, entry, file, code);
+    if (result === code) return;
+    if (notify({ ...context, action: 'replace', reason: rule.reason })) return result;
+  }
 
   function decide(
     source: string,
@@ -274,27 +316,7 @@ export function createResolver(options: Options = {}) {
     const version = pkg?.version ?? 'unknown';
     function report(action: Finding['action'], reason: string, replacement?: string) {
       const finding = { source, importer, resolved, version, action, reason, replacement };
-      options.onFinding?.(finding);
-      if (action === 'unsupported' && options.mode === 'strict') {
-        throw new Error(
-          '[phinbel] ' + source + '@' + version + ' from ' + importer + ': ' + reason,
-        );
-      }
-      if (!options.onFinding && (action === 'unsupported' || options.mode === 'audit')) {
-        console.warn(
-          '[phinbel] ' +
-            action +
-            ' ' +
-            source +
-            '@' +
-            version +
-            ' from ' +
-            importer +
-            ': ' +
-            reason,
-        );
-      }
-      return options.mode === 'audit' ? undefined : replacement;
+      return notify(finding) ? replacement : undefined;
     }
 
     const override = overrides.get(source);
@@ -321,6 +343,7 @@ export function createResolver(options: Options = {}) {
     const candidates = ruleGroups.filter(
       (rule) => rule.name === source && rule.versions.includes(version),
     );
+    if (sourceRules.some((rule) => rule.name === source && rule.versions.includes(version))) return;
     if (!candidates.length) return report('skip', 'No verified rule for this version.');
     // A release can ship separate CommonJS and ESM loaders. Match the host's
     // selected file against the package-relative paths in the registry.
@@ -426,5 +449,5 @@ export function createResolver(options: Options = {}) {
     }
     return select();
   }
-  return { has, resolve, resolveEntry };
+  return { has, resolve, resolveEntry, transform };
 }

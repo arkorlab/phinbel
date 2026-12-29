@@ -7,9 +7,9 @@ import type { NextAdapter } from 'next';
 import { createWebpackPlugin } from 'unplugin';
 
 import { loadOptions } from './config.js';
-import { createResolver, unsupported, validateOptions, type Options } from './core.js';
+import { unsupported, validateOptions, type Options } from './core.js';
 import { isClientEntry } from './next-boundary.js';
-import { ruleGroups } from './rules.js';
+import { ruleGroups, sourceRules } from './rules.js';
 import { webpackHooks } from './webpack.js';
 
 type NextBuildConfig = Parameters<NonNullable<NextAdapter['modifyConfig']>>[0];
@@ -38,7 +38,7 @@ function bundleCandidates(
   if (options.mode === 'audit') return;
   const external = new Set(config.serverExternalPackages);
   const targets = new Set(config.transpilePackages);
-  for (const { name } of ruleGroups) {
+  for (const { name } of [...ruleGroups, ...sourceRules]) {
     if (!external.has(name) && !options.exclude?.includes(name)) targets.add(name);
   }
   for (const source of Object.keys(options.overrides ?? {})) {
@@ -96,6 +96,10 @@ function installTurbopack(config: NextBuildConfig, options: UpwindOptions) {
       entries.add(`${name}/${replacement}`);
     }
   }
+  for (const rule of sourceRules) {
+    if (packages.has(rule.name) || options.exclude?.includes(rule.name)) continue;
+    for (const entry of rule.entries) entries.add(rule.name + '/' + entry);
+  }
   const merged = { ...config.turbopack?.rules };
   for (const entry of entries) {
     const glob = `**/node_modules/${entry}`;
@@ -109,7 +113,7 @@ function installTurbopack(config: NextBuildConfig, options: UpwindOptions) {
 // modules in place so Next can generate its client references.
 const nextWebpack = createWebpackPlugin<UpwindOptions, false>((options) =>
   webpackHooks(
-    createResolver(options),
+    options,
     (file) =>
       isAbsolute(file) &&
       /\.[cm]?[jt]sx?$/.test(file) &&

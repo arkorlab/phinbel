@@ -71,16 +71,20 @@ function rewrite(
   const inspect = () => (entry ??= analyze(this.resourcePath, contents));
   const files = new Set<string>();
   const missing = new Set<string>();
-  const replacement = core
-    .createResolver(options)
-    .resolveEntry(this.resourcePath, () => inspect().kind, {
-      dependencies: { fileDependencies: files, missingDependencies: missing },
-      cacheComponents,
-      resolveExtensions,
-      resolveRoot,
-      skip: () => boundary.isClientEntry(this.resourcePath, contents),
-    });
+  const resolver = core.createResolver(options);
+  const dependencies = { fileDependencies: files, missingDependencies: missing };
+  const replacement = resolver.resolveEntry(this.resourcePath, () => inspect().kind, {
+    dependencies,
+    cacheComponents,
+    resolveExtensions,
+    resolveRoot,
+    skip: () => boundary.isClientEntry(this.resourcePath, contents),
+  });
   const forward = (target: string | undefined) => {
+    const rewritten =
+      !target && !boundary.isClientEntry(this.resourcePath, contents)
+        ? resolver.transform(this.resourcePath, contents, dependencies)
+        : undefined;
     // A relative forwarder hides package exports from Turbopack. Register the
     // actual resolver inputs, including higher-priority candidates that may
     // appear later. enhanced-resolve also reports ancestor directories as files.
@@ -90,7 +94,7 @@ function rewrite(
     for (const file of missing) {
       if (!fs.existsSync(file)) this.addMissingDependency?.(file);
     }
-    if (!target) return contents;
+    if (!target) return rewritten ?? contents;
 
     // Absolute paths in JS source are server-root URLs in Turbopack. A static
     // relative request also lets Next trace, bundle and watch the replacement.

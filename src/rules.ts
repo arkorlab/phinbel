@@ -4,6 +4,158 @@ function patches(minor: string, first: number, last: number) {
   return Array.from({ length: last - first + 1 }, (_, i) => minor + '.' + (first + i));
 }
 
+// These packages have usable public APIs, but individual files load native
+// code or development-only modules. Preserve their original entry points.
+interface SourceRule {
+  name: string;
+  versions: readonly string[];
+  entries: readonly string[];
+  needsNode: boolean;
+  reason: string;
+}
+
+const ssh = {
+  name: 'ssh2',
+  needsNode: true,
+  reason:
+    'Use ssh2 without CPU probes, native addons, runtime WASM compilation or local agent executables.',
+};
+
+const streams = {
+  name: 'ssh2-streams',
+  needsNode: true,
+  reason:
+    'Use public file constants and bundled SSH stream helpers without runtime code generation.',
+};
+
+const qstashEntries = [
+  'index',
+  'cloudflare',
+  'h3',
+  'hono',
+  'nextjs',
+  'solidjs',
+  'svelte',
+  'workflow',
+].flatMap((stem) => [stem + '.js', stem + '.mjs']);
+
+const xz = {
+  name: 'node-liblzma',
+  needsNode: true,
+  reason: 'Run the installed XZ stream API with a JS codec in place of its native binding.',
+};
+
+const xzWeb = [
+  '3.0.0',
+  ...patches('3.1', 0, 2),
+  ...patches('3.2', 0, 1),
+  ...patches('4.0', 0, 2),
+  ...patches('5.0', 0, 3),
+  ...patches('5.1', 0, 6),
+  '5.2.0',
+];
+
+export const sourceRules: readonly SourceRule[] = [
+  {
+    ...xz,
+    versions: ['0.4.1-rc4', '0.4.1-rc5', '0.5.0'],
+    entries: ['lib/XzStream.js'],
+  },
+  {
+    ...xz,
+    versions: [
+      '1.0.0',
+      '1.0.3',
+      ...Array.from({ length: 12 }, (_, i) => '1.0.4-' + (i + 1)),
+      '1.0.4',
+      ...patches('1.1', 6, 9),
+      '2.0.0',
+      '2.0.3',
+      '2.1.0',
+      '2.2.0',
+      ...xzWeb,
+    ],
+    entries: ['lib/lzma.js'],
+  },
+  {
+    name: xz.name,
+    versions: xzWeb,
+    entries: ['lib/lzma.inline.js', 'lib/wasm/bindings.js', 'lib/wasm/stream.js'],
+    needsNode: false,
+    reason: 'Use the portable XZ codec without fetching or compiling WebAssembly at runtime.',
+  },
+  {
+    ...ssh,
+    versions: [...patches('0.2', 1, 25), ...patches('0.3', 0, 6)],
+    entries: ['lib/agent.js', 'lib/SFTP/Stats.js'],
+  },
+  {
+    ...ssh,
+    versions: [
+      ...patches('0.4', 0, 15),
+      ...patches('0.5', 0, 5),
+      ...patches('0.6', 0, 2),
+      ...patches('0.7', 0, 2),
+      ...patches('0.8', 0, 9),
+    ],
+    entries: ['lib/agent.js'],
+  },
+  {
+    ...ssh,
+    versions: [...Array.from({ length: 18 }, (_, i) => '1.' + i + '.0'), '2.0.0'],
+    entries: [
+      'lib/agent.js',
+      'lib/protocol/constants.js',
+      'lib/protocol/crypto.js',
+      'lib/protocol/node-fs-compat.js',
+    ],
+  },
+  {
+    ...streams,
+    versions: [
+      ...patches('0.0', 1, 23),
+      ...patches('0.1', 0, 16),
+      ...patches('0.1', 18, 20),
+      ...patches('0.2', 0, 1),
+    ],
+    entries: ['lib/sftp.js'],
+  },
+  {
+    ...streams,
+    versions: [...patches('0.3', 0, 3), ...patches('0.4', 0, 4)],
+    entries: ['lib/sftp.js', 'lib/keyParser.js'],
+  },
+  {
+    ...streams,
+    versions: patches('0.4', 5, 10),
+    entries: ['lib/sftp.js', 'lib/keyParser.js', 'lib/node-fs-compat.js'],
+  },
+  {
+    name: 'ssh2-sftp-client',
+    versions: ['13.0.1'],
+    entries: ['src/index.js'],
+    needsNode: true,
+    reason: 'Read the SFTP client version from its installed manifest at build time.',
+  },
+  ...Object.entries({
+    '2.11.0': 'LB3C5PJP',
+    '2.11.1': 'T3Z5YUS4',
+    '2.11.2': '57IMTGXL',
+    '2.11.3': 'JYPXGFWX',
+    '2.12.0': 'F7X2AQ7W',
+    '2.12.1': '3COZKJMH',
+    '2.12.2-canary.0': 'LZQXRUUU',
+    '2.12.2': 'QZWHOQRG',
+    '2.13.0': 'YEDZVUOH',
+  }).map(([version, chunk]) => ({
+    name: '@upstash/qstash',
+    versions: [version],
+    entries: [...qstashEntries, 'chunk-' + chunk + '.mjs'],
+    needsNode: false,
+    reason: 'Keep the QStash Worker client without dynamic imports for its Node-only dev server.',
+  })),
+];
+
 interface RuleGroup {
   name: string;
   versions: readonly string[];

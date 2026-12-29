@@ -1,7 +1,21 @@
+import { fileURLToPath } from 'node:url';
+
 import type enhancedResolve from 'enhanced-resolve';
 import type { UnpluginOptions } from 'unplugin';
 
-import type { createResolver } from './core.js';
+import { createResolver, type Options } from './core.js';
+import { sourceFilter } from './source-rules.js';
+
+export function sourceLoader(options: Options) {
+  return {
+    test: sourceFilter,
+    resourceQuery: /^$/,
+    resourceFragment: /^$/,
+    enforce: 'pre' as const,
+    loader: fileURLToPath(new URL('./source-loader.cjs', import.meta.url)),
+    options,
+  };
+}
 
 interface ModuleRequest {
   request: string;
@@ -26,11 +40,12 @@ interface HostResolver {
 }
 
 export function webpackHooks(
-  resolver: ReturnType<typeof createResolver>,
+  options: Options,
   skipEntry?: (file: string) => boolean,
   skipLayer?: (layer: string | null | undefined) => boolean,
 ): UnpluginOptions {
   const name = 'phinbel';
+  const resolver = createResolver(options);
   // Probe with the host's resolver, then change the request *before* module
   // rules run. The replacement may require a different parser or loader.
   async function redirect(
@@ -69,6 +84,11 @@ export function webpackHooks(
   return {
     name,
     webpack(compiler) {
+      compiler.options.module.rules.unshift({
+        ...sourceLoader(options),
+        ...(skipEntry && { exclude: skipEntry }),
+        ...(skipLayer && { issuerLayer: (layer: string) => !skipLayer(layer) }),
+      });
       compiler.hooks.normalModuleFactory.tap(name, (factory) => {
         factory.hooks.resolve.tapPromise(name, async (data) => {
           if (!resolver.has(data.request) || skipLayer?.(data.contextInfo.issuerLayer)) return;

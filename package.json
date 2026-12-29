@@ -47,7 +47,7 @@
     "./package.json": "./package.json"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && esbuild \"src/adapters/encoding/*.ts\" \"src/adapters/nanoid/3.*.ts\" src/adapters/bigint2.ts --bundle --external:#phinbel/utf8 --platform=neutral --packages=external --format=cjs --target=es2023 --outbase=src/adapters --outdir=dist/adapters --out-extension:.js=.cjs --log-level=warning",
+    "build": "tsc -p tsconfig.json && esbuild \"src/adapters/encoding/*.ts\" \"src/adapters/nanoid/3.*.ts\" src/adapters/bigint2.ts --bundle --external:#phinbel/utf8 --platform=neutral --packages=external --format=cjs --target=es2023 --outbase=src/adapters --outdir=dist/adapters --out-extension:.js=.cjs --log-level=warning && esbuild src/adapters/xz/codec.ts --bundle --format=esm --platform=neutral --target=es2023 --outfile=dist/adapters/xz/codec.js --log-level=warning",
     "test": "npm run build && node --test test/*.test.mjs",
     "prepack": "npm run build",
     "test:releases": "npm run build && node --test test/releases.mjs",
@@ -57,6 +57,7 @@
   },
   "dependencies": {
     "@babel/parser": "^7.29.21",
+    "@noble/ciphers": "2.5.0",
     "base64-js": "1.5.1",
     "crc-32": "1.2.2",
     "crc-universal": "1.0.5",
@@ -71,6 +72,7 @@
     "uuid": "14.0.3"
   },
   "devDependencies": {
+    "@agntn/compressions": "0.2.1",
     "@audc/bufferutil": "4.1.0-ac.2",
     "@aws-sdk/util-base64": "3.374.0",
     "@aws-sdk/util-base64-node": "3.209.0",
@@ -90,6 +92,7 @@
     "@stayingupwind/adapter": "^0.10.0",
     "@trufflesuite/bigint-buffer": "1.1.10",
     "@types/node": "^24.19.5",
+    "@upstash/qstash": "2.13.0",
     "@vekexasia/bigint-buffer2": "1.1.1",
     "bufferutil": "4.3.0",
     "crc-native": "1.1.9",
@@ -99,12 +102,17 @@
     "keccak": "3.0.4",
     "miniflare": "^5.20261217.1",
     "next": "^16.5.3",
+    "node-liblzma": "5.2.0",
+    "node-ssh": "14.0.0",
     "oxfmt": "^0.85.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "rolldown": "^1.6.0",
     "rollup": "^4.71.1",
     "sse4_crc32": "6.0.1",
+    "ssh2": "1.17.0",
+    "ssh2-sftp-client": "13.0.1",
+    "ssh2-streams": "0.4.10",
     "tar": "8.2.3",
     "typescript": "^6.0.3",
     "utf-8-validate": "6.2.0",

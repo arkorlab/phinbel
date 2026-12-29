@@ -4,6 +4,7 @@ import { join, relative, sep } from 'node:path';
 import type { Compiler } from '@rspack/core';
 
 import { createResolver, type Options } from './core.js';
+import { sourceLoader } from './webpack.js';
 
 type Resolver = ReturnType<typeof createResolver>;
 type Category = 'esm' | 'commonjs';
@@ -139,6 +140,7 @@ function installOverrides(
 }
 
 export function applyRspack(compiler: Compiler, resolver: Resolver, options: Options) {
+  compiler.options.module.rules.unshift(sourceLoader(options));
   const sources = new Set(Object.keys(options.overrides ?? {}).filter(resolver.has));
   if (sources.size) installOverrides(compiler, resolver, options, sources);
   compiler.hooks.normalModuleFactory.tap(name, (factory) => {

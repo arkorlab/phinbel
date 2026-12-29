@@ -1,4 +1,4 @@
-import { statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 
 import { createUnplugin } from 'unplugin';
 
@@ -6,9 +6,17 @@ import { loadOptions, type PluginOptions } from './config.js';
 import { createResolver } from './core.js';
 import { browserDisabled } from './esbuild-browser.js';
 import { applyRspack } from './rspack.js';
+import { sourceFilter } from './source-rules.js';
 import { webpackHooks } from './webpack.js';
 
-export { createResolver, rules, validateOptions, type Finding, type Options } from './core.js';
+export {
+  createResolver,
+  rules,
+  sourceRules,
+  validateOptions,
+  type Finding,
+  type Options,
+} from './core.js';
 export { defineConfig, type PluginOptions } from './config.js';
 
 // Rollup-compatible hosts expose this.resolve; unplugin's common context does not.
@@ -37,7 +45,7 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
   const name = 'phinbel';
 
   if (meta.framework === 'webpack') {
-    return webpackHooks(createResolver(loadOptions(inline, meta.webpack.compiler.context)));
+    return webpackHooks(loadOptions(inline, meta.webpack.compiler.context));
   }
   if (meta.framework === 'rspack' || meta.framework === 'rsbuild') {
     const apply = (compiler: import('@rspack/core').Compiler) => {
@@ -64,6 +72,14 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
       esbuild: {
         setup(build) {
           const resolver = createResolver(loadOptions(inline, build.initialOptions.absWorkingDir));
+          build.onLoad({ filter: sourceFilter, namespace: 'file' }, ({ path, suffix }) => {
+            if (suffix) return;
+            const files = new Set<string>();
+            const contents = resolver.transform(path, readFileSync(path, 'utf8'), {
+              fileDependencies: files,
+            });
+            if (contents !== undefined) return { contents, loader: 'js', watchFiles: [...files] };
+          });
           const probe = Symbol('phinbel');
           build.onResolve({ filter: /^[\w@-]/ }, async (args) => {
             if (!args.importer || args.pluginData === probe || !resolver.has(args.path)) return;
@@ -139,6 +155,16 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
           env.config.consumer === 'server' && (options.environments?.includes(env.name) ?? true)
         );
       },
+    },
+    transformInclude(id) {
+      return sourceFilter.test(id);
+    },
+    transform(code, id) {
+      const { resolver } = (state ??= initialize());
+      const files = new Set<string>();
+      const result = resolver.transform(id, code, { fileDependencies: files });
+      for (const file of files) this.addWatchFile(file);
+      return result;
     },
     async resolveId(source, importer, context) {
       const { resolver } = (state ??= initialize());
