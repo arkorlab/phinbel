@@ -139,30 +139,36 @@ export default defineConfig({
 
 ## Next.js と Upwind
 
-Phinbel は Upwind の依存解決だけを拡張し、ビルド完了処理と成果物の生成は Upwind に委ねます。Next.js 16 のアプリに `@stayingupwind/adapter@0.10.0` をインストールしてください。Upwind のプラグイン API が提供されるまでは、同梱のアダプター経由で接続できます。
+`phinbel/upwind` の `phinbel()` は `UpwindPlugin` を返します。既存のアダプターの `plugins` に追加するか、Next.js アプリに次のファイルを作成してください。ビルド完了処理と成果物の生成は Upwind が担当します。
+
+**[Upwind #955](https://github.com/arkorlab/upwind/pull/955) のプラグイン API が必要です。** npm で公開済みの `@stayingupwind/adapter@0.10.0` は `plugins` を無視するため、#955 を含むビルドを使ってください。Phinbel では[マージ時のコミット](https://github.com/arkorlab/upwind/commit/73825c9bf6370dedd27b5c8fb846803f04280c42)で検証しています。
+
+公開前に試すには、[Upwind のローカルインストール例](https://github.com/arkorlab/upwind/blob/73825c9bf6370dedd27b5c8fb846803f04280c42/.github/workflows/ci.yaml#L271-L297)に従って、同じコミットから adapter、core、runtime をそれぞれ `pnpm pack` で固めます。アプリの `devDependencies` に adapter の tarball を指定し、npm の `overrides` に core と runtime の tarball を指定してください。
+
+```js
+// adapter.mjs
+import { createAdapter } from '@stayingupwind/adapter';
+import phinbel from 'phinbel/upwind';
+
+export default createAdapter({ plugins: [phinbel()] });
+```
+
+Next.js の `adapterPath` にこのファイルを指定し、`next build` または `next build --webpack` を実行します。
 
 ```js
 // next.config.mjs
 import { createRequire } from 'node:module';
 
 export default {
-  adapterPath: createRequire(import.meta.url).resolve('phinbel/upwind/adapter'),
+  adapterPath: createRequire(import.meta.url).resolve('./adapter.mjs'),
 };
 ```
 
-**移行時の変更点**　従来 `adapterPath` に指定していた `phinbel/upwind` はプラグインの入口になりました。上記の `phinbel/upwind/adapter` に変更してください。Upwind インスタンスをカスタマイズする場合は、`adapterPath` に自分の `adapter.mjs` を指定し、次のように適用します。
+**移行方法**　`withPhinbel(upwind, options)` または `phinbel(options)(upwind)` を使っていた場合は、`plugins` 配列に `phinbel(options)` を追加します。`phinbel/upwind/adapter` は廃止しました。ほかのアダプター設定は `createAdapter` にそのまま渡せます。
 
-```js
-// adapter.mjs
-import upwind from '@stayingupwind/adapter';
-import phinbel from 'phinbel/upwind';
+Upwind は登録順にプラグインを実行します。Phinbel が依存先を切り替えるのは Cloudflare 向けの本番サーバービルドだけです。開発時、ブラウザー向け、Node 向けのビルドには適用しません。既定では Upwind の `projectDir` を基準に `phinbel.config.ts` と置換先を解決します。例えば `next build apps/web` では `apps/web` が基準です。設定ファイルは省略でき、`phinbel({ mode: 'strict' })` などの引数が優先されます。
 
-export default phinbel()(upwind);
-```
-
-`withPhinbel(upwind, options)` も引き続き使えます。ワークスペースから `next build apps/web` を実行した場合は、`apps/web` から設定を読み込み、既定では同じ場所を基準に置換先を解決します。
-
-Cloudflare 向けの本番サーバービルドで Next.js Adapter API の `modifyConfig` を拡張し、成果物の生成は Upwind に委ねます。Turbopack は React Server と Edge ランタイム用のエントリーも判定し、元のモジュール形式に合わせて ESM または CommonJS で置換先を読み込みます。上書きの対象は Turbopack が解決できる JavaScript または TypeScript のパッケージルートで、JSX と TSX にも対応します。明示的な置換は Upwind の既定の外部化設定に優先します。アプリ側で `serverExternalPackages` に指定したパッケージを置換する場合は、その指定を外してください。外部化された親パッケージは必要に応じて `transpilePackages` に追加してください。
+Turbopack は React Server と Edge ランタイム用のエントリーも判定し、元のモジュール形式に合わせて ESM または CommonJS で置換先を読み込みます。上書きの対象は Turbopack が解決できる JavaScript または TypeScript のパッケージルートで、JSX と TSX にも対応します。明示的な置換は Upwind の既定の外部化設定に優先します。アプリや先に実行するプラグインが `serverExternalPackages` に指定したパッケージを置換する場合は、その指定を外してください。外部化された親パッケージは必要に応じて `transpilePackages` に追加してください。
 
 Turbopack と webpack は、先頭に `'use client'` があるパッケージのエントリーを置換せず、React がクライアントコンポーネントとして認識できるようにします。App Router でクライアントコンポーネントをサーバー描画するときも、その依存関係をブラウザー側と同じに保ちます。同じライブラリーをサーバーコンポーネントから読み込む場合は置換します。webpack は SSR レイヤー、Turbopack は Next.js が提供する `server-only` の解決結果を使って判定するため、`server-only` の別名設定を変更しないでください。Pages Router のページで共有されるコードはこの判定の対象外です。
 

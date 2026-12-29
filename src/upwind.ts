@@ -1,9 +1,8 @@
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import type { NextAdapter } from 'next';
+import type { UpwindPlugin } from '@stayingupwind/adapter';
 import { createWebpackPlugin } from 'unplugin';
 
 import { loadOptions } from './config.js';
@@ -12,29 +11,12 @@ import { isClientEntry } from './next-boundary.js';
 import { ruleGroups, sourceRules } from './rules.js';
 import { webpackHooks } from './webpack.js';
 
-type NextBuildConfig = Parameters<NonNullable<NextAdapter['modifyConfig']>>[0];
+type NextBuildConfig = Parameters<NonNullable<UpwindPlugin['modifyConfig']>>[0];
 export type UpwindOptions = Pick<Options, 'root' | 'mode' | 'nodeCompat' | 'exclude' | 'overrides'>;
-
-// Next 16.2 records the build directory before loading the adapter but does
-// not pass it to modifyConfig. Read the running build's context, as Upwind
-// does, since a workspace may install a different copy of Next next to us.
-function legacyBuildRoot() {
-  const cache = createRequire(import.meta.url).cache;
-  for (const filename of Object.keys(cache)) {
-    if (!/[\\/]next[\\/]dist[\\/]build[\\/]build-context\.js$/.test(filename)) continue;
-    const dir: unknown = cache[filename]?.exports?.NextBuildContext?.dir;
-    if (typeof dir === 'string' && isAbsolute(dir)) return dir;
-  }
-  return process.cwd();
-}
 
 // Next externalizes some packages, including bcrypt and sharp, by default.
 // An external does not pass through either the loader or the webpack resolver.
-function bundleCandidates(
-  config: NextBuildConfig,
-  options: UpwindOptions,
-  projectExternals: ReadonlySet<string>,
-) {
+function bundleCandidates(config: NextBuildConfig, options: UpwindOptions) {
   if (options.mode === 'audit') return;
   const external = new Set(config.serverExternalPackages);
   const targets = new Set(config.transpilePackages);
@@ -47,18 +29,12 @@ function bundleCandidates(
       .split('/')
       .slice(0, source.startsWith('@') ? 2 : 1)
       .join('/');
-    if (projectExternals.has(name)) {
+    if (external.has(name)) {
       throw new Error(`[phinbel] Remove ${name} from serverExternalPackages to override it.`);
     }
-    // Upwind normally leaves Redis and other drivers to its own bundler.
-    // An explicit project override must reach the Next.js compiler first.
-    external.delete(name);
+    // Upwind applies its own driver defaults after the plugins and leaves
+    // packages listed in transpilePackages to Next.js.
     targets.add(name);
-  }
-  if (config.serverExternalPackages) {
-    config.serverExternalPackages = config.serverExternalPackages.filter((name) =>
-      external.has(name),
-    );
   }
   config.transpilePackages = [...targets];
 }
@@ -124,23 +100,13 @@ const nextWebpack = createWebpackPlugin<UpwindOptions, false>((options) =>
   ),
 );
 
-/** Decorate an existing Upwind adapter without taking ownership of its build output. */
-export function phinbel(options: UpwindOptions = {}) {
+/** Register with createAdapter({ plugins: [phinbel()] }) in the project's adapter module. */
+export function phinbel(options: UpwindOptions = {}): UpwindPlugin {
   validateOptions(options);
-  return (adapter: NextAdapter): NextAdapter => ({
-    ...adapter,
-    async modifyConfig(config, context) {
-      // Upwind may mutate the config in place and selects its target here.
-      const projectExternals = new Set(config.serverExternalPackages);
-      const next = adapter.modifyConfig ? await adapter.modifyConfig(config, context) : config;
-      // Upwind publishes the effective Node target in its own modifyConfig.
-      if (
-        context.phase !== 'phase-production-build' ||
-        process.env.UPWIND_BUILD_TARGET === 'node'
-      ) {
-        return next;
-      }
-      const projectDir = context.projectDir ?? legacyBuildRoot();
+  return {
+    name: 'phinbel',
+    modifyConfig(config, { phase, projectDir, target }) {
+      if (phase !== 'phase-production-build' || target !== 'cloudflare') return;
       // A shared config may contain callbacks or Vite environments. Only
       // forward the options understood by both Next.js compilers.
       const {
@@ -151,12 +117,12 @@ export function phinbel(options: UpwindOptions = {}) {
         overrides,
       } = loadOptions(options, projectDir);
       const settings = { root, mode, nodeCompat, exclude, overrides };
-      bundleCandidates(next, settings, projectExternals);
+      bundleCandidates(config, settings);
       if (process.env.TURBOPACK) {
-        installTurbopack(next, settings);
+        installTurbopack(config, settings);
       } else {
-        const previous = next.webpack;
-        next.webpack = function (base, ctx) {
+        const previous = config.webpack;
+        config.webpack = function (base, ctx) {
           const result = previous ? previous.call(this, base, ctx) : base;
           if (ctx.isServer && !ctx.dev) {
             result.plugins = [...(result.plugins ?? []), nextWebpack(settings)];
@@ -164,13 +130,8 @@ export function phinbel(options: UpwindOptions = {}) {
           return result;
         };
       }
-      return next;
     },
-  });
-}
-
-export function withPhinbel(adapter: NextAdapter, options?: UpwindOptions): NextAdapter {
-  return phinbel(options)(adapter);
+  };
 }
 
 export default phinbel;

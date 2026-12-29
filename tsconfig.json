@@ -3,6 +3,9 @@
     "target": "ES2023",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
+    "paths": {
+      "@stayingupwind/adapter": ["./node_modules/upwind-source/packages/adapter/types/index.d.ts"]
+    },
     "types": ["node"],
     "strict": true,
     "verbatimModuleSyntax": true,

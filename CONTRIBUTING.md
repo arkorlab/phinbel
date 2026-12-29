@@ -32,6 +32,14 @@ registered npm archives with lifecycle scripts disabled, checks their published 
 exercises each selected implementation in workerd. It repeats the checks without `nodejs_compat`
 for entries that need no Node APIs. It uses the npm cache and requires registry access on a cold cache.
 
+Until Upwind publishes [its plugin API](https://github.com/arkorlab/upwind/pull/955), the
+`upwind-source` dev dependency pins the upstream workspace by commit. TypeScript checks the
+adapter's public declarations and [the test fixture](test/upwind-host.mjs) runs its source from
+that same revision. The snapshot still identifies itself as 0.10.0, so the optional peer range
+allows that version for local builds. The npm release with that version predates plugins.
+When switching to a published adapter, raise the minimum peer version and remove the path mapping,
+temporary workspace setup and dev dependencies used only by that fixture.
+
 ## Adding a fallback
 
 1. Reproduce the failure with a pinned package version. Show where the package selects its native

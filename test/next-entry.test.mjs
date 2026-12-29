@@ -17,12 +17,15 @@ async function fixture(t, manifest) {
   await writeFile(join(dir, 'package.json'), JSON.stringify({ name: 'ui', ...manifest }));
   await writeFile(join(root, 'worker.mjs'), "export default 'replacement'");
 
-  async function loader(cacheComponents, target = './worker.mjs', resolveExtensions) {
-    const adapter = phinbel({ overrides: { ui: target } })({ name: 'host' });
-    const config = await adapter.modifyConfig(
-      { cacheComponents, turbopack: { resolveExtensions } },
-      { phase: 'phase-production-build', projectDir: root },
-    );
+  function loader(cacheComponents, target = './worker.mjs', resolveExtensions) {
+    const plugin = phinbel({ overrides: { ui: target } });
+    const config = { cacheComponents, turbopack: { resolveExtensions } };
+    plugin.modifyConfig(config, {
+      phase: 'phase-production-build',
+      projectDir: root,
+      nextVersion: '16.5.3',
+      target: 'cloudflare',
+    });
     const rule = Object.entries(config.turbopack.rules).find(([key]) =>
       key.includes('/node_modules/ui/'),
     )[1];
@@ -40,7 +43,7 @@ test('Next preserves client entry directives before resolving a server override'
   const { dir, loader } = await fixture(t, { main: 'index.tsx' });
   const file = 'index.tsx';
   await writeFile(join(dir, file), '');
-  const transform = await loader(false, './missing.mjs');
+  const transform = loader(false, './missing.mjs');
   for (const source of [
     "'use client'; export default () => <section />",
     String.raw`'use\x20client'; export default 1`,
@@ -52,7 +55,7 @@ test('Next preserves client entry directives before resolving a server override'
   ]) {
     assert.equal(transform(file, source), source);
   }
-  const replace = await loader(false);
+  const replace = loader(false);
   for (const source of [
     "/* 'use client' */ export default 1",
     "('use client'); export default 1",
@@ -91,8 +94,8 @@ test('Cache Components recognizes conditional roots only when enabled and preser
     JSON.stringify({ exports: { 'next-js': './next.mjs', workerd: './worker.mjs' } }),
   );
   for (const file of ['next.mjs', 'worker.mjs']) await writeFile(join(adapter, file), source);
-  const on = await loader(true, 'adapter');
-  const off = await loader(false);
+  const on = loader(true, 'adapter');
+  const off = loader(false);
   for (const file of conditional) {
     const input = file.endsWith('.cjs') ? "module.exports = 'source'" : source;
     assert.equal(off(file, input), input);
@@ -114,7 +117,7 @@ test('Turbopack tracks manifests and missing candidates without watching whole d
   await writeFile(join(adapter, 'worker.ts'), source);
   const files = new Set();
   const missing = new Set();
-  const transform = await loader(false, 'adapter');
+  const transform = loader(false, 'adapter');
   const result = transform('index.mjs', source, undefined, {
     addDependency: (file) => files.add(file),
     addMissingDependency: (file) => missing.add(file),
@@ -143,7 +146,7 @@ test('Turbopack extension priority affects only the original package root', asyn
     [['.js', '.tsx', '.ts'], '.js'],
     [['.mjs', '.js'], '.mjs'],
   ]) {
-    const transform = await loader(false, './shim', extensions);
+    const transform = loader(false, './shim', extensions);
     for (const extension of ['.tsx', '.ts', '.jsx', '.js', '.mjs']) {
       const result = transform('entry' + extension, source);
       if (extension === selected) assert.match(result, /shim\.js/);
@@ -157,7 +160,7 @@ test('Turbopack must confirm an explicit .js entry resolves to its TypeScript si
   const source = "export default 'original'";
   for (const file of ['entry.ts', 'entry.js', 'helper.ts'])
     await writeFile(join(dir, file), source);
-  const transform = await loader(false);
+  const transform = loader(false);
   const host = (file) => () => async (context, request) => {
     assert.equal(context, dir);
     assert.equal(request, 'ui');
@@ -175,7 +178,7 @@ test('Turbopack recognizes module in exports independently of the legacy module 
   const source = "export default 'original'";
   await writeFile(join(dir, 'bundled.mjs'), source);
   await writeFile(join(dir, 'node.cjs'), "module.exports = 'node'");
-  const replace = await loader(false);
+  const replace = loader(false);
   assert.match(replace('bundled.mjs', source), /worker\.mjs/);
 });
 
@@ -184,7 +187,7 @@ test('Turbopack can verify a JavaScript root selected by the host', async (t) =>
   const source = "export default 'original'";
   for (const file of ['index.js', 'custom.mjs', 'child.mjs'])
     await writeFile(join(dir, file), source);
-  const replace = await loader(false);
+  const replace = loader(false);
   const host = () => async () => join(dir, 'custom.mjs');
   assert.match(await replace('custom.mjs', source, host), /worker\.mjs/);
   assert.equal(await replace('child.mjs', source, host), source);
