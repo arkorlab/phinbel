@@ -6,7 +6,8 @@ import { finished } from 'node:stream/promises';
 import test from 'node:test';
 import * as zlib from 'node:zlib';
 
-import { createResolver, defaultRegistry } from 'phinbel';
+import { build } from 'esbuild';
+import phinbel, { createResolver, defaultRegistry } from 'phinbel';
 
 import compression, * as iter from '../dist/adapters/zlib/iter-index.js';
 import streams, {
@@ -47,6 +48,7 @@ import streams, {
   toStreamable,
   toWritable,
 } from '../dist/adapters/zlib/streams-index.js';
+import { request } from './workerd.mjs';
 
 const encode = (value) => new TextEncoder().encode(value);
 const decode = (value) => new TextDecoder().decode(value);
@@ -514,4 +516,112 @@ test('classic Node streams bridge to batched iterables in both directions', asyn
   target.end();
   await finished(target);
   assert.equal(await result, 'hi!');
+});
+
+test('classic writers defer to the actual high-water mark and count dropped bytes', async () => {
+  for (const backpressure of ['strict', 'unbounded', 'drop-newest']) {
+    for (const highWaterMark of [1, 64]) {
+      const chunks = [];
+      const sink = new Writable({
+        highWaterMark,
+        write(chunk, _, callback) {
+          chunks.push(chunk.toString());
+          setImmediate(callback);
+        },
+      });
+      const writer = fromWritable(sink, { backpressure });
+      const writes = ['a', 'b', 'c', 'd'].map((value) => writer.write(value));
+      const full = highWaterMark === 1;
+      assert.equal(writer.canWrite, !full);
+      const results = await Promise.allSettled(writes);
+      const strict = full && backpressure === 'strict';
+      assert.deepEqual(
+        results.filter((r) => r.status === 'rejected').map((r) => r.reason.code),
+        strict ? ['ERR_INVALID_STATE', 'ERR_INVALID_STATE'] : [],
+      );
+      assert.equal(await writer.end(), strict ? 2 : 4);
+      assert.equal(
+        chunks.join(''),
+        strict ? 'ab' : full && backpressure === 'drop-newest' ? 'a' : 'abcd',
+      );
+      assert.equal(sink.listenerCount('drain'), 0);
+    }
+  }
+});
+
+test('classic writers cancel queued writes and settle drains, pending ends and errors', async () => {
+  const output = [];
+  let release;
+  const sink = new Writable({
+    highWaterMark: 1,
+    write(chunk, _, done) {
+      output.push(chunk.toString());
+      release = done;
+    },
+  });
+  const writer = fromWritable(sink);
+  await writer.write('a');
+  const controller = new AbortController();
+  const blocked = writer.writev(['b', 'c'], { signal: controller.signal });
+  controller.abort(new Error('skip'));
+  await assert.rejects(blocked, /skip/);
+  const drain = ondrain(writer);
+  release();
+  assert.equal(await drain, true);
+  await writer.write('x');
+  const pending = writer.write('y');
+  const end = writer.end();
+  assert.equal(writer.canWrite, null);
+  release();
+  await pending;
+  release();
+  assert.equal(await end, 3);
+  assert.deepEqual(output, ['a', 'x', 'y']);
+
+  const broken = fromWritable(
+    new Writable({
+      highWaterMark: 1,
+      write(_chunk, _, done) {
+        setImmediate(() => done(new Error('sink failed')));
+      },
+    }),
+  );
+  await broken.write('x');
+  const second = broken.write('y');
+  await Promise.all([
+    assert.rejects(second, /sink failed/),
+    assert.rejects(broken.end(), /sink failed/),
+  ]);
+  assert.equal(broken.canWrite, null);
+  await assert.rejects(broken.write('z'), /sink failed/);
+  assert.throws(() => fromWritable({ write() {} }), { code: 'ERR_INVALID_ARG_TYPE' });
+});
+
+test('classic writers feed broadcast consumers on both plain and Node-compatible Workers', async () => {
+  for (const nodeCompat of [false, true]) {
+    const result = await build({
+      stdin: {
+        resolveDir: process.cwd(),
+        contents: `
+        import {broadcast,fromWritable,toWritable,text} from 'node:stream/iter'
+        export default {async fetch() {
+          const {writer,broadcast:channel}=broadcast({budget:1})
+          const input=fromWritable(toWritable(writer),{backpressure:'drop-newest'})
+          const both=Promise.all([text(channel.push()),text(channel.push())])
+          await Promise.all(['a','b','c','d'].map(chunk=>input.write(chunk)))
+          return Response.json([await input.end(), ...await both, channel.consumerCount])
+        }}
+      `,
+      },
+      format: 'esm',
+      platform: 'browser',
+      write: false,
+      bundle: true,
+      plugins: [phinbel.esbuild({ nodeCompat })],
+    });
+    assert.deepEqual(
+      await request(result.outputFiles[0].text, nodeCompat ? ['nodejs_compat'] : []),
+      { status: 200, body: '[4,"abcd","abcd",0]' },
+    );
+  }
 });

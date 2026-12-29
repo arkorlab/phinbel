@@ -3,7 +3,9 @@ import { Readable, Writable } from 'node:stream';
 import { drainableProtocol, type ByteStreamReadable } from 'new-streams';
 
 import { invalid } from '../validation.js';
+import { sizeOf } from './queue.js';
 import { from } from './source.js';
+import { convert, deferred, enqueue, invalidState, type Chunk, type Pending } from './write.js';
 
 type WriteOptions = { signal?: AbortSignal };
 type Writer = {
@@ -130,23 +132,41 @@ const sinks = new WeakMap<Writable, Map<Backpressure, ClassicWriter>>();
 
 class ClassicWriter {
   #total = 0;
-  #tail = Promise.resolve();
-  #waiting = 0;
-  #closing?: Promise<number>;
+  #blocked = false;
+  #pending: Pending[] = [];
+  #drain?: ReturnType<typeof deferred<boolean>>;
+  #closing?: ReturnType<typeof deferred<number>>;
+  #ending = false;
+  #finished = false;
+  #failure?: { reason: unknown };
+
   constructor(
     private sink: Writable,
     private policy: Backpressure,
-  ) {}
+  ) {
+    this.#blocked = !!sink.writableNeedDrain;
+    sink.on('drain', this.#flush);
+    sink.on('finish', this.#finish);
+    sink.on('close', this.#close);
+    sink.on('error', this.#error);
+  }
 
   get canWrite() {
-    if (this.#closing || this.sink.destroyed || this.sink.writableEnded) return null;
-    return !this.sink.writableNeedDrain;
+    if (
+      this.#failure ||
+      this.#closing ||
+      this.#finished ||
+      this.sink.destroyed ||
+      this.sink.writableEnded
+    )
+      return null;
+    return !(this.#blocked || this.sink.writableNeedDrain);
   }
 
   [drainableProtocol]() {
     if (this.canWrite === null) return null;
     if (this.canWrite) return Promise.resolve(true);
-    return this.#tail.then(() => this.canWrite === true);
+    return (this.#drain ??= deferred<boolean>()).promise;
   }
 
   writeSync() {
@@ -159,64 +179,110 @@ class ClassicWriter {
     return -1;
   }
 
-  write(chunk: Uint8Array | string, options?: WriteOptions) {
+  write(chunk: Chunk, options?: WriteOptions) {
     return this.writev([chunk], options);
   }
 
-  async writev(chunks: Iterable<Uint8Array | string>, { signal }: WriteOptions = {}) {
+  async writev(input: Iterable<Chunk>, { signal }: WriteOptions = {}) {
+    const chunks = convert(input);
     signal?.throwIfAborted();
-    if (this.canWrite === null) throw invalid('Writer is closed');
-    if (!this.canWrite || this.#waiting) {
-      if (this.policy === 'drop-newest') return;
-      if (this.policy === 'strict' && this.#waiting > 1) throw invalid('Writable backpressure');
+    if (this.#failure) throw this.#failure.reason;
+    if (this.canWrite === null) throw invalidState('Writer is closed');
+    if (!chunks.length) return;
+    if (this.canWrite) return this.#send(chunks);
+    if (this.policy === 'drop-newest') {
+      this.#total += sizeOf(chunks);
+      return;
     }
-    const batch = Array.from(chunks);
-    this.#waiting++;
-    const operation = this.#tail
-      .then(async () => {
-        for (const chunk of batch) {
-          signal?.throwIfAborted();
-          const data = typeof chunk === 'string' ? new TextEncoder().encode(chunk) : chunk;
-          await this.#call((done) => this.sink.write(data, done));
-          this.#total += data.byteLength;
-        }
-      })
-      .finally(() => {
-        this.#waiting--;
-      });
-    this.#tail = operation.catch(() => {});
-    return operation;
+    if (this.policy === 'strict' && this.#pending.length)
+      throw invalidState('Await the previous write before writing more data');
+    return enqueue(this.#pending, chunks, signal, () => this.#maybeEnd());
   }
 
-  #call(fn: (callback: (error?: Error | null) => void) => void) {
-    return new Promise<void>((resolve, reject) => {
-      const done = (err?: Error | null) => {
-        // A failed write invokes both the callback and an error event.
-        if (!err) this.sink.removeListener('error', done);
-        if (err) reject(err);
-        else resolve();
-      };
-      this.sink.once('error', done);
-      fn(done);
-    });
+  // A false return still accepts this write. Only subsequent batches must
+  // wait for drain. The classic stream owns its queue and high-water mark.
+  #send(chunks: Uint8Array[]) {
+    for (const chunk of chunks) {
+      if (this.sink.write(chunk) === false) this.#blocked = true;
+      this.#total += chunk.byteLength;
+    }
+  }
+
+  #flush = () => {
+    this.#blocked = false;
+    while (!this.#blocked && this.#pending.length) {
+      const pending = this.#pending.shift()!;
+      try {
+        this.#send(pending.chunks);
+        pending.resolve();
+      } catch (cause) {
+        pending.reject(cause);
+        this.fail(cause);
+        return;
+      }
+    }
+    if (this.canWrite) {
+      this.#drain?.resolve(true);
+      this.#drain = undefined;
+    }
+    this.#maybeEnd();
+  };
+
+  #error = (reason: unknown) => {
+    if (this.#failure || this.#finished) return;
+    this.#failure = { reason };
+    for (const pending of this.#pending.splice(0)) pending.reject(reason);
+    this.#drain?.reject(reason);
+    this.#closing?.reject(reason);
+  };
+
+  #close = () => {
+    if (!this.#finished) this.#error(invalidState('Writable closed before finishing'));
+    this.sink.removeListener('drain', this.#flush);
+    this.sink.removeListener('finish', this.#finish);
+    this.sink.removeListener('close', this.#close);
+    this.sink.removeListener('error', this.#error);
+  };
+
+  #finish = () => {
+    if (this.#pending.length) this.#error(invalidState('Writable ended with pending writes'));
+    this.#finished = true;
+    this.#drain?.resolve(false);
+    this.#closing?.resolve(this.#total);
+    this.#close();
+  };
+
+  #maybeEnd() {
+    if (!this.#closing || this.#pending.length || this.#ending || this.#failure) return;
+    this.#ending = true;
+    try {
+      this.sink.end((err?: Error | null) => {
+        if (err) this.#error(err);
+        else if (!this.#finished) this.#finish();
+      });
+    } catch (reason) {
+      this.#error(reason);
+    }
   }
 
   end({ signal }: WriteOptions = {}) {
-    return (this.#closing ??= this.#tail.then(async () => {
-      signal?.throwIfAborted();
-      await this.#call((done) => this.sink.end(done));
-      return this.#total;
-    }));
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    if (this.#failure) return Promise.reject(this.#failure.reason);
+    if (this.#closing) return this.#closing.promise;
+    if (this.#finished) return Promise.resolve(this.#total);
+    this.#closing = deferred<number>();
+    this.#drain?.resolve(false);
+    this.#maybeEnd();
+    return this.#closing.promise;
   }
 
   fail(reason: unknown) {
-    if (!this.sink.destroyed) {
-      this.sink.once('error', () => {});
-      this.sink.destroy(asError(reason));
-    }
+    if (this.#failure || this.#finished) return;
+    this.#error(reason);
+    this.sink.destroy(asError(reason));
   }
   async [Symbol.asyncDispose]() {
-    if (this.#closing) await this.#closing;
+    if (this.#closing) await this.#closing.promise;
     else this.fail(undefined);
   }
 }
@@ -225,7 +291,15 @@ export function fromWritable(
   writable: Writable,
   { backpressure = 'strict' }: { backpressure?: Backpressure } = {},
 ) {
-  if (!writable || typeof writable.write !== 'function' || writable.writableObjectMode)
+  if (
+    !writable ||
+    writable.writableObjectMode ||
+    typeof writable.write !== 'function' ||
+    typeof writable.end !== 'function' ||
+    typeof writable.destroy !== 'function' ||
+    typeof writable.on !== 'function' ||
+    typeof writable.removeListener !== 'function'
+  )
     throw invalid('Expected a byte-mode writable');
   if (!['strict', 'unbounded', 'drop-newest'].includes(backpressure)) {
     throw Object.assign(new TypeError('Unsupported backpressure'), {

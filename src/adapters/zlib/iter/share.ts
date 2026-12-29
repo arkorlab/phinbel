@@ -9,9 +9,10 @@ import {
 } from 'new-streams';
 
 import { range } from '../validation.js';
-import { deferred, settings, type ChannelOptions } from './channel.js';
+import { settings, type ChannelOptions } from './channel.js';
 import { ByteQueue, type Batch, type Cursor } from './queue.js';
 import { from, fromSync, mark } from './source.js';
+import { deferred } from './write.js';
 
 type Read = IteratorResult<Batch, void>;
 const done: Read = { done: true, value: undefined };

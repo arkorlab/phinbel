@@ -10,6 +10,7 @@ import { range } from '../validation.js';
 import { pipeTo } from './pipe.js';
 import { ByteQueue, type Cursor, sizeOf } from './queue.js';
 import { from, mark } from './source.js';
+import { convert, deferred, enqueue, invalidState, type Chunk, type Pending } from './write.js';
 
 export type Policy = 'strict' | 'unbounded' | 'drop-oldest' | 'drop-newest';
 interface Operation {
@@ -35,29 +36,6 @@ export function settings(
   };
 }
 
-function invalidState(message: string) {
-  return Object.assign(new TypeError(message), { code: 'ERR_INVALID_STATE' });
-}
-
-export function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason: unknown) => void;
-  const promise = new Promise<T>((yes, no) => {
-    resolve = yes;
-    reject = no;
-  });
-  return { promise, resolve, reject };
-}
-
-const encode = new TextEncoder();
-type Chunk = Uint8Array | string;
-function convert(chunks: Iterable<Chunk>) {
-  return Array.from(chunks, (chunk) =>
-    chunk instanceof Uint8Array ? chunk : encode.encode(String(chunk)),
-  ).filter((chunk) => chunk.byteLength);
-}
-
-type Pending = ReturnType<typeof deferred<void>> & { chunks: Uint8Array[] };
 type Read = IteratorResult<Uint8Array[], void>;
 const done: Read = { done: true, value: undefined };
 
@@ -143,20 +121,9 @@ class Channel {
     if (this.#state !== 'open') throw invalidState('Writer is closed');
     if (this.options.backpressure === 'strict' && this.#writes.length)
       throw invalidState('Await the previous write before writing more data');
-    const pending = { chunks, ...deferred<void>() };
-    const abort = () => {
-      const index = this.#writes.indexOf(pending);
-      if (index >= 0) this.#writes.splice(index, 1);
-      pending.reject(signal?.reason);
+    return enqueue(this.#writes, chunks, signal, () => {
       if (this.multi && this.#state === 'closing') this.#closeReaders();
-    };
-    this.#writes.push(pending);
-    signal?.addEventListener('abort', abort, { once: true });
-    try {
-      await pending.promise;
-    } finally {
-      signal?.removeEventListener('abort', abort);
-    }
+    });
   }
 
   #finish() {
