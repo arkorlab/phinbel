@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Adapted from arkorlab/upwind's release verifier (MIT OR Apache-2.0).
+# This script and the signer policy come from the default-branch checkout, before any release code.
+: "${TAG:?TAG is required}" "${GITHUB_OUTPUT:?GITHUB_OUTPUT is required}" "${RUNNER_TEMP:?RUNNER_TEMP is required}"
+# Only canonical SemVer versions that npm can publish verbatim, without build metadata.
+number='(0|[1-9][0-9]*)'
+part="($number|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)"
+pattern="^v$number[.]$number[.]$number(-$part([.]$part)*)?$"
+if [[ ! "$TAG" =~ $pattern || ${#TAG} -gt 257 ]]; then
+  echo '::error::expected vMAJOR.MINOR.PATCH with optional prerelease' >&2
+  exit 1
+fi
+policy_commit="$(git rev-parse --verify 'HEAD^{commit}')"
+# A fully qualified ref cannot select a same-named branch. Freeze the object before verifying it.
+git fetch --no-tags --quiet origin "+refs/tags/${TAG}:refs/tags/${TAG}"
+if ! tag_object="$(git rev-parse --verify "refs/tags/${TAG}^{tag}")"; then
+  echo '::error::release requires an annotated tag object' >&2
+  exit 1
+fi
+commit="$(git rev-parse --verify "${tag_object}^{commit}")"
+
+GNUPGHOME="$(mktemp -d "${RUNNER_TEMP}/release-keys.XXXXXXXX")"
+export GNUPGHOME
+trap 'gpgconf --kill gpg-agent >/dev/null 2>&1 || true; rm -rf -- "$GNUPGHOME"' EXIT
+git show "${policy_commit}:.github/release-signers.asc" >"${GNUPGHOME}/signers.asc"
+gpg --batch --quiet --import "${GNUPGHOME}/signers.asc"
+# Git detects the format from the signature. Only OpenPGP has a reviewed signer list.
+if ! git -c gpg.openpgp.program=gpg \
+    -c gpg.ssh.program=false \
+    -c gpg.x509.program=false \
+    verify-tag --raw "$tag_object"; then
+  echo '::error::release tag signature is not trusted' >&2
+  exit 1
+fi
+# A signed tag object can be reused under another ref; bind the requested name to its signed header.
+# Read the entire object so pipefail cannot turn an early reader exit into a SIGPIPE failure.
+signed_tag="$(git cat-file tag "$tag_object" | awk '
+  /^$/ { in_message = 1 }
+  !in_message && /^tag / { tags += 1; name = substr($0, 5) }
+  END { if (tags == 1) print name }
+')"
+if [ "$signed_tag" != "$TAG" ]; then
+  echo '::error::signed tag name does not match requested release tag' >&2
+  exit 1
+fi
+if ! git merge-base --is-ancestor "$commit" "$policy_commit"; then
+  echo '::error::release tag is outside the trusted branch history' >&2
+  exit 1
+fi
+# npm records both workflow ref and commit in the provenance statement.
+if [[ "${DRY_RUN:?}" != true && ("$GITHUB_REF" != "refs/tags/$TAG" || "$GITHUB_SHA" != "$commit") ]]; then
+  echo '::error::publish from the verified tag itself to bind provenance to this commit' >&2
+  exit 1
+fi
+git show "$commit:package.json" | jq -e --arg version "${TAG#v}" '
+  .name == "phinbel" and .version == $version and .private != true and
+  .repository.url == "git+https://github.com/arkorlab/phinbel.git"
+' || { echo '::error::package identity or version does not match the tag' >&2; exit 1; }
+printf 'commit=%s\ntag-object=%s\n' "$commit" "$tag_object" >>"$GITHUB_OUTPUT"

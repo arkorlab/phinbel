@@ -6,7 +6,7 @@ Some libraries choose between a native addon and JavaScript at runtime. When a b
 
 **Phin** comes from Oddphin, Arkor’s mascot. **Phinbel** combines Phin and Babel.
 
-[日本語](README.ja.md) · [Built-in rules](#built-in-rules) · [Next.js with Upwind](#nextjs-with-upwind) · [CLI](#cli)
+[日本語](README.ja.md) · [Built-in rules](#built-in-rules) · [Compatibility registry](#compatibility-registry) · [Next.js with Upwind](#nextjs-with-upwind) · [CLI](#cli)
 
 ## Try the source build
 
@@ -64,6 +64,45 @@ The first rule needs global `Buffer`. The test Worker uses `nodejs_compat` with 
 
 Phinbel flags `bcrypt`, `better-sqlite3` and `sharp` for review. Their APIs and runtime requirements need an application-specific decision. Unknown packages pass through. Unverified versions of registered packages are skipped. This is a finite rule set, so successful builds alone cannot establish runtime compatibility.
 
+## Compatibility registry
+
+The CLI, bundler plugins and Upwind use `defaultRegistry` automatically. To share your own decisions, set `registry` in `phinbel.config.ts` or pass `phinbel({ registry })` directly. The following example uses fictional packages.
+
+```ts
+// phinbel.config.ts
+import { defineConfig } from 'phinbel/config';
+import { defineRegistry } from 'phinbel/registry';
+
+export default defineConfig({
+  registry: defineRegistry({
+    rules: [
+      {
+        name: 'portable-driver',
+        version: '1.0.0',
+        entry: 'dist/native.cjs',
+        replacement: 'dist/worker.mjs',
+        reason: 'Use the portable driver instead of the native binding.',
+      },
+    ],
+    unsupported: { 'native-only': 'Requires a native addon.' },
+  }),
+});
+```
+
+A custom registry replaces both built-in sections. Omitted sections are empty. To extend the defaults, import `defaultRegistry` from `phinbel/registry` and use `defineRegistry({ ...defaultRegistry, rules: [...defaultRegistry.rules, myRule] })`. You can also import a registry object from a shared package or provide the same data in JSON. `defineRegistry` validates and freezes a copy. The public types are `CompatibilityRule` and `CompatibilityRegistry`.
+
+- Use exact package names, versions and entry paths. Both paths use `/` relative to the same installed package. Paths must be literal, without `./`, `..`, globs or queries. Add `needsBuffer: true` if the implementation requires global `Buffer`. Test custom rules in your Worker.
+- `unsupported` maps a package name to a reason for all versions. Duplicate rules for the same name, version and entry, chained replacements within a version, or marking a package both supported and unsupported, fail validation.
+- Set `registry: false` to disable automatic replacements and unsupported-package checks. `exclude` and `overrides` still apply, in that order. Use `overrides` for a different package and `phinbel add` to install it. Registry rules only select files already installed.
+
+For a single invocation of `check`, `build` or `add`, `--registry` takes precedence over the project registry. Supply a JSON file relative to the working directory containing the registry object itself, `default` for the built-ins or `none` to disable them. This option leaves the npm registry unchanged.
+
+```sh
+pnpm exec phinbel check --registry ./workers.json --strict
+pnpm exec phinbel build src/worker.ts -o dist/worker.mjs --registry default
+pnpm exec phinbel check --registry none --json
+```
+
 ## CLI
 
 ```sh
@@ -117,7 +156,7 @@ Phinbel uses [unconfig](https://github.com/antfu-collective/unconfig) to read th
 The project directory is the CLI working directory, Vite root, webpack or Rspack context, esbuild `absWorkingDir` or Next.js app directory. Other hosts use the working directory. A relative `root` in a file is resolved against that file's directory. The CLI accepts `--config path/to/file.ts`. Bundler factories accept `configFile` to select a file or `false` to skip discovery. Inline options take precedence. Override mappings merge by key and arrays replace the configured list.
 
 - `safe` applies tested rules and explicit overrides and reports known unsupported dependencies. `strict` also fails on these findings. `audit` reports proposed changes while traversing the original graph.
-- `exclude` takes precedence over `overrides`, which take precedence over built-ins. Overrides map exact imports to project files or installed packages. Paths can contain a literal `#`. Replacement targets with resource queries or fragments are unsupported. Resolve them relative to `root` (the project directory by default), using Worker export conditions and the replacement package’s browser mappings. The application owns compatibility for these mappings.
+- `exclude` takes precedence over `overrides`, which take precedence over the active registry. Overrides map exact imports to project files or installed packages. Paths can contain a literal `#`. Replacement targets with resource queries or fragments are unsupported. Resolve them relative to `root` (the project directory by default), using Worker export conditions and the replacement package’s browser mappings. The application owns compatibility for these mappings.
 - An explicit mapping can redirect a package even if it has no Worker export. In that case a finding can omit `resolved` and show `version: "unknown"`. esbuild, webpack and Rspack select replacement exports by `import` or `require`, even when a single file uses both forms for the same dependency. For packages with only `main` and `module` fields, `require` prefers `main` and `import` prefers `module`. When the host provides no dependency kind, Phinbel tries `import` first and falls back to `require`.
 - Pass the same options directly to a bundler plugin. In JS, use `onFinding(finding)` to collect decisions.
 
@@ -173,9 +212,9 @@ pnpm run test
 pnpm run test:upwind
 ```
 
-The suite builds six bundlers and runs real CLI and Cloudflare Vite bundles in local workerd through Miniflare. The additional Upwind suite runs production Next.js builds with Turbopack and webpack. CI enables both. No Cloudflare credentials or deployment are required.
+The suite exercises seven bundler integrations and runs real CLI and Cloudflare Vite bundles in local workerd through Miniflare. The additional Upwind suite runs production Next.js builds with Turbopack and webpack. CI enables both. No Cloudflare credentials or deployment are required.
 
-See [Contributing](CONTRIBUTING.md) for rule tests and workflow SHA pins. Report vulnerabilities
+See [Contributing](CONTRIBUTING.md) for rule tests, workflow SHA pins and [releases](CONTRIBUTING.md#releasing-phinbel). Report vulnerabilities
 privately as described in the [security policy](SECURITY.md).
 
 ## License
