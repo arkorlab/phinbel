@@ -284,6 +284,25 @@ test('Vite globs preserve exclusions and ignore unrelated overrides with collidi
   assert.equal((await value(crc)).calculate('123456789'), 0xe3069283);
 });
 
+test('Vite treats nested includes and matching glob subpaths as distinct imports', async (t) => {
+  const root = await devProject(t);
+  for (const name of ['consumer', 'driver']) {
+    const dir = join(root, 'node_modules', name);
+    await mkdir(dir, { recursive: true });
+    const exports = { '.': './index.mjs', './n/driver': './index.mjs' };
+    await writeFile(join(dir, 'package.json'), JSON.stringify({ name, exports }));
+    await writeFile(join(dir, 'index.mjs'), "export default 'original'");
+  }
+  // Vite gives both inputs the filename consumer_n_driver.js.
+  const id = 'consumer/n/driver';
+  const { found, optimized } = await explicitDeps(root, ['consumer > driver', 'consumer/n/*'], {
+    exclude: [id],
+    overrides: { driver: './adapter.mjs' },
+  });
+  assert.deepEqual(found, []);
+  assert.equal((await import(pathToFileURL(optimized[id].file))).default, 'original');
+});
+
 test('Vite dev refreshes a local override for a transitive require on restart', async (t) => {
   const root = await devProject(t);
   const dir = join(root, 'node_modules/consumer');

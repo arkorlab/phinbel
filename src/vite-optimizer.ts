@@ -18,13 +18,17 @@ export function hasLocalOverride({ mode, overrides, exclude }: Options) {
 
 // With noDiscovery, Vite publishes the optimizer metadata only after bundling.
 // Match the input names Vite 8 generates for explicit package specifiers.
+const inputPrefixLength = 161;
+
 function explicitInputName(id: string) {
   const name = id
     .replaceAll(/_+/g, '$&__')
     .replaceAll('/', '_')
     .replaceAll('.', '__')
     .replace(/\s*>\s*/g, '_n_');
-  return name.length > 170 ? name.slice(0, 161) + '_' + hash('sha256', name).slice(0, 8) : name;
+  return name.length > 170
+    ? name.slice(0, inputPrefixLength) + '_' + hash('sha256', name).slice(0, 8)
+    : name;
 }
 
 interface ExplicitInputs {
@@ -110,12 +114,8 @@ function optimizerInputs(
     return inputs;
   }
 
-  // Vite also includes the package root for a glob. Enumerate subpaths
-  // only when an active override could apply to an actual input.
-  const overrides = Object.keys(options.overrides ?? {}).filter(
-    (id) => !options.exclude?.includes(id) && Object.hasOwn(input, explicitInputName(id)),
-  );
-  const packages = new Map<string, string[]>();
+  // Collect all literal inputs first. Vite includes the root for each glob.
+  const globs = new Map<string, string[]>();
   for (const pattern of explicit.include) {
     if (!/[*?{[(]/.test(pattern)) {
       const id = pattern.replace(/\s*>\s*/g, ' > ');
@@ -124,12 +124,23 @@ function optimizerInputs(
     }
     const root = pattern.split('/', pattern.startsWith('@') ? 2 : 1).join('/');
     add(explicitInputName(root), { id: root });
-    if (!overrides.some((id) => id.startsWith(root + '/'))) continue;
-    const paths = packages.get(root) ?? [...packageSubpaths(root, explicit.root)];
-    packages.set(root, paths);
-    for (const path of paths) {
+    const patterns = globs.get(root) ?? [];
+    patterns.push(pattern);
+    globs.set(root, patterns);
+  }
+
+  // A glob can overlap a subpath override or a literal such as
+  // "consumer > driver" (which shares its name with "consumer/n/driver").
+  // Skip enumerating packages that cannot affect any of these inputs.
+  const overrides = Object.keys(options.overrides ?? {}).map(explicitInputName);
+  const names = [...inputs.keys(), ...overrides].filter((name) => Object.hasOwn(input, name));
+  for (const [root, patterns] of globs) {
+    const prefix = explicitInputName(root + '/').slice(0, inputPrefixLength);
+    if (!names.some((name) => name.startsWith(prefix))) continue;
+    for (const path of packageSubpaths(root, explicit.root)) {
       const id = root + '/' + path;
-      if (posix.matchesGlob(id, pattern)) add(explicitInputName(id), { id });
+      if (patterns.some((pattern) => posix.matchesGlob(id, pattern)))
+        add(explicitInputName(id), { id });
     }
   }
   return inputs;
