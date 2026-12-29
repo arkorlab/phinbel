@@ -4,8 +4,19 @@ import { join } from 'node:path';
 import { parse as parseJSONC, type ParseError } from 'jsonc-parser';
 import { parse as parseTOML } from 'smol-toml';
 
-function enabled(flags: unknown) {
-  return Array.isArray(flags) && flags.includes('nodejs_compat');
+function enabled(flags: unknown, date: unknown) {
+  if (!Array.isArray(flags) || !flags.includes('nodejs_compat') || flags.includes('no_nodejs_zlib'))
+    return false;
+  // Older Workers expose the module but calling its codec stubs throws.
+  // nodejs_compat_v2 alone does not turn on nodejs_zlib before this date.
+  if (flags.includes('nodejs_zlib')) return true;
+  const value = date instanceof Date ? date.toISOString() : date;
+  return (
+    typeof value === 'string' &&
+    /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    value >= '2024-09-23' &&
+    new Date(value).toISOString().startsWith(value)
+  );
 }
 
 // The CLI builds a single Worker and has no --env selection. Infer a native
@@ -23,12 +34,16 @@ export function wranglerNodeCompat(root: string) {
     const config = path.endsWith('.toml')
       ? parseTOML(data)
       : parseJSONC(data, errors, { allowTrailingComma: true });
-    if (errors.length || !enabled(config?.compatibility_flags)) return false;
+    if (errors.length || !enabled(config?.compatibility_flags, config?.compatibility_date))
+      return false;
     return Object.values(config.env ?? {}).every(
       (env) =>
         env &&
         typeof env === 'object' &&
-        (!('compatibility_flags' in env) || enabled(env.compatibility_flags)),
+        enabled(
+          'compatibility_flags' in env ? env.compatibility_flags : config.compatibility_flags,
+          'compatibility_date' in env ? env.compatibility_date : config.compatibility_date,
+        ),
     );
   } catch {
     // Wrangler is optional. Leave its validation and diagnostics to Wrangler.

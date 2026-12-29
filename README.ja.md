@@ -121,7 +121,7 @@ const message = await text(note.contentIterator({ maxSize: 1024 }));
 
 #### 実行環境の選択
 
-- `nodejs_compat` が有効な場合は workerd の圧縮処理、ストリーム、Buffer、ファイルシステムを利用し、不足する ZIP、CRC-32C、イテレーターの API を補います。Cloudflare Vite ではビルド時に Worker の設定を自動判定します。CLI は作業ディレクトリーに `wrangler.json`、`wrangler.jsonc`、`wrangler.toml` のいずれか1つがあり、トップレベルでフラグが有効で、各環境の設定も一致する場合に自動判定します。ほかのバンドラーや自動判定できない場合は `nodeCompat: true` で選択できます。明示した `nodeCompat` の値が優先されます。Phinbel が Cloudflare の設定を変更することはありません。
+- `nodejs_compat` が有効な場合は workerd の圧縮処理、ストリーム、Buffer、ファイルシステムを利用し、不足する ZIP、CRC-32C、イテレーターの API を補います。Cloudflare Vite ではビルド時に Worker の設定を自動判定します。CLI は作業ディレクトリーに `wrangler.json`、`wrangler.jsonc`、`wrangler.toml` のいずれか1つがあり、トップレベルとすべての環境で Node.js 互換性とネイティブ zlib が有効な場合に自動判定します。互換日付が `2024-09-23` 以降か、`nodejs_zlib` の明示が必要です。`no_nodejs_zlib` があれば自動判定を無効にします。ほかのバンドラーや自動判定できない場合は `nodeCompat: true` で選択できます。明示した `nodeCompat` の値が優先されます。Phinbel が Cloudflare の設定を変更することはありません。
 - `nodeCompat: false` の場合や Node.js 互換性を確認できない場合は、Worker 向けに同梱の JavaScript 実装を使います。Upwind では既定で Edge ルートに適用し、通常の Node.js ルートでは組み込み実装を維持します。明示的な外部化、既存の互換実装、プロジェクトのエイリアスを優先します。除外する名前は `exclude: ['node:zlib', 'zlib']` のように個別に指定します。
 - どちらの実装も gzip、DEFLATE（zlib 形式と raw 形式）、形式を自動判別する `unzip`、Brotli、Zstandard で同期 API、コールバック、Transform ストリームを使えます。`crc32`、`crc32c`、`codes`、`constants` も提供します。名前付きインポートを使うと、バンドラーが使わないコーデックを除外できます。
 - JavaScript 版は Worker のスレッド上で処理します。Brotli と Zstandard の展開、Zstandard の圧縮では入力全体をメモリーに保持します。Zstandard の圧縮で明示的にフラッシュすると、単一フレーム内に非圧縮ブロックを書き出します。このとき、出力済みの入力を保持するのはチェックサムを指定した場合だけです。入力サイズを制限し、一括処理では `maxOutputLength` を指定してください。圧縮後のバイト列は Node.js と異なる場合があります。高度な圧縮パラメーター、ネイティブのフラッシュ動作、処理途中の `params()` による変更が必要な場合は実行環境の公開 API を使います。この場合も Workers では Node.js 内部のハンドルを利用できません。
