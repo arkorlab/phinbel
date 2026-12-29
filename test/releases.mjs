@@ -1,12 +1,13 @@
-// Opt-in registry check. npm test uses the lockfile and stays offline.
+// Opt-in registry check. pnpm test uses the lockfile and stays offline.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { createRequire, findPackageJSON } from 'node:module';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
 
+import { spawnSync } from 'cross-spawn';
 import { createResolver, rules, sourceRules } from 'phinbel/core';
 import { extract } from 'tar';
 
@@ -14,19 +15,17 @@ import { request } from './workerd.mjs';
 
 const run = promisify(execFile);
 
-async function pack(root, name, versions) {
-  const { stdout } = await run(
-    process.execPath,
-    [
-      process.env.npm_execpath,
-      'pack',
-      '--ignore-scripts',
-      '--json',
-      ...versions.map((version) => name + '@' + version),
-    ],
-    { cwd: root, maxBuffer: 32 * 1024 * 1024 },
+// pnpm pack builds a workspace package. Use npm's registry client to
+// download the requested published archives, even from a pnpm run script.
+function pack(root, name, versions) {
+  const result = spawnSync(
+    'npm',
+    ['pack', '--ignore-scripts', '--json', ...versions.map((version) => name + '@' + version)],
+    { cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
   );
-  return JSON.parse(stdout);
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout);
 }
 
 async function unpack(root, dir, name, { version, filename }) {
@@ -76,7 +75,7 @@ test('every published version and entry has a working replacement', async (t) =>
   const web = [];
   for (const [name, rows] of Map.groupBy(rules, (rule) => rule.name)) {
     const versions = Map.groupBy(rows, (rule) => rule.version);
-    const archives = await pack(root, name, [...versions.keys()]);
+    const archives = pack(root, name, [...versions.keys()]);
     assert.equal(archives.length, versions.size);
     for (const { version, filename } of archives) {
       const dir = join(root, version, 'node_modules', name);
@@ -149,18 +148,32 @@ test('the published SSH, XZ and QStash files can be bundled and used in workerd'
     semver: '5.7.2',
     'readable-stream': '1.0.27-1',
     isarray: '0.0.1',
+    inherits: '2.0.4',
     'core-util-is': '1.0.3',
     'crypto-js': '4.2.0',
   })) {
-    const [archive] = await pack(root, name, [version]);
+    const [archive] = pack(root, name, [version]);
     await unpack(root, join(root, 'node_modules', name), name, archive);
   }
-  const node = [],
-    web = [];
+  // pnpm keeps dependencies private. Share each installed dependency with
+  // the archived fixtures without changing which package owns its imports.
+  const require = createRequire(import.meta.url);
+  for (const [consumer, dependencies] of Object.entries({
+    'ssh2-streams': ['asn1', 'bcrypt-pbkdf', 'streamsearch'],
+    'ssh2-sftp-client': ['concat-stream'],
+    '@upstash/qstash': ['jose', 'neverthrow', 'uncrypto'],
+  })) {
+    for (const name of dependencies) {
+      const dir = dirname(findPackageJSON(name, require.resolve(consumer)));
+      await symlink(dir, join(root, 'node_modules', name), 'junction');
+    }
+  }
+  const node = [];
+  const web = [];
   let files = 0;
   for (const [name, rows] of Map.groupBy(sourceRules, (rule) => rule.name)) {
     const versions = new Set(rows.flatMap((rule) => rule.versions));
-    const archives = await pack(root, name, [...versions]);
+    const archives = pack(root, name, [...versions]);
     assert.equal(archives.length, versions.size);
     for (const archive of archives) {
       const { version } = archive;

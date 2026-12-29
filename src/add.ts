@@ -52,7 +52,7 @@ function detectManager(root: string, pkg: Manifest): Manager {
     );
     if (found.length > 1) throw new Error('Multiple lockfiles found. Specify --package-manager');
     if (found.length) return manager(found[0][0]);
-    if (dirname(dir) === dir || existsSync(join(dir, '.git'))) return 'npm';
+    if (dirname(dir) === dir || existsSync(join(dir, '.git'))) return 'pnpm';
   }
 }
 

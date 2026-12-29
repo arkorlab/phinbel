@@ -12,6 +12,9 @@ import phinbel, { phinbel as namedPlugin } from 'phinbel/upwind';
 import { createAdapter, upwindRoot } from './upwind-host.mjs';
 
 const require = createRequire(import.meta.url);
+// pnpm sets npm_lifecycle_event on every OS. CI enables the same builds in the full suite.
+const runBuilds =
+  process.env.npm_lifecycle_event === 'test:upwind' || process.env.PHINBEL_UPWIND_E2E === '1';
 const context = {
   phase: 'phase-production-build',
   projectDir: process.cwd(),
@@ -609,7 +612,7 @@ async function checkClientPage(root) {
 test(
   'next build --turbopack preserves client boundaries and refreshes cached conditional overrides',
   {
-    skip: process.env.PHINBEL_UPWIND_E2E !== '1',
+    skip: !runBuilds,
     timeout: 480_000,
   },
   async (t) => {
@@ -717,7 +720,7 @@ for (const bundler of ['turbopack', 'webpack']) {
   test(
     `next build --${bundler} hands the rewritten server route to Upwind`,
     {
-      skip: process.env.PHINBEL_UPWIND_E2E !== '1',
+      skip: !runBuilds,
       timeout: 240_000,
     },
     async (t) => {

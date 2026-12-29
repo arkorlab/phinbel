@@ -9,7 +9,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, tests and pull requests.
 - `src/upwind.ts` returns an Upwind plugin. Only change dependency resolution in
   `modifyConfig`. Upwind owns the Next.js adapter and build completion.
   Turbopack calls `src/upwind-loader.cts` on already resolved entries.
-- Run `npm run build` before a focused `node --test test/<name>.test.mjs` because tests import
-  built files. Run `npm run test:upwind` for changes to the plugin or loader.
+- Use pnpm 12.18.0 and install dependencies with `pnpm install --frozen-lockfile`.
+- Run `pnpm run build` before a focused `node --test test/<name>.test.mjs` because tests import
+  built files. Run `pnpm run test:upwind` for changes to the plugin or loader.
 - Keep the workflow's full action SHAs and `.github/workflows/actions.lock` in sync. Update
   both READMEs when changing the public API.

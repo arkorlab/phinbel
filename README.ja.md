@@ -6,18 +6,18 @@ Phinbel は、Cloudflare Workers 向けのビルド時に npm パッケージの
 
 ## 試す
 
-Node.js 24.10 以降でこのリポジトリーを開き、次のコマンドを実行します。
+Node.js 24.10 以降と pnpm 12.18.0 を用意し、リポジトリーのルートで次のコマンドを実行します。`pnpm pack` は自動で `pnpm run build` を実行し、アーカイブを作成します。
 
 ```sh
-npm ci --ignore-scripts
-npm pack
+pnpm install --frozen-lockfile
+pnpm pack
 ```
 
-npm 公開前は、利用するアプリ側で `npm install -D /path/to/phinbel-0.1.0.tgz` を実行してください。
+npm 公開前は、利用するアプリ側で `pnpm add -D --ignore-scripts /path/to/phinbel-0.1.0.tgz` を実行してください。このコマンドではインストール時のスクリプトを実行しません。esbuild は対応するプラットフォームのバイナリーをオプションの依存パッケージから読み込めます。
 
 ```sh
-npx phinbel check src/worker.ts --json
-npx phinbel build src/worker.ts -o dist/worker.mjs --strict
+pnpm exec phinbel check src/worker.ts --json
+pnpm exec phinbel build src/worker.ts -o dist/worker.mjs --strict
 ```
 
 `check` はアプリを実行せずに、置換後の依存関係をメモリー上で解析します。`build` は ES モジュールを生成します。どちらも作業ディレクトリーの設定を自動で読み込みます。`--strict` を指定すると設定ファイルのモードより優先されます。CLI は `events` などの組み込みモジュール名について、インストール済みの互換パッケージと `browser` 設定を先に確認します。既定では明示的な `node:` の読み込みを実行環境に委ねます。デプロイは行いません。
@@ -37,15 +37,15 @@ export default defineConfig({ overrides: { bcrypt: 'bcryptjs' } });
 ```
 
 ```sh
-npx phinbel add --dry-run --json
-npx phinbel add
+pnpm exec phinbel add --dry-run --json
+pnpm exec phinbel add
 ```
 
 `add` はエントリーファイルを必要とせず、`audit` モードでも `exclude` を除くすべての `overrides` を調べます。`@scope/shim/worker` からは `@scope/shim` を抽出します。ローカルの JS・TS アダプターは実行せず、静的に特定できるインポートをたどります。ディレクトリーを指定した場合は、Workers 向けの `import` と `require` の両方のエントリーを調べます。実行時に名前が決まる依存関係は対象外です。組み込みルールの置換先は元のパッケージまたは Phinbel に含まれるため、追加は不要です。
 
 まず `--dry-run` でパッケージ名を確認してください。`--json` では追加予定の `packages`、実際に追加した `added`、追加を省いた `skipped`、エラーの `errors` を確認できます。`--dry-run` なしの `add` だけがパッケージマネージャーを呼び出し、`root`（既定は作業ディレクトリー）の `package.json` の `dependencies` とロックファイルを更新します。`devDependencies` にだけある場合はバージョン指定を保って移動し、既存の通常依存、任意依存、ピア依存は維持します。
 
-別の設定ファイルは `--config path/to/file.ts` で指定できます。パッケージマネージャーは対象ディレクトリーから親に向かって `packageManager` とロックファイルを探して判定し、見つからない場合は npm を使います。`--package-manager` で `npm`、`pnpm`、`yarn`、`bun` のいずれかを明示できます。新規パッケージのバージョンはパッケージマネージャーが選択します。インストール時のライフサイクルスクリプトは無効にします。
+別の設定ファイルは `--config path/to/file.ts` で指定できます。パッケージマネージャーは対象ディレクトリーから親に向かって `packageManager`、ロックファイル、`pnpm-workspace.yaml` を探して判定し、見つからない場合は pnpm を使います。`--package-manager` で `pnpm`、`npm`、`yarn`、`bun` のいずれかを明示できます。新規パッケージのバージョンはパッケージマネージャーが選択します。インストール時のライフサイクルスクリプトは無効にします。
 
 ## 置換の範囲
 
@@ -115,7 +115,7 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 - **XZ** は XZ/LZMA2 のバッファー処理、コールバック、ストリームに対応します。Node.js 向けは `Buffer` と Node.js のストリームを使うため `nodejs_compat` が必要です。3.0.0 以降のブラウザー向け、`/inline`、`/wasm` では互換フラグなしで Promise と Web Streams が使えます。ブラウザー向けの同期 API は元の仕様どおり例外になります。入力全体をメモリーに保持し、処理の終了時に出力するため、データ量を制限してください。展開時の `memlimit` は辞書と出力サイズの両方に適用します。ネイティブの並列処理、独自のフィルター列、WASM のポインターや独自ローダーは使えません。
 - **QStash** はメッセージの送信、検証、Worker からの開発サーバーの疎通確認を維持します。開発サーバーのバイナリーは Worker から起動できないため、別途起動してください。
 
-`phinbel/core` と `phinbel` は、エントリー置換用の `rules` とファイル変換用の `sourceRules` を公開します。独自に組み込む場合は、読み込んだファイルを `createResolver().transform(absoluteFile, code)` に渡します。変更があるときは変換後のソース、ないときは `undefined` を返します。ファイル変換時の CLI と `onFinding` の報告は `action: "replace"` で、`importer` と `resolved` は同じファイルになり、`replacement` は付きません。変換を無効にするにはパッケージ名を `exclude` に指定します。登録済みの npm 公開版は `npm run test:releases` で検証できます。
+`phinbel/core` と `phinbel` は、エントリー置換用の `rules` とファイル変換用の `sourceRules` を公開します。独自に組み込む場合は、読み込んだファイルを `createResolver().transform(absoluteFile, code)` に渡します。変更があるときは変換後のソース、ないときは `undefined` を返します。ファイル変換時の CLI と `onFinding` の報告は `action: "replace"` で、`importer` と `resolved` は同じファイルになり、`replacement` は付きません。変換を無効にするにはパッケージ名を `exclude` に指定します。登録済みの npm 公開版は `pnpm run test:releases` で検証できます。
 
 ## 設定ファイルを使う場合
 
@@ -161,7 +161,13 @@ export default defineConfig({
 
 **[Upwind #955](https://github.com/arkorlab/upwind/pull/955) のプラグイン API が必要です。** npm で公開済みの `@stayingupwind/adapter@0.10.0` は `plugins` を無視するため、#955 を含むビルドを使ってください。Phinbel では[マージ時のコミット](https://github.com/arkorlab/upwind/commit/73825c9bf6370dedd27b5c8fb846803f04280c42)で検証しています。
 
-公開前に試すには、[Upwind のローカルインストール例](https://github.com/arkorlab/upwind/blob/73825c9bf6370dedd27b5c8fb846803f04280c42/.github/workflows/ci.yaml#L271-L297)に従って、同じコミットから adapter、core、runtime をそれぞれ `pnpm pack` で固めます。アプリの `devDependencies` に adapter の tarball を指定し、npm の `overrides` に core と runtime の tarball を指定してください。
+公開前に試すには、まず Upwind のリポジトリーで `pnpm install --frozen-lockfile` を実行してください。次に、[Upwind のパッケージ作成例](https://github.com/arkorlab/upwind/blob/73825c9bf6370dedd27b5c8fb846803f04280c42/.github/workflows/ci.yaml#L271-L277)に従って、同じコミットで adapter、core、runtime の各パッケージに対して `pnpm pack` を実行します。アプリのルートに `adapter.tgz`、`core.tgz`、`runtime.tgz` を置き、`package.json` の `devDependencies` に `"@stayingupwind/adapter": "file:./adapter.tgz"` を追加します。`pnpm-workspace.yaml` に次の設定を追加し、`pnpm install` でロックファイルを更新してください。
+
+```yaml
+overrides:
+  '@stayingupwind/core': file:./core.tgz
+  '@stayingupwind/runtime': file:./runtime.tgz
+```
 
 ```js
 // adapter.mjs
@@ -171,7 +177,7 @@ import phinbel from 'phinbel/upwind';
 export default createAdapter({ plugins: [phinbel()] });
 ```
 
-Next.js の `adapterPath` にこのファイルを指定し、`next build` または `next build --webpack` を実行します。
+Next.js の `adapterPath` にこのファイルを指定し、`pnpm exec next build` または `pnpm exec next build --webpack` を実行します。
 
 ```js
 // next.config.mjs
@@ -184,7 +190,7 @@ export default {
 
 **移行方法**　`withPhinbel(upwind, options)` または `phinbel(options)(upwind)` を使っていた場合は、`plugins` 配列に `phinbel(options)` を追加します。`phinbel/upwind/adapter` は廃止しました。ほかのアダプター設定は `createAdapter` にそのまま渡せます。
 
-Upwind は登録順にプラグインを実行します。Phinbel が依存先を切り替えるのは Cloudflare 向けの本番サーバービルドだけです。開発時、ブラウザー向け、Node 向けのビルドには適用しません。既定では Upwind の `projectDir` を基準に `phinbel.config.ts` と置換先を解決します。例えば `next build apps/web` では `apps/web` が基準です。設定ファイルは省略でき、`phinbel({ mode: 'strict' })` などの引数が優先されます。
+Upwind は登録順にプラグインを実行します。Phinbel が依存先を切り替えるのは Cloudflare 向けの本番サーバービルドだけです。開発時、ブラウザー向け、Node 向けのビルドには適用しません。既定では Upwind の `projectDir` を基準に `phinbel.config.ts` と置換先を解決します。例えば `pnpm exec next build apps/web` では `apps/web` が基準です。設定ファイルは省略でき、`phinbel({ mode: 'strict' })` などの引数が優先されます。
 
 Turbopack は React Server と Edge ランタイム用のエントリーも判定し、元のモジュール形式に合わせて ESM または CommonJS で置換先を読み込みます。上書きの対象は Turbopack が解決できる JavaScript または TypeScript のパッケージルートで、JSX と TSX にも対応します。明示的な置換は Upwind の既定の外部化設定に優先します。アプリや先に実行するプラグインが `serverExternalPackages` に指定したパッケージを置換する場合は、その指定を外してください。外部化された親パッケージは必要に応じて `transpilePackages` に追加してください。
 
@@ -192,7 +198,7 @@ Turbopack と webpack は、先頭に `'use client'` があるパッケージの
 
 Cache Components が有効なときは、Turbopack が `next-js` 条件で選んだエントリーも置換の対象になります。拡張子が省略されたエントリーには、Next.js の既定の順序かプロジェクトの `turbopack.resolveExtensions` を使います。置換先は引き続き Workers 向けの条件と拡張子の順序で解決します。
 
-Next.js 16.5.3 の Edge ランタイムでは、Turbopack の App Router と webpack の Pages Router API ルートで置換を検証しています。ルートハンドラーだけの App Router 構成で `next build --webpack` を使うと、クライアント参照マニフェストが見つからず Edge ルートのビルドに失敗することがあります。Next.js 単体でも再現したため、この構成では Turbopack を使ってください。
+Next.js 16.5.3 の Edge ランタイムでは、Turbopack の App Router と webpack の Pages Router API ルートで置換を検証しています。ルートハンドラーだけの App Router 構成で `pnpm exec next build --webpack` を使うと、クライアント参照マニフェストが見つからず Edge ルートのビルドに失敗することがあります。Next.js 単体でも再現したため、この構成では Turbopack を使ってください。
 
 [詳しい設定と制約](README.md) · [バンドラー別のテスト](test/bundlers.test.mjs) · [貢献ガイド](CONTRIBUTING.md) · [脆弱性の報告](SECURITY.md)
 

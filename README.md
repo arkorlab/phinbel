@@ -10,14 +10,14 @@ Some libraries choose between a native addon and JavaScript at runtime. When a b
 
 ## Try the source build
 
-Use Node.js 24.10 or newer. Until the first npm release, build a tarball from this checkout.
+Use Node.js 24.10 or newer and pnpm 12.18.0. Until the first npm release, build a tarball from this checkout. The `pnpm pack` command runs `pnpm run build` automatically.
 
 ```sh
-npm ci --ignore-scripts
-npm pack
+pnpm install --frozen-lockfile
+pnpm pack
 ```
 
-In the application, install the resulting file with `npm install -D /path/to/phinbel-0.1.0.tgz`. The app still needs its dependencies installed. Phinbel never installs replacements or changes the lockfile at build time.
+In the application, install the resulting file with `pnpm add -D --ignore-scripts /path/to/phinbel-0.1.0.tgz`. This skips install scripts for this command. On supported platforms, esbuild loads its binary from an optional dependency without running its install script. The app still needs its dependencies installed. Phinbel never installs replacements or changes the lockfile at build time.
 
 ## Bundlers
 
@@ -46,7 +46,7 @@ Each entry exports the same factory as both `default` and `phinbel`. For example
 | Rspack   | `phinbel/rspack`   |
 | Rsbuild  | `phinbel/rsbuild`  |
 
-The root export still exposes `phinbel.vite()` and the other unplugin factories. On Rollup, put Phinbel before node-resolve and commonjs. On Vite, the plugin runs in server environments during `vite build`. Set `environments` only when you need to restrict the plugin to specific server environments. Client bundles and the dev optimizer are outside its scope.
+The root export still exposes `phinbel.vite()` and the other unplugin factories. On Rollup, put Phinbel before node-resolve and commonjs. On Vite, the plugin runs in server environments during `pnpm exec vite build`. Set `environments` only when you need to restrict the plugin to specific server environments. Client bundles and the dev optimizer are outside its scope.
 
 Configure the bundler to include dependencies and the `workerd` export condition. The [integration tests](test/bundlers.test.mjs) include complete build options for each host. A package already marked external cannot be inspected through its imports.
 
@@ -123,9 +123,9 @@ These rules run with the same `phinbel()` or CLI defaults. Phinbel changes only 
 ## CLI
 
 ```sh
-npx phinbel check src/worker.ts --json
-npx phinbel check --strict
-npx phinbel build src/worker.ts -o dist/worker.mjs --strict
+pnpm exec phinbel check src/worker.ts --json
+pnpm exec phinbel check --strict
+pnpm exec phinbel build src/worker.ts -o dist/worker.mjs --strict
 ```
 
 - `check` builds the reachable graph in memory, following replacements, without executing the application. Omit the entry to look for `src/index` or `index` in JS or TS. The JSON report includes findings, one importer trail per finding, warnings and errors. If a build fails without a dependency graph, the CLI can make a second pass in memory to recover the trails. The reported diagnostics come from the original build.
@@ -145,15 +145,15 @@ export default defineConfig({ overrides: { bcrypt: 'bcryptjs' } });
 ```
 
 ```sh
-npx phinbel add --dry-run --json
-npx phinbel add
+pnpm exec phinbel add --dry-run --json
+pnpm exec phinbel add
 ```
 
 `add` scans all configured overrides except those in `exclude`, even in audit mode. It needs no app entry. It collects package roots such as `@scope/shim` from `@scope/shim/worker` and follows static imports through local JS and TS adapters without running them. For a local directory, it scans the Worker entries for both `import` and `require`. Computed imports are outside this scan. Built-in replacements come with the source package or Phinbel and require no installation step.
 
 Review the package names with `--dry-run` first. The JSON report lists planned `packages`, actual `added` packages, `skipped` names and `errors`. Only `add` without `--dry-run` runs a package manager. It saves new packages in `dependencies` under `root` (defaulting to the working directory) and updates the lockfile. A dev-only dependency moves with its existing specifier. Existing runtime, optional and peer declarations are left alone.
 
-Use `--config path/to/file.ts` to select another config. Phinbel looks for `packageManager` or a lockfile in the package and its parents, defaulting to npm. To select a manager explicitly, pass `--package-manager npm`, `pnpm`, `yarn` or `bun`. The manager chooses versions for new packages. The install skips lifecycle scripts.
+Use `--config path/to/file.ts` to select another config. Phinbel looks for `packageManager`, a lockfile or `pnpm-workspace.yaml` in the package and its parents. If it finds none, it uses pnpm. To choose explicitly, pass `--package-manager` followed by `pnpm`, `npm`, `yarn` or `bun`. The manager chooses versions for new packages. The install skips lifecycle scripts.
 
 ### Configuration
 
@@ -183,7 +183,13 @@ The default export of `phinbel/upwind` returns an `UpwindPlugin`. Add it to the 
 
 **Requires the plugin API from [Upwind #955](https://github.com/arkorlab/upwind/pull/955).** The npm release `@stayingupwind/adapter@0.10.0` ignores `plugins`. Use a build that includes #955. Phinbel tests against the [merged revision](https://github.com/arkorlab/upwind/commit/73825c9bf6370dedd27b5c8fb846803f04280c42).
 
-To try it before release, follow [Upwind’s local installation example](https://github.com/arkorlab/upwind/blob/73825c9bf6370dedd27b5c8fb846803f04280c42/.github/workflows/ci.yaml#L271-L297). Pack the adapter, core and runtime from the same checkout, use the adapter tarball as a dev dependency and point npm’s `overrides` at the core and runtime tarballs.
+To try it before release, run `pnpm install --frozen-lockfile` in the Upwind checkout. Then use [Upwind’s packing commands](https://github.com/arkorlab/upwind/blob/73825c9bf6370dedd27b5c8fb846803f04280c42/.github/workflows/ci.yaml#L271-L277) to run `pnpm pack` for the adapter, core and runtime from the same checkout. Put `adapter.tgz`, `core.tgz` and `runtime.tgz` in the app root. Add `"@stayingupwind/adapter": "file:./adapter.tgz"` to `devDependencies` in `package.json`. Set the following overrides in `pnpm-workspace.yaml` and run `pnpm install` to update the lockfile.
+
+```yaml
+overrides:
+  '@stayingupwind/core': file:./core.tgz
+  '@stayingupwind/runtime': file:./runtime.tgz
+```
 
 ```js
 // adapter.mjs
@@ -193,7 +199,7 @@ import phinbel from 'phinbel/upwind';
 export default createAdapter({ plugins: [phinbel()] });
 ```
 
-Point Next.js at this file, then run `next build` or `next build --webpack`.
+Point Next.js at this file, then run `pnpm exec next build` or `pnpm exec next build --webpack`.
 
 ```js
 // next.config.mjs
@@ -206,24 +212,24 @@ export default {
 
 **Migration.** Replace `withPhinbel(upwind, options)` or `phinbel(options)(upwind)` with `phinbel(options)` in the plugin array. The `phinbel/upwind/adapter` entry has been removed. Keep any other adapter options on `createAdapter`.
 
-Upwind runs plugin hooks in registration order. Phinbel only changes dependency resolution for Cloudflare production server builds. It leaves development, browser bundles and Node targets alone. By default it reads the optional `phinbel.config.ts` and resolves replacements in Upwind's `projectDir` (for example, `apps/web` for `next build apps/web`). Inline options such as `phinbel({ mode: 'strict' })` take precedence.
+Upwind runs plugin hooks in registration order. Phinbel only changes dependency resolution for Cloudflare production server builds. It leaves development, browser bundles and Node targets alone. By default it reads the optional `phinbel.config.ts` and resolves replacements in Upwind's `projectDir` (for example, `apps/web` for `pnpm exec next build apps/web`). Inline options such as `phinbel({ mode: 'strict' })` take precedence.
 
 Both Next.js bundlers preserve package entries marked with `'use client'` so that React can identify Client Components. During App Router server rendering, Phinbel also leaves the dependencies of Client Components unchanged so they match the browser bundle. A Server Component can still use the replacement for the same import. webpack identifies this boundary by the SSR layer. Turbopack uses Next.js’s `server-only` marker for the current module graph. Keep Next.js’s default mapping for this marker. This distinction does not cover shared Pages Router page code. When Cache Components is enabled, the Turbopack loader also recognizes package roots selected by the `next-js` export condition. For extensionless package entries the loader follows the default Next.js extension order or the project’s `turbopack.resolveExtensions`. Replacement modules still use Worker conditions and extension order.
 
 Turbopack uses a loader for selected package entry files in `node_modules`. Overrides there require a resolvable JavaScript or TypeScript package root, including JSX or TSX. A project override takes precedence over Upwind's default externalization. Remove the package from `serverExternalPackages` in your app or any earlier plugin before overriding it. The loader recognizes React Server and Edge runtime entries and forwards the original entry’s ESM or CommonJS exports. Direct imports of the same physical entry share the rewrite. For an externalized parent, add the parent to Next's `transpilePackages` so the bundler can see its dependencies. A strict check cannot inspect externalized code or arbitrary computed imports.
 
-**Next.js 16.5.3 and Edge routes.** We test the Edge runtime with the App Router on Turbopack and a Pages Router API route on webpack. In a minimal App Router project containing only route handlers, `next build --webpack` can fail to collect Edge route data because the client reference manifest is missing. We reproduced this with Next.js alone. Use Turbopack for that configuration.
+**Next.js 16.5.3 and Edge routes.** We test the Edge runtime with the App Router on Turbopack and a Pages Router API route on webpack. In a minimal App Router project containing only route handlers, `pnpm exec next build --webpack` can fail to collect Edge route data because the client reference manifest is missing. We reproduced this with Next.js alone. Use Turbopack for that configuration.
 
 ## Development
 
 ```sh
-npm ci --ignore-scripts
-npm run format
-npm test
-npm run test:upwind
+pnpm install --frozen-lockfile
+pnpm run format
+pnpm run test
+pnpm run test:upwind
 ```
 
-The suite builds with seven bundlers and runs real CLI and Cloudflare Vite bundles in local workerd through Miniflare. The additional Upwind suite runs production Next.js builds with Turbopack and webpack. CI enables both. No Cloudflare credentials or deployment are required. Run `npm run test:releases` separately to test the registered npm archives in workerd.
+The suite builds with seven bundlers and runs real CLI and Cloudflare Vite bundles in local workerd through Miniflare. The additional Upwind suite runs production Next.js builds with Turbopack and webpack. CI enables both. No Cloudflare credentials or deployment are required. Run `pnpm run test:releases` separately to test the registered npm archives in workerd.
 
 See [Contributing](CONTRIBUTING.md) for rule tests and workflow SHA pins. Report vulnerabilities
 privately as described in the [security policy](SECURITY.md).

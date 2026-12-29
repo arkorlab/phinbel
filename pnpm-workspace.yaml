@@ -1,0 +1,21 @@
+# Only the explicit install step may change node_modules.
+verifyDepsBeforeRun: false
+strictPeerDependencies: true
+# The optional adapter peer on the registry predates Upwind plugins.
+autoInstallPeers: false
+
+# The fixtures use the JS fallbacks. esbuild and workerd resolve their
+# platform binaries from optional dependencies without postinstall scripts.
+allowBuilds:
+  '@audc/bufferutil': false
+  '@trufflesuite/bigint-buffer': false
+  bufferutil: false
+  cpu-features: false
+  esbuild: false
+  fsevents: false
+  keccak: false
+  node-liblzma: false
+  sse4_crc32: false
+  ssh2: false
+  utf-8-validate: false
+  workerd: false

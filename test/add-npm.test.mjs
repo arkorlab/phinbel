@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -9,7 +10,7 @@ import { spawnSync } from 'cross-spawn';
 const cli = join(import.meta.dirname, '../dist/cli.js');
 
 function project(t) {
-  const root = mkdtempSync(join(import.meta.dirname, 'cli-add-npm-'));
+  const root = mkdtempSync(join(tmpdir(), 'phinbel-add-npm-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const read = (path) => readFileSync(join(root, path), 'utf8');
   const write = (path, data) =>
@@ -52,7 +53,7 @@ test('add promotes a scoped dev dependency with offline npm and builds its overr
   write('phinbel.json', { overrides: { legacy: name + '/worker' } });
   write('index.mjs', "export { default } from 'legacy'");
 
-  const first = run('add');
+  const first = run('add', '--package-manager', 'npm');
   assert.equal(first.packageManager, 'npm');
   assert.deepEqual(first.added, [name]);
   const manifest = read('package.json');
@@ -65,6 +66,7 @@ test('add promotes a scoped dev dependency with offline npm and builds its overr
   assert.ok(packages['node_modules/' + name]);
 
   const second = run('add');
+  assert.equal(second.packageManager, 'npm');
   assert.deepEqual(second.added, []);
   assert.deepEqual(second.skipped, [name]);
   assert.equal(read('package.json'), manifest);
@@ -100,7 +102,7 @@ test('add keeps a bare browser shim in production and ignores explicit node: imp
   `,
   );
 
-  const report = run('add');
+  const report = run('add', '--package-manager', 'npm');
   assert.deepEqual(report.added, ['events']);
   const manifest = JSON.parse(read('package.json'));
   assert.deepEqual(manifest.dependencies, { events: 'file:events' });

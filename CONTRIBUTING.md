@@ -7,27 +7,30 @@ Worker handles a request, even when the build passed.
 
 [Open an issue](https://github.com/arkorlab/phinbel/issues/new) with the package and version, your
 bundler, and what happened during the build or on the first request. A small reproduction, the
-import chain from `phinbel check --json`, and the Workers compatibility date and flags help us
-reproduce the problem. Remove private paths and secrets from reports. For a vulnerability, follow
+import chain from `pnpm exec phinbel check --json`, and the Workers compatibility date and flags
+help us reproduce the problem. Remove private paths and secrets from reports. For a vulnerability, follow
 [SECURITY.md](SECURITY.md).
 
 ## Local setup
 
-Use Node.js 24.10 or newer and npm. From the repository root, run
+Use Node.js 24.10 or newer and pnpm 12.18.0. From the repository root, run
 
 ```sh
-npm ci --ignore-scripts
-npm run format
-npm test
-npm run test:upwind
+pnpm install --frozen-lockfile
+pnpm run format
+pnpm run test
+pnpm run test:upwind
 ```
 
-`npm test` compiles TypeScript and runs the resolver, bundler, CLI, local workerd and adapter tests.
-The final command also runs production Next.js builds with both Turbopack and webpack. It needs no
-Cloudflare account. Run `npm run format:write` to apply the formatter and `npm pack` to try a local
-build in another application.
+`pnpm run test` compiles TypeScript and runs the resolver, bundler, CLI, local workerd and adapter
+tests. `pnpm run test:upwind` also runs production Next.js builds with Turbopack and webpack.
+These tests need no Cloudflare account.
 
-Run `npm run test:releases` when widening the version list. This optional test downloads the
+For a focused test, run `pnpm run build` first, then `node --test test/<name>.test.mjs`.
+Run `pnpm run format:write` to apply the formatter and `pnpm pack` to try a local build in
+another application.
+
+Run `pnpm run test:releases` when widening the version list. This optional test downloads the
 registered npm archives with lifecycle scripts disabled, checks their published entry points and
 exercises each selected implementation in workerd. It repeats the checks without `nodejs_compat`
 for entries that need no Node APIs. It uses the npm cache and requires registry access on a cold cache.

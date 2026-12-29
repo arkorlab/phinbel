@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { realpathSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createRequire, findPackageJSON } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -25,7 +26,8 @@ test('pinned package roots resolve to the registered implementations', () => {
     const version = dependencies[name] ?? devDependencies[name];
     // Keep the legacy native bigint-buffer addon out of the development install.
     if (name === 'bigint-buffer') continue;
-    const dir = dirname(findPackageJSON(name, import.meta.url));
+    // Node resolves pnpm links for a module, but findPackageJSON keeps the link.
+    const dir = dirname(realpathSync(findPackageJSON(name, import.meta.url)));
     const roots = new Set([
       require.resolve(name),
       fileURLToPath(import.meta.resolve(name)),
