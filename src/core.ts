@@ -4,13 +4,16 @@ import { basename, dirname, isAbsolute, join, relative, resolve as absolute, sep
 
 import enhancedResolve from 'enhanced-resolve';
 
-import { ruleGroups, sourceRules } from './rules.js';
+import { getRegistry, getSourceRules, type CompatibilityRegistry } from './registry.js';
 import { rewriteSource, sourceFilter } from './source-rules.js';
 
-export { rules, sourceRules } from './rules.js';
+export { sourceRules } from './rules.js';
+export { rules, unsupported } from './registry.js';
 
 export interface Options {
   mode?: 'safe' | 'strict' | 'audit';
+  /** Replace all built-in compatibility checks, or disable them with false. */
+  registry?: CompatibilityRegistry | false;
   /** Resolve explicit replacement modules from here. Defaults to the working directory. */
   root?: string;
   /** Exact import specifiers that must remain untouched. */
@@ -35,12 +38,6 @@ export interface Finding {
   replacement?: string;
 }
 
-export const unsupported = new Map([
-  ['better-sqlite3', 'This SQLite driver loads a native Node.js addon.'],
-  ['bcrypt', 'Native bcrypt needs a Node.js addon. Review an explicit JS adapter.'],
-  ['sharp', 'Native sharp requires libvips. Review a Workers-specific image adapter.'],
-]);
-
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -51,6 +48,7 @@ function text(value: unknown): value is string {
 
 const keys = new Set([
   'mode',
+  'registry',
   'root',
   'exclude',
   'overrides',
@@ -58,7 +56,8 @@ const keys = new Set([
   'environments',
   'onFinding',
 ]);
-export function validateOptions(value: unknown): asserts value is Options {
+
+function validateAndGetRegistry(value: unknown) {
   if (!record(value)) throw new TypeError('Phinbel options must be an object');
   for (const key of Object.keys(value)) {
     if (!keys.has(key)) throw new TypeError('Unknown Phinbel option: ' + key);
@@ -88,6 +87,11 @@ export function validateOptions(value: unknown): asserts value is Options {
         throw new TypeError('Invalid overrides entry for ' + key);
     }
   }
+  return getRegistry(value.registry as Options['registry']);
+}
+
+export function validateOptions(value: unknown): asserts value is Options {
+  validateAndGetRegistry(value);
 }
 
 // Hosts may pass a virtual ID or append a query. A literal # or ? can also
@@ -253,11 +257,14 @@ function lookup(source: string, importer: string) {
 }
 
 export function createResolver(options: Options = {}) {
-  validateOptions(options);
+  const registry = validateAndGetRegistry(options);
+  const { rules, unsupported: reasons } = registry;
+  const sourceRules = getSourceRules(registry);
+  const unsupported = new Map(Object.entries(reasons));
   const root = absolute(options.root ?? process.cwd());
   const overrides = new Map(Object.entries(options.overrides ?? {}));
   const names = new Set([
-    ...ruleGroups.map((rule) => rule.name),
+    ...rules.map((rule) => rule.name),
     ...sourceRules.map((rule) => rule.name),
     ...unsupported.keys(),
     ...overrides.keys(),
@@ -343,9 +350,7 @@ export function createResolver(options: Options = {}) {
     if (!resolved || !pkg || source !== pkg.name) return;
     const reason = unsupported.get(source);
     if (reason) return report('unsupported', reason);
-    const candidates = ruleGroups.filter(
-      (rule) => rule.name === source && rule.versions.includes(version),
-    );
+    const candidates = rules.filter((rule) => rule.name === source && rule.version === version);
     if (sourceRules.some((rule) => rule.name === source && rule.versions.includes(version))) return;
     if (!candidates.length) return report('skip', 'No verified rule for this version.');
     // A release can ship separate CommonJS and ESM loaders. Match the host's
@@ -424,7 +429,7 @@ export function createResolver(options: Options = {}) {
     context: EntryContext,
   ): string | undefined | Promise<string | undefined>;
   function resolveEntry(file: string, kind?: EntryKind, context: EntryContext = {}) {
-    if (!fileId(file)) return;
+    if (!names.size || !fileId(file)) return;
     const pkg = packageAt(file, context.dependencies);
     if (!pkg || !has(pkg.source)) return;
     const select = () => {

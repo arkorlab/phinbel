@@ -9,15 +9,17 @@ import { applyRspack } from './rspack.js';
 import { sourceFilter } from './source-rules.js';
 import { webpackHooks } from './webpack.js';
 
-export {
-  createResolver,
-  rules,
-  sourceRules,
-  validateOptions,
-  type Finding,
-  type Options,
-} from './core.js';
+export { createResolver, validateOptions, type Finding, type Options } from './core.js';
+export { sourceRules } from './rules.js';
 export { defineConfig, type PluginOptions } from './config.js';
+export {
+  defaultRegistry,
+  defineRegistry,
+  rules,
+  unsupported,
+  type CompatibilityRegistry,
+  type CompatibilityRule,
+} from './registry.js';
 
 // Rollup-compatible hosts expose this.resolve; unplugin's common context does not.
 interface RollupContext {

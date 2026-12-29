@@ -40,15 +40,10 @@ jobs:
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm run format
       - run: pnpm test
-      - name: Check the package contents
-        run: |
-          pnpm pack --ignore-scripts --out "$RUNNER_TEMP/phinbel.tgz" --json > "$RUNNER_TEMP/pack.json"
-          jq -e --slurpfile pkg package.json '
-            (.files | map(.path)) as $files |
-            ([$pkg[0].exports[], $pkg[0].bin[]] | map(ltrimstr("./"))) as $entries |
-            ($entries + ["dist/upwind.d.ts", "dist/upwind-loader.cjs", "LICENSE-APACHE", "LICENSE-MIT", "NOTICE"]) - $files == []
-          ' "$RUNNER_TEMP/pack.json"
-          test "$(node -p 'require("./package.json").license')" = 'MIT OR Apache-2.0'
+      - name: Test release tag verification
+        run: bash .github/scripts/test-release.sh
+      - name: Check the package, SBOMs and dry-run publication
+        run: bash .github/scripts/pack.sh
       - name: Typecheck an app against the packed plugin
         run: |
           app="$(mktemp -d "$PWD/upwind-fixture-XXXXXX")"
@@ -57,7 +52,7 @@ jobs:
           modules="$app/node_modules"
           adapter="$modules/@stayingupwind/adapter"
           mkdir -p "$modules/phinbel" "$adapter"
-          tar -xzf "$RUNNER_TEMP/phinbel.tgz" -C "$modules/phinbel" --strip-components=1
+          tar -xzf "$RUNNER_TEMP"/release/phinbel-*.tgz -C "$modules/phinbel" --strip-components=1
           # Use the same public declarations and exports as Upwind's published build.
           source_dir=node_modules/upwind-source/packages/adapter
           cp -R "$source_dir/types" "$adapter/dist"

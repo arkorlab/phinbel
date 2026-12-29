@@ -77,6 +77,91 @@ The tool may rewrite a SHA as its version tag when a version comment is present.
 keep the SHA, temporarily remove the version comment, regenerate, then restore the comment. Review the workflow and lockfile together. CI checks the direct references as well
 as the lockfile.
 
+## Releasing Phinbel
+
+The [Release workflow](.github/workflows/release.yaml) uses GitHub-hosted runners. Every
+version, including the first, ships with [npm provenance](https://docs.npmjs.com/generating-provenance-statements/).
+pnpm builds, tests, packs and produces the production SBOMs without publishing permissions.
+Only the `publish` job can request an OIDC token. It never checks out code or installs
+dependencies. The npm CLI uploads the exact tarball with package scripts disabled.
+
+### First publication
+
+[npm requires a registered name](https://docs.npmjs.com/cli/v12/commands/npm-trust/) before
+it accepts a Trusted Publisher. Follow [Upwind's first release](https://github.com/arkorlab/upwind/commit/803181269a76cb7d5a8f20bf6e7221d6953696fd)
+for `phinbel@0.1.0`. A temporary credential authorizes registration while GitHub Actions OIDC
+signs the provenance. There is no placeholder package or preliminary version.
+
+1. Create the GitHub environment `release` in `arkorlab/phinbel`. Require a release maintainer's
+   approval and limit deployment to tags matching `v*`. The workflow checks for required reviewers
+   before it can reference an environment that GitHub might otherwise create without protection.
+   Restrict creation and changes of release tags to maintainers. Review changes to the workflow
+   and [OpenPGP signer list](.github/release-signers.asc) on the default branch.
+2. Push the signed tag `v0.1.0` as described below. For an unregistered name this only prepares and
+   tests the artifact. Confirm the name is available and inspect the build before proceeding.
+3. In npm, create a short-lived granular access token for the publishing account. A new unscoped
+   name needs read and write access under **Packages and scopes** for all packages and permission
+   to bypass 2FA for this noninteractive publish. Treat it as a broad write credential. Store it
+   only as the `NPM_BOOTSTRAP_TOKEN` secret in the protected `release` environment. Never put its
+   value in a workflow input, issue or commit.
+4. Start the workflow on the signed tag itself, check the commit and approve the environment.
+
+   ```sh
+   gh workflow run release.yaml --ref v0.1.0 -f tag=v0.1.0 -f dry-run=false -f bootstrap=true
+   ```
+
+   The token is available to one step only after the workflow rechecks that the name is
+   unregistered. A registry error or a failed OIDC exchange cannot enable this path.
+
+5. As soon as npm accepts the upload, revoke the token and delete the environment secret, even
+   if a subsequent check fails. Confirm the provenance and review the GitHub draft. Remove the
+   temporary bootstrap input and step in a follow-up pull request after registration.
+
+### Trusted Publishing
+
+Before the next release, a package owner with 2FA and npm 11.15 or later should set up
+[npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) for GitHub Actions in the
+package settings or run
+
+```sh
+npm trust github phinbel --repository arkorlab/phinbel --file release.yaml --environment release --allow-publish
+npm trust list phinbel
+```
+
+Use the exact filename and environment above. Complete the first trusted publish within two
+days of configuration. If the grant expires, recreate it before trying again. Disable traditional
+token publishing in the package settings. After `0.1.0`, the workflow also requires npm to
+identify GitHub as the trusted publisher before it creates the draft.
+
+### Release a version
+
+1. Merge the version change and wait for CI on the default branch. Use the exact SemVer
+   in `package.json`, without build metadata. Stable releases use `latest`, prereleases use `next`.
+2. On the reviewed commit, sign an annotated tag using a key in the signer list. Pushing the
+   tag starts the release. For example, for version `0.1.0` run
+
+   ```sh
+   git tag -s v0.1.0 -m 'Phinbel 0.1.0'
+   git verify-tag v0.1.0
+   git push origin refs/tags/v0.1.0
+   ```
+
+3. Confirm the signed commit and the build artifact before approving the `release` environment.
+   Check the resulting GitHub draft and publish it when ready. It includes the npm tarball,
+   CycloneDX and SPDX SBOMs, SHA-512 checksums and generated release notes. The workflow checks
+   npm's GitHub trusted publisher marker, integrity, served bytes and provenance for the workflow,
+   tag and commit before creating the draft.
+
+To rehearse an existing signed tag, run the workflow manually with `dry-run` enabled (the
+default). This skips publication, approvals and drafting. Try the verification and packaging
+steps locally with `bash .github/scripts/test-release.sh`, then `pnpm test` and
+`RUNNER_TEMP="$(mktemp -d)" GITHUB_OUTPUT=/dev/null bash .github/scripts/pack.sh` on Linux.
+
+For a retry after a partial publication, rerun the failed jobs or dispatch from the same tag
+with the same `tag` input and `dry-run` disabled. Existing npm versions must match the artifact
+and provenance checks. Review any existing GitHub draft before retrying. The workflow does not
+overwrite drafts or published releases.
+
 ## Code of conduct
 
 Be kind, assume good faith and keep disagreement technical. Harassment, exclusionary behaviour and

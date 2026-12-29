@@ -134,9 +134,49 @@ export default defineConfig({
 
 検索先は CLI の作業ディレクトリー、Vite のルート、webpack・Rspack の `context`、esbuild の `absWorkingDir`、Next.js のアプリディレクトリーです。ほかのホストでは作業ディレクトリーを使います。設定ファイル内の相対 `root` はそのファイルの場所を基準に解決します。CLI の `--config`、バンドラーの `configFile` でファイルを指定できます。`configFile: false` で自動読み込みを無効にできます。プラグイン引数を優先し、`overrides` はキーごとに上書きし、配列は入れ替えます。
 
-`safe` は検証済みルールと明示的な置換を適用します。`strict` は既知の非互換が残ると失敗します。`audit` は置換前の依存関係を調査します。`exclude`、`overrides`、組み込みルールの順で優先します。ファイルパスに `#` が含まれていても置換できます。置換先にリソースクエリやフラグメントは指定できません。別パッケージへの置換は API の互換性を確認の上で指定してください。
+`safe` は検証済みルールと明示的な置換を適用します。`strict` は既知の非互換が残ると失敗します。`audit` は置換前の依存関係を調査します。`exclude`、`overrides`、選択したレジストリーの順で優先します。ファイルパスに `#` が含まれていても置換できます。置換先にリソースクエリやフラグメントは指定できません。別パッケージへの置換は API の互換性を確認の上で指定してください。
 
 CLI では Workers 向けのエントリーを持たないパッケージも `overrides` で置換できます。元のファイルを特定できない場合は、JSON の `resolved` が省略され、`version` が `unknown` になります。esbuild、webpack、Rspack では、同じファイルから同じパッケージを `import` と `require` の両方で読み込んでも、それぞれの条件に合わせて置換先を選択します。置換先に `main` と `module` のみが定義されているときは、`require` で `main`、`import` で `module` を優先します。読み込み方法が分からない場合は `import`、`require` の順に試します。
+
+## Compatibility Registry の切り替え
+
+設定を省略すると、CLI・各バンドラー・Upwind は組み込みの `defaultRegistry` を使います。独自のルールを共有する場合は `phinbel.config.ts` に `registry` を設定します。プラグインに `phinbel({ registry })` と直接渡すこともできます。次の例では架空のパッケージを使っています。
+
+```ts
+// phinbel.config.ts
+import { defineConfig } from 'phinbel/config';
+import { defineRegistry } from 'phinbel/registry';
+
+export default defineConfig({
+  registry: defineRegistry({
+    rules: [
+      {
+        name: 'portable-driver',
+        version: '1.0.0',
+        entry: 'dist/native.cjs',
+        replacement: 'dist/worker.mjs',
+        reason: 'Use the portable driver instead of the native binding.',
+      },
+    ],
+    unsupported: { 'native-only': 'Requires a native addon.' },
+  }),
+});
+```
+
+独自のレジストリーを指定すると、組み込みのレジストリー全体が入れ替わり、省略した項目は空になります。組み込みルールを残して追加する場合は `phinbel/registry` から `defaultRegistry` をインポートし、`defineRegistry({ ...defaultRegistry, rules: [...defaultRegistry.rules, myRule] })` と書きます。共有パッケージからオブジェクトを読み込む方法や、同じ構造の JSON も使えます。`defineRegistry` はデータを検証し、変更できないコピーを返します。型は `CompatibilityRegistry` と `CompatibilityRule` を公開しています。
+
+- パッケージ名、バージョン、エントリーは完全一致で指定します。両方のパスは同じパッケージ内の相対パスで、区切りは `/` です。`./`、`..`、glob、クエリは使えません。グローバルの `Buffer` が必要な場合は `needsBuffer: true` を指定します。独自のルールは対象の Worker で動作を確認してください。
+- `builtins` では `["ssh2", "@upstash/qstash"]` のようにパッケージ名で組み込みのソース変換を選べます。すべて残す場合は上の例のように `...defaultRegistry` を指定します。同梱の互換パッケージやアダプターのルールは、内容を変えずに JSON で受け渡すこともできます。
+- `unsupported` には、すべてのバージョンを非対応とするパッケージ名と理由を指定します。名前・バージョン・エントリーが同じルールの重複や、同じバージョンで置換を連鎖させるルール、同一パッケージを `rules` と `unsupported` の両方に登録するとエラーになります。
+- `registry: false` で自動置換と非対応パッケージの検出を無効化できます。`exclude` と `overrides` は引き続き有効です。別のパッケージを使う場合は `overrides` を指定して `phinbel add` で追加します。レジストリーが選ぶのはインストール済みのファイルだけです。
+
+`check`、`build`、`add` の実行時だけ切り替える場合は、設定ファイルより優先される `--registry` を使います。レジストリーのオブジェクトを直接記述した JSON ファイルを作業ディレクトリー基準で指定します。`default` は組み込みに戻し、`none` は無効にします。npm の接続先には影響しません。
+
+```sh
+pnpm exec phinbel check --registry ./workers.json --strict
+pnpm exec phinbel build src/worker.ts -o dist/worker.mjs --registry default
+pnpm exec phinbel check --registry none --json
+```
 
 ## バンドラー
 
@@ -201,6 +241,10 @@ Cache Components が有効なときは、Turbopack が `next-js` 条件で選ん
 Next.js 16.5.3 の Edge ランタイムでは、Turbopack の App Router と webpack の Pages Router API ルートで置換を検証しています。ルートハンドラーだけの App Router 構成で `pnpm exec next build --webpack` を使うと、クライアント参照マニフェストが見つからず Edge ルートのビルドに失敗することがあります。Next.js 単体でも再現したため、この構成では Turbopack を使ってください。
 
 [詳しい設定と制約](README.md) · [バンドラー別のテスト](test/bundlers.test.mjs) · [貢献ガイド](CONTRIBUTING.md) · [脆弱性の報告](SECURITY.md)
+
+## リリース
+
+署名付きタグから GitHub Actions がテストとパッケージ作成を行い、承認後に npm へ公開します。初回の `0.1.0` は名前の登録に一時トークンを使い、以降は Trusted Publishing で認証します。初回から毎回、公開物と GitHub Actions の来歴証明（provenance）を照合してから、GitHub Release の下書きを作成します。[初回設定とリリース手順](CONTRIBUTING.md#releasing-phinbel)を参照してください。
 
 ## ライセンス
 
