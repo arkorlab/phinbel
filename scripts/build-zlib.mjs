@@ -67,6 +67,17 @@ const { metafile: native } = await build({
     'native-streams-api': source + 'streams.ts',
   },
   external: [...common.external, 'node:*'],
+  plugins: [
+    {
+      name: 'native-codecs',
+      setup(ctx) {
+        ctx.onResolve({ filter: /^node:zlib$/ }, () => ({
+          path: './native-bindings.js',
+          external: true,
+        }));
+      },
+    },
+  ],
 });
 const { metafile: portable } = await build({
   ...common,
@@ -97,17 +108,30 @@ for (const name of ['iter', 'streams']) {
   );
 }
 
-// Enumerate bindings instead of using export * from an external module.
-// Otherwise a single native gzip import keeps the entire ZIP implementation.
+// Only require the default runtime export at link time. Workerd and the
+// Node release building this package can expose different named exports.
+// Derive the supported surface from our codec API and let bundlers remove
+// unused property lookups, including those in ZIP and iterator imports.
 const additions = native.outputs[dir + 'native-extra.js'].exports;
-const passthrough = Object.keys(zlib).filter((key) => !additions.includes(key));
+const api = await import('../dist/adapters/zlib/api.js');
+const passthrough = Object.keys(api).filter((key) => !additions.includes(key));
+await writeFile(
+  dir + 'native-bindings.js',
+  [
+    "import host from 'node:zlib';",
+    'export default host;',
+    'function binding(key) { return host[key]; }',
+    ...passthrough.map(
+      (key) => 'export const ' + key + " = /* @__PURE__ */ binding('" + key + "');",
+    ),
+    '',
+  ].join('\n'),
+);
 await writeFile(
   dir + 'native.js',
   [
-    "import host from 'node:zlib';",
-    'export { ' + passthrough.join(', ') + " } from 'node:zlib';",
+    'export { ' + passthrough.join(', ') + " } from './native-bindings.js';",
     'export { ' + additions.join(', ') + " } from './native-extra.js';",
-    'export const { ' + legacy.join(', ') + ' } = host;',
     '',
   ].join('\n'),
 );

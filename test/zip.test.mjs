@@ -560,3 +560,52 @@ test('an existing native gzip import does not pull in portable codecs or archive
     /ZipEntry|ZipBuffer|new-streams|crc-32|pako|zstdify|brotli-lib|readable-stream/,
   );
 });
+
+test('native ZIP and iterator modules link when the host exposes only a subset of codecs on default', async () => {
+  const result = await build({
+    stdin: {
+      resolveDir: process.cwd(),
+      contents: `
+       import zlib, { ZipEntry, ZipBuffer, createZipArchiveSync, gzipSync } from './dist/adapters/zlib/native.js'
+       import { compressGzipSync } from './dist/adapters/zlib/native-iter.js'
+       import { bytesSync, pullSync } from './dist/adapters/zlib/native-streams.js'
+       import { Buffer } from 'node:buffer'
+       export default {
+         fetch() {
+           const entry=ZipEntry.createSync('data',Buffer.from('hello'.repeat(200)))
+           const body=Buffer.concat([...createZipArchiveSync([entry])])
+           const content=new ZipBuffer(body).get('data').contentSync()
+           const encoded=bytesSync(pullSync(content,compressGzipSync()))
+           return Response.json([gzipSync===zlib.gzipSync,zlib.gunzipSync(encoded).length,typeof zlib.zstdCompressSync])
+         }
+       }
+    `,
+    },
+    write: false,
+    format: 'esm',
+    bundle: true,
+    platform: 'browser',
+    external: ['node:*'],
+    plugins: [
+      {
+        name: 'reduced-host',
+        setup(ctx) {
+          ctx.onResolve({ filter: /^node:zlib$/ }, ({ namespace, path }) =>
+            namespace === 'host' ? { path, external: true } : { path, namespace: 'host' },
+          );
+          ctx.onLoad({ filter: /.*/, namespace: 'host' }, () => ({
+            contents: `
+          import host from 'node:zlib'
+          const {gzipSync,gunzipSync,deflateRawSync,inflateRawSync,crc32}=host
+          export default {gzipSync,gunzipSync,deflateRawSync,inflateRawSync,crc32}
+        `,
+          }));
+        },
+      },
+    ],
+  });
+  assert.deepEqual(await request(result.outputFiles[0].text), {
+    status: 200,
+    body: JSON.stringify([true, 1000, 'undefined']),
+  });
+});
