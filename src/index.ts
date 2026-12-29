@@ -1,15 +1,14 @@
-import { hash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
 
-import type { Plugin as RolldownPlugin } from 'rolldown';
 import { createUnplugin } from 'unplugin';
+import type { ViteDevServer } from 'vite';
 
 import { loadOptions, type PluginOptions } from './config.js';
 import { createResolver, type Options } from './core.js';
 import { browserDisabled } from './esbuild-browser.js';
 import { applyRspack } from './rspack.js';
 import { sourceFilter } from './source-rules.js';
+import { hasLocalOverride, optimizerEntries } from './vite-optimizer.js';
 import { webpackHooks } from './webpack.js';
 
 export {
@@ -44,26 +43,11 @@ interface ResolveEdge {
   };
 }
 
-// During development, Vite pre-bundles dependencies before the server can
-// transform them. The optimizer gets absolute entry files, then normal imports
-// inside those entries. Keep its cache separate across Phinbel configurations.
-function optimizerPlugins(options: Options): RolldownPlugin[] {
-  const resolver = createResolver(options);
-  const key = hash('sha256', JSON.stringify(options)).slice(0, 16);
-  return [
-    {
-      name: 'phinbel:entries:' + key,
-      async resolveId(id, importer, { isEntry }) {
-        // Linked packages can resolve outside node_modules. resolveEntry checks
-        // the manifest and the selected file before applying a rule.
-        if (!isEntry || importer || !isAbsolute(id)) return;
-        const original = await this.resolve(id, undefined, { skipSelf: true });
-        if (!original || original.external || original.id !== id) return;
-        return resolver.resolveEntry(id, 'import');
-      },
-    },
-    phinbel.rolldown({ ...options, configFile: false }),
-  ];
+// Returning plugin errors keeps esbuild's import locations without printing
+// an internal callback stack for a strict-mode compatibility diagnostic.
+function esbuildError(error: unknown) {
+  const text = error instanceof Error ? error.message : String(error);
+  return { errors: [{ text, detail: error }] };
 }
 
 export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline = {}, meta) => {
@@ -111,10 +95,14 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
           build.onLoad({ filter: sourceFilter, namespace: 'file' }, ({ path, suffix }) => {
             if (suffix) return;
             const files = new Set<string>();
-            const contents = resolver.transform(path, readFileSync(path, 'utf8'), {
-              fileDependencies: files,
-            });
-            if (contents !== undefined) return { contents, loader: 'js', watchFiles: [...files] };
+            try {
+              const contents = resolver.transform(path, readFileSync(path, 'utf8'), {
+                fileDependencies: files,
+              });
+              if (contents !== undefined) return { contents, loader: 'js', watchFiles: [...files] };
+            } catch (error) {
+              return esbuildError(error);
+            }
           });
           const probe = Symbol('phinbel');
           build.onResolve({ filter: /^[\w@-]/ }, async (args) => {
@@ -141,7 +129,7 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
               // Leave esbuild in charge of emitting its disabled module.
               return;
             }
-            let path, errors;
+            let path;
             try {
               path = resolver.resolve(
                 args.path,
@@ -151,11 +139,10 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
                 { fileDependencies: inputs, missingDependencies: inputs },
               );
             } catch (error) {
-              const text = error instanceof Error ? error.message : String(error);
-              errors = [{ text, detail: error }];
+              return esbuildError(error);
             }
             // esbuild ignores watchFiles and emits a warning without a path.
-            if (!path) return errors && { errors };
+            if (!path) return;
             // enhanced-resolve also records ancestor directories up to the filesystem
             // root. Watch only individual files, including absent higher-priority ones.
             const watchFiles = [...inputs].filter(
@@ -176,7 +163,7 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
               utf8.set(original.path, { contents, watchFiles });
               return;
             }
-            return { path, errors, watchFiles };
+            return { path, watchFiles };
           });
         },
       },
@@ -186,6 +173,7 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
   // Vite supplies its final root after plugin creation. Other Rollup-style
   // hosts use the working directory unless a config file is selected.
   let root: string | undefined;
+  let server: ViteDevServer | undefined;
   let building = false;
   let state: ReturnType<typeof initialize> | undefined;
   function initialize() {
@@ -198,6 +186,13 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
     enforce: 'pre',
     vite: {
       apply: (_, env) => !env.isPreview,
+      configureServer: {
+        // Cloudflare can start the optimizer in its own configureServer hook.
+        order: 'pre',
+        handler(devServer) {
+          server = devServer;
+        },
+      },
       configResolved(config) {
         root = config.root;
         building = config.command === 'build';
@@ -209,7 +204,22 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
           if (!optimizer) continue;
           const { options } = (state ??= initialize());
           if (options.environments && !options.environments.includes(name)) continue;
-          optimizer.plugins = [optimizer.plugins, ...optimizerPlugins(options)];
+          // The lockfile and plugin options do not change when developers
+          // edit a local adapter or one of its imports between server runs.
+          if (hasLocalOverride(options)) env.optimizeDeps.force = true;
+          const dependencies = () =>
+            server?.environments[name]?.depsOptimizer?.metadata.depInfoList ?? [];
+          optimizer.plugins = [
+            optimizer.plugins,
+            optimizerEntries(
+              options,
+              dependencies,
+              env.optimizeDeps.noDiscovery
+                ? { include: env.optimizeDeps.include ?? [], root: config.root }
+                : undefined,
+            ),
+            phinbel.rolldown({ ...options, configFile: false }),
+          ];
         }
       },
       applyToEnvironment(env) {

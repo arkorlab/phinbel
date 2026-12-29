@@ -28,6 +28,8 @@ CLI は既定で Node.js 互換機能が有効と仮定します。`--strict` �
 pnpm exec phinbel check src/worker.ts --strict --no-node-compat
 ```
 
+Node.js 互換機能を使わない Worker の CI では、上の例のように両方のフラグを指定します。`--no-node-compat` は実行環境の指定です。`--strict` を併用すると、esbuild でバンドルできる場合でも `unsupported` の報告があれば終了コード 1 になります。
+
 CLI は同じ理由の報告をまとめ、代表的な依存経路を表示します。個別の報告、依存経路、エラーの発生箇所は `--json` で確認できます。置換先に `nodejs_compat` が必要な場合はその旨を表示し、JSON と `onFinding` の報告に `requiresNodeCompat: true` を含めます。
 
 Node.js 互換機能を無効にすると、使えない Node.js 組み込みモジュールの静的な ES インポートは CLI がビルド時にエラーにします。`require()` や動的な `import()` は呼び出したときに失敗するため、依存ライブラリーがエラーを捕捉して JavaScript 実装に切り替えられます。
@@ -165,7 +167,24 @@ export default defineConfig({
 
 Vite ではサーバー向けのビルドに適用します。Vite 8 と Cloudflare プラグインの組み合わせでは、`pnpm exec vite dev` でも `workerd` 条件を持つサーバー環境で Rolldown が依存関係を事前にバンドルするときにルールを適用します。ブラウザー向けの処理と、事前バンドルから除外した依存関係の開発時の処理は Vite に委ねます。`environments` で対象のサーバー環境を絞れます。Phinbel の設定を変更したら開発サーバーを再起動してください。
 
-ワークスペースからリンクしたパッケージを Vite が事前バンドルしない場合は、Vite 設定の `environments.ssr.optimizeDeps.include` にパッケージ名を追加してください。Worker の環境名を変更している場合は、`ssr` をその名前に置き換えます。
+Phinbel はインポート時の指定と、`workerd` や `worker` などの条件で Vite が選んだファイルを照合します。パッケージのルートとサブパスが同じファイルを公開していても、ルートの置換はサブパスに適用しません。`optimizeDeps.include` に `consumer > driver` と指定した場合、`driver` の置換は `consumer` が読み込むバージョンに適用します。
+
+異なるインポートに対して Vite が同じ事前バンドルのファイル名を生成すると、Phinbel はその置換を見送ります。`optimizeDeps.include` の glob が両方に一致している場合は、必要なパスに絞り込んでください。
+
+有効な `overrides` の置換先にローカルファイルやディレクトリーがあると、対象の Worker 環境では開発サーバーの起動ごとに依存関係を事前バンドルします。起動に時間がかかる場合がありますが、アダプターやその依存ファイルを編集したら再起動で反映できます。置換先がパッケージ名だけの場合は通常の Vite のキャッシュを使います。
+
+リンクした CommonJS パッケージで開発時に `ReferenceError: module is not defined` が出る場合、Vite が事前バンドルを省略している可能性があります。`vite.config.ts` で Worker 環境の `optimizeDeps.include` にパッケージ名を追加します。環境名を変更している場合は `ssr` をその名前に置き換えます。
+
+```ts
+export default defineConfig({
+  environments: {
+    ssr: { optimizeDeps: { include: ['fast-crc32c'] } },
+  },
+  plugins: [phinbel(), cloudflare()],
+});
+```
+
+リンク先を編集しても古い内容が残る場合は `pnpm exec vite dev --force` で再起動してください。
 
 本番用のビルド結果を確認するには `pnpm exec vite build`、`pnpm exec vite preview` の順に実行し、対象の依存関係を使うルートにリクエストを送ってください。
 
