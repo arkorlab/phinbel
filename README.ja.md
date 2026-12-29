@@ -103,6 +103,8 @@ export default defineConfig({
 
 **[Upwind #955](https://github.com/arkorlab/upwind/pull/955) のプラグイン API が必要です。** npm で公開済みの `@stayingupwind/adapter@0.10.0` は `plugins` を無視するため、#955 を含むビルドを使ってください。Phinbel では[マージ時のコミット](https://github.com/arkorlab/upwind/commit/73825c9bf6370dedd27b5c8fb846803f04280c42)で検証しています。
 
+公開前に試すには、[Upwind のローカルインストール例](https://github.com/arkorlab/upwind/blob/73825c9bf6370dedd27b5c8fb846803f04280c42/.github/workflows/ci.yaml#L271-L297)に従って、同じコミットから adapter、core、runtime をそれぞれ `pnpm pack` で固めます。アプリの `devDependencies` に adapter の tarball を指定し、npm の `overrides` に core と runtime の tarball を指定してください。
+
 ```js
 // adapter.mjs
 import { createAdapter } from '@stayingupwind/adapter';

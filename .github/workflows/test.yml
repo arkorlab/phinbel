@@ -41,13 +41,28 @@ jobs:
       - run: npm test
       - name: Check the package contents
         run: |
-          npm pack --dry-run --ignore-scripts --json > "$RUNNER_TEMP/pack.json"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP" --json > "$RUNNER_TEMP/pack.json"
           jq -e --slurpfile pkg package.json '
             (.[0].files | map(.path)) as $files |
             ([$pkg[0].exports[], $pkg[0].bin[]] | map(ltrimstr("./"))) as $entries |
-            ($entries + ["dist/upwind-loader.cjs", "LICENSE-APACHE", "LICENSE-MIT", "NOTICE"]) - $files == []
+            ($entries + ["dist/upwind.d.ts", "dist/upwind-loader.cjs", "LICENSE-APACHE", "LICENSE-MIT", "NOTICE"]) - $files == []
           ' "$RUNNER_TEMP/pack.json"
           test "$(node -p 'require("./package.json").license')" = 'MIT OR Apache-2.0'
+      - name: Typecheck an app against the packed plugin
+        run: |
+          app="$(mktemp -d "$PWD/upwind-fixture-XXXXXX")"
+          # Give the app its own package scope so phinbel/upwind resolves from the tarball.
+          echo '{"private":true,"type":"module"}' > "$app/package.json"
+          modules="$app/node_modules"
+          adapter="$modules/@stayingupwind/adapter"
+          mkdir -p "$modules/phinbel" "$adapter"
+          tar -xzf "$RUNNER_TEMP/$(jq -r '.[0].filename' "$RUNNER_TEMP/pack.json")" -C "$modules/phinbel" --strip-components=1
+          # Use the same public declarations and exports as Upwind's published build.
+          source_dir=node_modules/upwind-source/packages/adapter
+          cp -R "$source_dir/types" "$adapter/dist"
+          jq '.exports = .publishConfig.exports' "$source_dir/package.json" > "$adapter/package.json"
+          cp test/upwind-types.mts "$app/"
+          node_modules/.bin/tsc --ignoreConfig --noEmit --strict --skipLibCheck --module NodeNext "$app/upwind-types.mts"
   windows-add:
     runs-on: windows-latest
     timeout-minutes: 10

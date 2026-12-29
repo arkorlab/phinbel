@@ -127,6 +127,8 @@ The default export of `phinbel/upwind` returns an `UpwindPlugin`. Add it to the 
 
 **Requires the plugin API from [Upwind #955](https://github.com/arkorlab/upwind/pull/955).** The npm release `@stayingupwind/adapter@0.10.0` ignores `plugins`. Use a build that includes #955. Phinbel tests against the [merged revision](https://github.com/arkorlab/upwind/commit/73825c9bf6370dedd27b5c8fb846803f04280c42).
 
+To try it before release, follow [Upwind’s local installation example](https://github.com/arkorlab/upwind/blob/73825c9bf6370dedd27b5c8fb846803f04280c42/.github/workflows/ci.yaml#L271-L297). Pack the adapter, core and runtime from the same checkout, use the adapter tarball as a dev dependency and point npm’s `overrides` at the core and runtime tarballs.
+
 ```js
 // adapter.mjs
 import { createAdapter } from '@stayingupwind/adapter';
