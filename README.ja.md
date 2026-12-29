@@ -111,7 +111,7 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 | `node-liblzma`     | 0.4.1-rc4〜5.2.0   | 各版の JavaScript API を維持し、ネイティブ実装や WebAssembly を同梱の XZ コーデックに置き換えます。      |
 | `@upstash/qstash`  | 2.11.0〜2.13.0     | 共有 ESM チャンクを含め、ローカル開発サーバー用の `import($("fs"))` などの動的な読み込みを取り除きます。 |
 
-- **SSH** には `nodejs_compat` が必要です。`node-ssh` が内部で使う `ssh2` にも適用します。ローカルの Worker でメモリー上のストリームを使った SSH 接続を検証しています。実際に利用できる接続先と暗号方式は Workers の TCP と暗号 API によります。Windows のエージェント用の実行ファイルは起動できません。
+- **SSH** には `nodejs_compat` が必要です。`node-ssh` が内部で使う `ssh2` にも適用します。ローカルの Worker でメモリー上のストリームを使い、両クライアントの SFTP 接続を検証しています。認証後のキープアライブには `node:timers` を使います。実際に利用できる接続先と暗号方式は Workers の TCP と暗号 API によります。Windows のエージェント用の実行ファイルは起動できません。
 - **XZ** は XZ/LZMA2 のバッファー処理、コールバック、ストリームに対応します。Node.js 向けは `Buffer` と Node.js のストリームを使うため `nodejs_compat` が必要です。3.0.0 以降のブラウザー向け、`/inline`、`/wasm` では互換フラグなしで Promise と Web Streams が使えます。ブラウザー向けの同期 API は元の仕様どおり例外になります。入力全体をメモリーに保持し、処理の終了時に出力するため、データ量を制限してください。展開時の `memlimit` は辞書と出力サイズの両方に適用します。ネイティブの並列処理、独自のフィルター列、WASM のポインターや独自ローダーは使えません。
 - **QStash** はメッセージの送信、検証、Worker からの開発サーバーの疎通確認を維持します。開発サーバーのバイナリーは Worker から起動できないため、別途起動してください。
 

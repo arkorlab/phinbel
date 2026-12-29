@@ -204,6 +204,7 @@ test('the published SSH, XZ and QStash files can be bundled and used in workerd'
           const file = join(dir, entry);
           const result = resolver.transform(file, await readFile(file, 'utf8'));
           assert.ok(result, file);
+          assert.equal(resolver.transform(file, result), undefined, file);
           assert.doesNotMatch(
             result,
             /node-gyp-build|sshcrypto\.node|cpu-features'|\.node['"]|child_process'|new Function\(|\bimport\(|\bWebAssembly\b|__dirname|fs\.readFileSync\(fileURLToPath/,

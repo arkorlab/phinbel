@@ -119,7 +119,7 @@ test('both ssh2 module shapes authenticate the exact header and payload slices',
   }
 });
 
-test('workerd completes a local SSH handshake and loads both client wrappers', async (t) => {
+test('workerd negotiates local SSH and opens SFTP with both client wrappers', async (t) => {
   const { code, findings } = await build(t, "export {default} from '../ssh-worker.mjs'");
   for (const name of ['ssh2', 'ssh2-streams', 'ssh2-sftp-client'])
     assert.ok(
@@ -134,7 +134,7 @@ test('workerd completes a local SSH handshake and loads both client wrappers', a
   );
   assert.deepEqual(await request(code), {
     status: 200,
-    body: JSON.stringify(['13.0.1', 'function', false, 'function', 1]),
+    body: JSON.stringify(['13.0.1', '/fixture/sample.txt', true, 'function', 1]),
   });
 });
 

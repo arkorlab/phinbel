@@ -524,8 +524,8 @@ test('Cloudflare Vite handles SSH, XZ and QStash with phinbel() and no package s
       const client = new Client({token:'fixture'})
       const data = await unxzAsync(await xzAsync('abc'))
       const response = await ssh.fetch()
-      const [version] = await response.json()
-      return Response.json([version, new TextDecoder().decode(data), typeof client.publishJSON])
+      const [version, path, connected] = await response.json()
+      return Response.json([version, path, connected, new TextDecoder().decode(data), typeof client.publishJSON])
     }}
   `,
   );
@@ -546,6 +546,6 @@ test('Cloudflare Vite handles SSH, XZ and QStash with phinbel() and no package s
   );
   assert.deepEqual(await request(bundle), {
     status: 200,
-    body: JSON.stringify(['13.0.1', 'abc', 'function']),
+    body: JSON.stringify(['13.0.1', '/fixture/sample.txt', true, 'abc', 'function']),
   });
 });

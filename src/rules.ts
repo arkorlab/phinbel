@@ -18,7 +18,7 @@ const ssh = {
   name: 'ssh2',
   needsNode: true,
   reason:
-    'Use ssh2 without CPU probes, native addons, runtime WASM compilation or local agent executables.',
+    'Use the SSH library’s JS implementation, portable helpers and Node-compatible keepalive timers.',
 };
 
 const streams = {
@@ -105,6 +105,7 @@ export const sourceRules: readonly SourceRule[] = [
     versions: [...Array.from({ length: 18 }, (_, i) => '1.' + i + '.0'), '2.0.0'],
     entries: [
       'lib/agent.js',
+      'lib/server.js',
       'lib/protocol/constants.js',
       'lib/protocol/crypto.js',
       'lib/protocol/node-fs-compat.js',

@@ -154,6 +154,15 @@ export function rewriteSource(
   switch (entry) {
     case 'lib/agent.js':
       return agent(code);
+    case 'lib/server.js':
+      // The Worker global returns a number. ssh2 refreshes a Node timer
+      // on every packet after authentication, including SFTP requests.
+      if (!code.includes('kaTimer.refresh()') || code.includes("require('node:timers')"))
+        return code;
+      return code.replace(
+        "'use strict';",
+        "'use strict';\nconst {setInterval, clearInterval} = require('node:timers');",
+      );
     case 'lib/protocol/constants.js':
       return code.replace(/try \{\s*cpuInfo = require\('cpu-features'\)\(\);\s*\} catch \{\}/, '');
     case 'lib/protocol/crypto.js':
