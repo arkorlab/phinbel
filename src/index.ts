@@ -1,9 +1,12 @@
+import { hash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 
+import type { Plugin as RolldownPlugin } from 'rolldown';
 import { createUnplugin } from 'unplugin';
 
 import { loadOptions, type PluginOptions } from './config.js';
-import { createResolver } from './core.js';
+import { createResolver, type Options } from './core.js';
 import { browserDisabled } from './esbuild-browser.js';
 import { applyRspack } from './rspack.js';
 import { sourceFilter } from './source-rules.js';
@@ -39,6 +42,26 @@ interface ResolveEdge {
     'node-resolve'?: { isRequire?: boolean; importee?: string; resolved?: { id: string } };
     [rollupProbe]?: { source: string; importer: string; handled: boolean };
   };
+}
+
+// During development, Vite pre-bundles dependencies before the server can
+// transform them. The optimizer gets absolute entry files, then normal imports
+// inside those entries. Keep its cache separate across Phinbel configurations.
+function optimizerPlugins(options: Options): RolldownPlugin[] {
+  const resolver = createResolver(options);
+  const key = hash('sha256', JSON.stringify(options)).slice(0, 16);
+  return [
+    {
+      name: 'phinbel:entries:' + key,
+      async resolveId(id, importer) {
+        if (importer || !isAbsolute(id) || !/[/\\]node_modules[/\\]/.test(id)) return;
+        const original = await this.resolve(id, undefined, { skipSelf: true });
+        if (!original || original.external || original.id !== id) return;
+        return resolver.resolveEntry(id, 'import');
+      },
+    },
+    phinbel.rolldown({ ...options, configFile: false }),
+  ];
 }
 
 export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline = {}, meta) => {
@@ -126,11 +149,11 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
                 { fileDependencies: inputs, missingDependencies: inputs },
               );
             } catch (error) {
-              // Keep watching missing candidates even when no override resolves yet.
               const text = error instanceof Error ? error.message : String(error);
               errors = [{ text, detail: error }];
             }
-            if (!path && !errors) return;
+            // esbuild ignores watchFiles and emits a warning without a path.
+            if (!path) return errors && { errors };
             // enhanced-resolve also records ancestor directories up to the filesystem
             // root. Watch only individual files, including absent higher-priority ones.
             const watchFiles = [...inputs].filter(
@@ -161,25 +184,36 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
   // Vite supplies its final root after plugin creation. Other Rollup-style
   // hosts use the working directory unless a config file is selected.
   let root: string | undefined;
+  let building = false;
   let state: ReturnType<typeof initialize> | undefined;
   function initialize() {
     const options = loadOptions(inline, root);
+    if (root) options.root ??= root;
     return { options, resolver: createResolver(options) };
   }
   return {
     name,
     enforce: 'pre',
     vite: {
-      apply: 'build',
+      apply: (_, env) => !env.isPreview,
       configResolved(config) {
         root = config.root;
+        building = config.command === 'build';
         state = undefined;
+        if (building) return;
+        for (const [name, env] of Object.entries(config.environments)) {
+          if (env.consumer !== 'server' || !env.resolve.conditions.includes('workerd')) continue;
+          const optimizer = env.optimizeDeps.rolldownOptions;
+          if (!optimizer) continue;
+          const { options } = (state ??= initialize());
+          if (options.environments && !options.environments.includes(name)) continue;
+          optimizer.plugins = [optimizer.plugins, ...optimizerPlugins(options)];
+        }
       },
       applyToEnvironment(env) {
+        if (!building || env.config.consumer !== 'server') return false;
         const { options } = (state ??= initialize());
-        return (
-          env.config.consumer === 'server' && (options.environments?.includes(env.name) ?? true)
-        );
+        return options.environments?.includes(env.name) ?? true;
       },
     },
     transformInclude(id) {

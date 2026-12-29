@@ -8,9 +8,85 @@ import { promisify } from 'node:util';
 import { cloudflare } from '@cloudflare/vite-plugin';
 import { build } from 'esbuild';
 import phinbel from 'phinbel';
-import { createBuilder } from 'vite';
+import { createBuilder, createServer, resolveConfig } from 'vite';
 
 import { config, request } from './workerd.mjs';
+
+test('Cloudflare Vite dev optimizes direct and transitive packages before the first request', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'worker-dev-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dir = join(root, 'node_modules/consumer');
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'package.json'), '{"name":"consumer","main":"index.cjs"}');
+  await writeFile(join(dir, 'index.cjs'), "module.exports = require('@chainsafe/fast-crc32c')");
+  await writeFile(
+    join(root, 'cloudflare.config.ts'),
+    'export default ' + JSON.stringify({ worker: { ...config, entrypoint: 'worker.js' } }),
+  );
+  await writeFile(
+    join(root, 'worker.js'),
+    `
+    import crc from 'consumer'
+    import {crc32} from 'crc-native'
+    import {Client} from '@upstash/qstash'
+    export default {fetch() {
+      const bytes = Buffer.from('123456789')
+      return Response.json([crc.calculate(bytes).toString(16), crc32(bytes).toString(16),
+        typeof new Client({token:'fixture'}).publishJSON])
+    }}
+  `,
+  );
+  const found = new Set();
+  const server = await createServer({
+    root,
+    configFile: false,
+    logLevel: 'error',
+    server: { host: '127.0.0.1', port: 0 },
+    plugins: [
+      phinbel.vite({ onFinding: (row) => found.add(row.source) }),
+      cloudflare({ inspectorPort: false, persistState: false, types: { generate: false } }),
+    ],
+  });
+  t.after(() => server.close());
+  await server.listen();
+  const response = await fetch(server.resolvedUrls.local[0]);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), ['e3069283', 'cbf43926', 'function']);
+  assert.deepEqual([...found].sort(), ['@chainsafe/fast-crc32c', '@upstash/qstash', 'crc-native']);
+});
+
+test('Vite dev limits optimization to selected Worker servers and keys the cache by config', async () => {
+  const worker = { consumer: 'server', resolve: { conditions: ['workerd'] } };
+  async function plugins(exclude) {
+    const config = await resolveConfig(
+      {
+        configFile: false,
+        environments: {
+          selected: worker,
+          other: worker,
+          client: { resolve: { conditions: ['workerd'] } },
+        },
+        plugins: [phinbel.vite({ environments: ['client', 'ssr', 'selected'], exclude })],
+      },
+      'serve',
+    );
+    return Object.fromEntries(
+      Object.entries(config.environments).map(([name, env]) => [
+        name,
+        env.optimizeDeps.rolldownOptions?.plugins
+          ?.flat()
+          .filter(Boolean)
+          .map((p) => p.name) ?? [],
+      ]),
+    );
+  }
+  const initial = await plugins([]);
+  assert.deepEqual(initial.client, []);
+  assert.deepEqual(initial.ssr, []);
+  assert.deepEqual(initial.other, []);
+  assert.ok(initial.selected.includes('phinbel'));
+  assert.notDeepEqual((await plugins(['crc-native'])).selected, initial.selected);
+});
 
 test('Cloudflare Vite and CLI bundles run transitive JS fallbacks in workerd', async (t) => {
   const root = await mkdtemp(join(import.meta.dirname, 'worker-'));
