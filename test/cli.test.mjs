@@ -395,6 +395,17 @@ test('Wrangler inference needs one unambiguous local configuration', async (t) =
       true,
     ],
     ['wrangler.toml', 'compatibility_flags = ["nodejs_compat"]', false],
+    ['wrangler.toml', 'compatibility_date = "2026-08-04"', true],
+    [
+      'wrangler.json',
+      '{"compatibility_date":"2026-08-04","env":{"dev":{"compatibility_date":"2026-08-03"}}}',
+      false,
+    ],
+    [
+      'wrangler.json',
+      '{"compatibility_date":"2026-08-04","env":{"dev":{"compatibility_flags":["no_nodejs_zlib"]}}}',
+      false,
+    ],
     [
       'wrangler.json',
       '{"compatibility_date":"bad-date","compatibility_flags":["nodejs_compat"]}',
@@ -441,13 +452,17 @@ test('CLI native zlib inference follows the effective codec flag on the selected
     'worker.js',
     "import {gzipSync, gunzipSync} from 'node:zlib'; export default {fetch(){return new Response(gunzipSync(gzipSync('ok')))}}",
   );
-  for (const [date, flags, native] of [
-    ['2024-09-22', [], false],
-    ['2024-09-23', [], true],
-    ['2024-09-22', ['nodejs_zlib'], true],
-    ['2025-10-01', ['no_nodejs_zlib'], false],
+  for (const [date, compatibility_flags, native] of [
+    ['2024-09-22', ['nodejs_compat'], false],
+    ['2024-09-23', ['nodejs_compat'], true],
+    ['2024-09-22', ['nodejs_compat', 'nodejs_zlib'], true],
+    ['2025-10-01', ['nodejs_compat', 'no_nodejs_zlib'], false],
+    ['2025-10-01', ['nodejs_compat_v2'], true],
+    ['2026-08-03', [], false],
+    ['2026-08-04', [], true],
+    ['2026-08-04', ['no_nodejs_compat'], true],
+    ['2026-08-04', ['no_nodejs_compat', 'no_nodejs_compat_v2'], false],
   ]) {
-    const compatibility_flags = ['nodejs_compat', ...flags];
     add('wrangler.json', JSON.stringify({ compatibility_date: date, compatibility_flags }));
     run(0, 'build', 'worker.js', '--strict', '-o', 'out.js');
     const output = readFileSync(join(root, 'out.js'), 'utf8');

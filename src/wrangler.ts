@@ -4,19 +4,22 @@ import { join } from 'node:path';
 import { parse as parseJSONC, type ParseError } from 'jsonc-parser';
 import { parse as parseTOML } from 'smol-toml';
 
-function enabled(flags: unknown, date: unknown) {
-  if (!Array.isArray(flags) || !flags.includes('nodejs_compat') || flags.includes('no_nodejs_zlib'))
-    return false;
-  // Older Workers expose the module but calling its codec stubs throws.
-  // nodejs_compat_v2 alone does not turn on nodejs_zlib before this date.
-  if (flags.includes('nodejs_zlib')) return true;
+function enabled(flags: unknown = [], date: unknown) {
+  if (!Array.isArray(flags) || flags.includes('no_nodejs_zlib')) return false;
   const value = date instanceof Date ? date.toISOString() : date;
-  return (
+  const valid =
     typeof value === 'string' &&
     /^\d{4}-\d{2}-\d{2}$/.test(value) &&
-    value >= '2024-09-23' &&
-    new Date(value).toISOString().startsWith(value)
-  );
+    new Date(value).toISOString().startsWith(value);
+  // From this date workerd enables both modes by default, with separate
+  // opt-outs. Either mode provides the node: namespace.
+  const byDefault = valid && value >= '2026-08-04';
+  const compat =
+    flags.includes('nodejs_compat') || (byDefault && !flags.includes('no_nodejs_compat'));
+  const v2 =
+    flags.includes('nodejs_compat_v2') || (byDefault && !flags.includes('no_nodejs_compat_v2'));
+  // On older dates even v2 can expose zlib stubs that throw on first use.
+  return (compat || v2) && (flags.includes('nodejs_zlib') || (valid && value >= '2024-09-23'));
 }
 
 // The CLI builds a single Worker and has no --env selection. Infer a native

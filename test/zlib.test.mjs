@@ -410,7 +410,11 @@ test('esbuild respects explicit externals, disabled mappings and local zlib shim
 });
 
 test('Cloudflare Vite delegates compression to workerd and supplies only its missing ZIP and iterator APIs', async (t) => {
-  for (const compatibilityFlags of [[], config.compatibilityFlags]) {
+  for (const [compatibilityFlags, nodeCompat, native] of [
+    [[], undefined, false],
+    [config.compatibilityFlags, undefined, true],
+    [['nodejs_compat', 'no_nodejs_zlib'], false, false],
+  ]) {
     const root = await project(t);
     await writeFile(
       join(root, 'cloudflare.config.ts'),
@@ -437,7 +441,7 @@ test('Cloudflare Vite delegates compression to workerd and supplies only its mis
         const entry = ZipEntry.createSync('ok',gunzipSync(gzipSync('ok')))
         const zip = new ZipBuffer(bytesSync(pullSync(createZipArchiveSync([entry]))))
         const text = textSync(pullSync(zip.get('ok').contentSync(), compressGzipSync(), decompressGzipSync()))
-        if(globalThis.process?.getBuiltinModule && gzipSync !== process.getBuiltinModule('node:zlib').gzipSync)
+        if(${native} && globalThis.process?.getBuiltinModule && gzipSync !== process.getBuiltinModule('node:zlib').gzipSync)
           throw new Error('native compression was replaced')
         return Response.json([text,crc32c('123456789'),proof])
       } }
@@ -448,15 +452,18 @@ test('Cloudflare Vite delegates compression to workerd and supplies only its mis
       configFile: false,
       logLevel: 'error',
       resolve: { alias: { 'stream/iter': join(root, 'shim.js') } },
-      plugins: [phinbel.vite(), cloudflare({ types: { generate: false } })],
+      plugins: [
+        phinbel.vite(nodeCompat === undefined ? undefined : { nodeCompat }),
+        cloudflare({ types: { generate: false } }),
+      ],
     });
     await builder.buildApp();
     const code = await readFile(
       join(root, '.cloudflare/output/v1/workers/default/bundle/index.js'),
       'utf8',
     );
-    assert.equal(/from\s*['"]node:zlib['"]/.test(code), compatibilityFlags.length > 0);
-    if (compatibilityFlags.length) assert.doesNotMatch(code, /brotli-lib|zstdify|pako/);
+    assert.equal(/from\s*['"]node:zlib['"]/.test(code), native);
+    if (native) assert.doesNotMatch(code, /brotli-lib|zstdify|pako/);
     assert.deepEqual(await request(code, compatibilityFlags), {
       status: 200,
       body: JSON.stringify(['ok', 0xe3069283, 'alias']),
