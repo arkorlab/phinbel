@@ -10,7 +10,10 @@ import { createResolver, defaultRegistry } from 'phinbel';
 
 import compression, * as iter from '../dist/adapters/zlib/iter-index.js';
 import streams, {
+  Broadcast,
+  Share,
   Stream,
+  SyncShare,
   array,
   arrayBuffer,
   arrayBufferSync,
@@ -140,6 +143,18 @@ if (process.allowedNodeEnvironmentFlags.has('--experimental-stream-iter')) {
       import * as codecs from 'node:zlib/iter'
       import worker from '../dist/adapters/zlib/streams-index.js'
       import iter from '../dist/adapters/zlib/iter-index.js'
+      for (const api of [node, worker]) {
+        const full='a'.repeat(16384)
+        const {writer,readable}=api.push({budget:full.length,backpressure:'unbounded'})
+        assert.equal(writer.writeSync(full),true)
+        assert.equal(writer.writeSync('b'),false)
+        assert.throws(()=>api.pipeToSync(api.fromSync('b'),writer,{preventFail:true}),{code:'ERR_OUT_OF_RANGE'})
+        const pending=writer.write('b')
+        const reading=api.text(readable)
+        await pending
+        assert.equal(await writer.end(),full.length+1)
+        assert.equal(await reading,full+'b')
+      }
       const data='ZIP 🍵'.repeat(500)
       for (const name of ['Gzip','Deflate','Brotli','Zstd']) {
         for(const [stream,encoder,decoder] of [[worker,codecs,iter],[node,iter,codecs]]){
@@ -373,6 +388,100 @@ test('duplex, merge, broadcast and share interoperate with pull pipelines', asyn
   const [x, y] = [sync.pull(), sync.pull()];
   assert.equal(textSync(x), 'sync');
   assert.equal(textSync(y), 'sync');
+});
+
+test('unbounded only lifts the limit on pending async writes, including broadcast', async () => {
+  for (const make of [push, broadcast]) {
+    const { writer, readable, broadcast: channel } = make({ budget: 1, backpressure: 'unbounded' });
+    const source = readable ?? channel.push();
+    assert.equal(writer.writeSync('a'), true);
+    assert.equal(writer.canWrite, false);
+    assert.equal(writer.writeSync('b'), false);
+    assert.throws(() => pipeToSync('b', writer, { preventFail: true, preventClose: true }), {
+      code: 'ERR_OUT_OF_RANGE',
+    });
+    const pending = Promise.all([writer.write('b'), writer.write('c')]);
+    const finished = writer.end();
+    assert.equal(await text(source), 'abc');
+    await pending;
+    assert.equal(await finished, 3);
+  }
+});
+
+test('broadcast releases bytes only after the slowest subscriber has advanced or detached', async () => {
+  const { writer, broadcast: channel } = broadcast({ budget: 3 });
+  const first = channel.push()[Symbol.asyncIterator]();
+  const second = channel.push()[Symbol.asyncIterator]();
+  assert.equal(writer.writevSync(['a', 'bc']), true);
+  assert.equal(writer.writeSync('d'), false);
+  const wait = ondrain(writer);
+  const pending = writer.write('d');
+  assert.deepEqual((await first.next()).value.map(decode), ['a', 'bc']);
+  assert.equal(writer.canWrite, false);
+  await second.return();
+  await pending;
+  assert.equal(await wait, true);
+  const late = channel.push();
+  const finish = writer.end();
+  assert.equal(decode((await first.next()).value[0]), 'd');
+  assert.equal((await first.next()).done, true);
+  assert.equal(await text(late), 'd');
+  assert.equal(await finish, 4);
+  assert.equal(channel.consumerCount, 0);
+  const { broadcast: supplied } = Broadcast.from(from('auto'));
+  assert.equal(await text(supplied.push()), 'auto');
+  assert.equal(Broadcast.from({ [streams.broadcastProtocol]: () => supplied }), supplied);
+  const cancelled = broadcast();
+  const reading = text(cancelled.broadcast.push());
+  const reason = new Error('stop');
+  cancelled.broadcast.cancel(reason);
+  await assert.rejects(reading, (error) => error === reason);
+});
+
+test('sharing enforces byte budgets, detaches failed readers and retains the source', async () => {
+  for (const backpressure of ['unbounded', 'drop-newest'])
+    assert.throws(() => shareSync('a', { backpressure }), { code: 'ERR_INVALID_ARG_VALUE' });
+  for (const sync of [true, false]) {
+    const make = sync ? SyncShare.fromSync : Share.from;
+    const read = sync ? textSync : text;
+    const shared = make(['€', 'last'], { budget: 3 });
+    const a = shared.pull(),
+      b = shared.pull();
+    const blocked = { code: 'ERR_OUT_OF_RANGE' };
+    if (sync) assert.throws(() => read(a), blocked);
+    else await assert.rejects(read(a), blocked);
+    assert.equal(shared.consumerCount, 1);
+    assert.equal(await read(b), '€last');
+    assert.equal(shared.consumerCount, 0);
+    const evict = make([[encode('12'), encode('34'), encode('56')]], {
+      budget: 3,
+      backpressure: 'drop-oldest',
+    });
+    const fast = evict.pull(),
+      slow = evict.pull();
+    assert.equal(await read(fast), '123456');
+    assert.equal(await read(slow), '56');
+    const reason = new Error('cancel');
+    const group = make('before');
+    const consumer = group.pull();
+    group.cancel(reason);
+    if (sync)
+      assert.throws(
+        () => read(consumer),
+        (e) => e === reason,
+      );
+    else await assert.rejects(read(consumer), (e) => e === reason);
+  }
+  const shared = share(['a', 'b', 'c'], { budget: 1, backpressure: 'unbounded' });
+  const fast = shared.pull()[Symbol.asyncIterator](),
+    slow = shared.pull()[Symbol.asyncIterator]();
+  assert.equal(decode((await fast.next()).value[0]), 'a');
+  const wait = fast.next();
+  assert.equal(decode((await slow.next()).value[0]), 'a');
+  assert.equal(decode((await wait).value[0]), 'b');
+  await fast.return();
+  await slow.return();
+  assert.equal(await text(shared.pull()), 'bc');
 });
 
 test('classic Node streams bridge to batched iterables in both directions', async () => {

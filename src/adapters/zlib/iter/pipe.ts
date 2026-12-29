@@ -31,10 +31,10 @@ function parse<T, W>(args: (T | W | Options)[], method: string) {
   return { writer, options, transforms: args as T[] };
 }
 
-function blocked() {
-  return Object.assign(new Error('Writer cannot complete synchronously'), {
-    code: 'ERR_INVALID_STATE',
-  });
+function blocked(closing = false) {
+  return closing
+    ? Object.assign(new Error('Writer cannot close synchronously'), { code: 'ERR_INVALID_STATE' })
+    : Object.assign(new RangeError('Write exceeds byte budget'), { code: 'ERR_OUT_OF_RANGE' });
 }
 
 // The prototype API calls writer.write in both modes. Node's synchronous
@@ -59,7 +59,7 @@ export function pipeToSync(
     }
     if (!options.preventClose && writer.endSync?.() === -1) {
       incomplete = true;
-      throw blocked();
+      throw blocked(true);
     }
     return total;
   } catch (cause) {

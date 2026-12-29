@@ -140,7 +140,7 @@ const message = await text(pull(input, compressGzip(), decompressGzip()));
 ```
 
 - `node:zlib/iter` adds sync and async compression and decompression transforms for gzip, DEFLATE, Brotli and Zstandard. Synchronous transforms collect the input before producing output.
-- `node:stream/iter` adapts [new-streams](https://www.npmjs.com/package/new-streams) for byte sources and consumers, pull pipelines, push and duplex channels, sharing, broadcasting and classic stream bridges. Use `limit` on consumers and `signal` to cancel asynchronous work. The Node APIs are experimental. Batch boundaries and scheduling can differ. Push and duplex writers use byte budgets. Multi-consumer queues use the library's batch limits.
+- `node:stream/iter` adapts [new-streams](https://www.npmjs.com/package/new-streams) for byte sources and consumers, pull pipelines, push and duplex channels, sharing, broadcasting and classic stream bridges. Use `limit` on consumers and `signal` to cancel asynchronous work. The Node APIs are experimental. Batch boundaries and scheduling can differ. Use `budget` to control buffered bytes in push, duplex, broadcast and shared streams. A single write can cross the threshold. The `unbounded` policy allows additional pending asynchronous writes while the buffer is full. Synchronous writes still report backpressure.
 - Each module is independently selectable in a registry, for example `{ builtins: ['node:zlib', 'node:stream/iter'] }`. The CLI and `onFinding` report `version: 'builtin'` and a `replacement` path, with no package entry in `resolved`.
 
 ### SSH, XZ and QStash

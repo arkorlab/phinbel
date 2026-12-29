@@ -1,7 +1,15 @@
-import { drainableProtocol, pull, type Transform } from 'new-streams';
+import {
+  broadcastProtocol,
+  drainableProtocol,
+  pull,
+  type Transform,
+  type PullOptions,
+} from 'new-streams';
 
 import { range } from '../validation.js';
-import { mark } from './source.js';
+import { pipeTo } from './pipe.js';
+import { ByteQueue, type Cursor, sizeOf } from './queue.js';
+import { from, mark } from './source.js';
 
 export type Policy = 'strict' | 'unbounded' | 'drop-oldest' | 'drop-newest';
 interface Operation {
@@ -31,7 +39,7 @@ function invalidState(message: string) {
   return Object.assign(new TypeError(message), { code: 'ERR_INVALID_STATE' });
 }
 
-function deferred<T>() {
+export function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason: unknown) => void;
   const promise = new Promise<T>((yes, no) => {
@@ -57,25 +65,27 @@ const done: Read = { done: true, value: undefined };
 // entire buffer in one batch. Keep that state at the producer boundary,
 // leaving transforms and consumer normalization to new-streams.
 class Channel {
-  #batches: Uint8Array[][] = [];
-  #length = 0;
+  #queue = new ByteQueue();
   #total = 0;
   #writes: Pending[] = [];
-  #reads: ReturnType<typeof deferred<Read>>[] = [];
+  #reads: (ReturnType<typeof deferred<Read>> & { cursor?: Cursor })[] = [];
   #drain?: ReturnType<typeof deferred<boolean>>;
   #end?: ReturnType<typeof deferred<number>>;
   #state: 'open' | 'closing' | 'closed' | 'failed' = 'open';
   #error: unknown;
   #abort = () => this.fail(this.options.signal?.reason);
 
-  constructor(private options: ReturnType<typeof settings>) {
+  constructor(
+    private options: ReturnType<typeof settings>,
+    private multi = false,
+  ) {
     const { signal } = options;
     if (signal?.aborted) this.#abort();
     else signal?.addEventListener('abort', this.#abort, { once: true });
   }
 
   get canWrite() {
-    return this.#state === 'open' ? this.#length < this.options.budget : null;
+    return this.#state === 'open' ? this.#queue.size < this.options.budget : null;
   }
 
   [drainableProtocol]() {
@@ -87,17 +97,18 @@ class Channel {
   #accept(chunks: Uint8Array[]) {
     if (this.#state !== 'open') return false;
     if (!chunks.length) return true;
-    const size = chunks.reduce((sum, c) => sum + c.byteLength, 0);
+    const size = sizeOf(chunks);
     if (!this.canWrite) {
       switch (this.options.backpressure) {
         case 'drop-newest':
           this.#total += size;
           return true;
         case 'drop-oldest':
-          while (!this.canWrite)
-            for (const chunk of this.#batches.shift()!) this.#length -= chunk.byteLength;
+          while (!this.canWrite) this.#queue.drop();
           break;
         default:
+          // Both policies cap buffered bytes. Only the async pending-write
+          // queue is unbounded, so the synchronous fast path still blocks.
           return false;
       }
     }
@@ -107,10 +118,11 @@ class Channel {
 
   #put(chunks: Uint8Array[], size: number) {
     this.#total += size;
-    if (this.#reads.length) this.#reads.shift()!.resolve({ done: false, value: chunks });
-    else {
-      this.#length += size;
-      this.#batches.push(chunks);
+    this.#queue.append(chunks, size);
+    for (const reader of this.#reads.splice(0)) {
+      const value = this.#queue.take(reader.cursor);
+      if (value) reader.resolve({ done: false, value });
+      else this.#reads.push(reader);
     }
   }
 
@@ -136,6 +148,7 @@ class Channel {
       const index = this.#writes.indexOf(pending);
       if (index >= 0) this.#writes.splice(index, 1);
       pending.reject(signal?.reason);
+      if (this.multi && this.#state === 'closing') this.#closeReaders();
     };
     this.#writes.push(pending);
     signal?.addEventListener('abort', abort, { once: true });
@@ -158,7 +171,10 @@ class Channel {
       this.#state = 'closing';
       this.#drain?.resolve(false);
     }
-    if (this.#state === 'closing' && !this.#length) this.#finish();
+    if (this.#state === 'closing') {
+      if (this.multi) this.#closeReaders();
+      else if (!this.#queue.size) this.#finish();
+    }
     return this.#state === 'closed' ? this.#total : -1;
   }
 
@@ -184,7 +200,8 @@ class Channel {
     this.options.signal?.removeEventListener('abort', this.#abort);
     this.#state = 'failed';
     this.#error = reason;
-    this.#length = this.#batches.length = 0;
+    this.#queue.clear();
+    this.#queue.readers.clear();
     for (const reader of this.#reads.splice(0)) reader.reject(reason);
     for (const write of this.#writes.splice(0)) write.reject(reason);
     this.#end?.reject(reason);
@@ -198,51 +215,101 @@ class Channel {
     else this[Symbol.dispose]();
   }
 
-  #next(): Promise<Read> {
+  #flush() {
+    while (this.#queue.size < this.options.budget && this.#writes.length) {
+      const write = this.#writes.shift()!;
+      this.#put(write.chunks, sizeOf(write.chunks));
+      write.resolve();
+    }
+    if (this.canWrite) {
+      this.#drain?.resolve(true);
+      this.#drain = undefined;
+    }
+    if (this.multi && this.#state === 'closing') this.#closeReaders();
+  }
+
+  #closeReaders() {
+    // A reader caught up with the queue must still receive pending writes.
+    if (this.#writes.length) return;
+    for (const reader of this.#reads.splice(0)) {
+      if (reader.cursor) this.#queue.detach(reader.cursor);
+      reader.resolve(done);
+    }
+    if (!this.#queue.readers.size) this.#finish();
+  }
+
+  #detach(cursor: Cursor) {
+    this.#queue.detach(cursor);
+    this.#reads = this.#reads.filter((read) => {
+      if (read.cursor !== cursor) return true;
+      read.resolve(done);
+      return false;
+    });
+    this.#flush();
+  }
+
+  #next(cursor?: Cursor): Promise<Read> {
     if (this.#state === 'failed') return Promise.reject(this.#error);
-    if (this.#length) {
-      const value = this.#batches.flat();
-      this.#batches = [];
-      this.#length = 0;
-      while (this.#length < this.options.budget && this.#writes.length) {
-        const write = this.#writes.shift()!;
-        this.#put(
-          write.chunks,
-          write.chunks.reduce((sum, c) => sum + c.byteLength, 0),
-        );
-        write.resolve();
-      }
-      if (this.canWrite) {
-        this.#drain?.resolve(true);
-        this.#drain = undefined;
-      }
+    if (cursor && !this.#queue.readers.has(cursor)) return Promise.resolve(done);
+    const value = this.#queue.take(cursor);
+    if (value) {
+      this.#flush();
       return Promise.resolve({ done: false, value });
     }
-    if (this.#state === 'closing') this.#finish();
-    if (this.#state === 'closed') return Promise.resolve(done);
+    if (this.#state !== 'open' && !this.#writes.length) {
+      if (cursor) this.#detach(cursor);
+      else if (this.#state === 'closing') this.#finish();
+      return Promise.resolve(done);
+    }
     const reader = deferred<Read>();
-    this.#reads.push(reader);
+    this.#reads.push({ ...reader, cursor });
     return reader.promise;
   }
 
   source() {
     const channel = this;
+    const cursor = this.multi && this.#state !== 'failed' ? this.#queue.attach() : undefined;
+    const close = (reason: unknown) => {
+      if (cursor) channel.#detach(cursor);
+      else channel.fail(reason);
+    };
     return {
       [Symbol.asyncIterator]() {
         let active = true;
         return {
-          next: () => (active ? channel.#next() : Promise.resolve(done)),
+          next: () => (active ? channel.#next(cursor) : Promise.resolve(done)),
           async return() {
             active = false;
-            channel.fail(invalidState('Stream closed by consumer'));
+            close(invalidState('Stream closed by consumer'));
             return done;
           },
           async throw(reason: unknown) {
             active = false;
-            channel.fail(reason);
+            close(reason);
             throw reason;
           },
         };
+      },
+    };
+  }
+
+  broadcast() {
+    const channel = this;
+    const cancel = (reason?: unknown) => {
+      if (reason !== undefined) return channel.fail(reason);
+      channel.#queue.readers.clear();
+      for (const write of channel.#writes.splice(0)) write.reject(invalidState('Channel canceled'));
+      channel.endSync();
+    };
+    return {
+      cancel,
+      [Symbol.dispose]: cancel,
+      get consumerCount() {
+        return channel.#queue.readers.size;
+      },
+      push(...args: (Transform | PullOptions)[]) {
+        const source = mark(channel.source());
+        return args.length ? mark(pull(source, ...args)) : source;
       },
     };
   }
@@ -273,3 +340,21 @@ export function duplex(options: ChannelOptions & { a?: ChannelOptions; b?: Chann
   }
   return [side(a.writer, b.readable), side(b.writer, a.readable)] as const;
 }
+
+export function broadcast(options: ChannelOptions = {}) {
+  const writer = new Channel(settings(options, 65536), true);
+  return { writer, broadcast: writer.broadcast() };
+}
+
+type Broadcastable = { [broadcastProtocol](options?: ChannelOptions): unknown };
+export const Broadcast = {
+  from(input: Parameters<typeof from>[0] | Broadcastable, options?: ChannelOptions) {
+    if (input && typeof input === 'object' && broadcastProtocol in input)
+      return input[broadcastProtocol](options);
+    const result = broadcast(options);
+    void pipeTo(input, result.writer, { signal: options?.signal }).catch(() => {
+      // pipeTo has already failed the writer and notified all subscribers.
+    });
+    return result;
+  },
+};

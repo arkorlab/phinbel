@@ -137,7 +137,7 @@ const message = await text(pull(input, compressGzip(), decompressGzip()));
 ```
 
 - `node:zlib/iter` は gzip、DEFLATE、Brotli、Zstandard の圧縮と展開を行う同期・非同期の変換処理を提供します。同期版は入力全体を読み込んでから出力します。
-- `node:stream/iter` は [new-streams](https://www.npmjs.com/package/new-streams) を利用し、バイト列の入出力、`pull` による変換、`push`、双方向通信、複数の読み手への配信、従来のストリームとの相互変換に対応します。読み込み上限は `limit`、非同期処理のキャンセルは `signal` で指定できます。実験的な API のため、バッチの区切りや処理のタイミングは Node.js と異なる場合があります。`push` と `duplex` の書き込み上限はバイト単位です。複数の読み手が共有するキューにはライブラリーのバッチ数の上限を適用します。
+- `node:stream/iter` は [new-streams](https://www.npmjs.com/package/new-streams) を利用し、バイト列の入出力、`pull` による変換、`push`、双方向通信、複数の読み手への配信、従来のストリームとの相互変換に対応します。読み込み上限は `limit`、非同期処理のキャンセルは `signal` で指定できます。実験的な API のため、バッチの区切りや処理のタイミングは Node.js と異なる場合があります。`push`、`duplex`、`broadcast`、`share` のバッファーは `budget` でバイト数を指定できます。1 回の書き込みでこの目安を超える場合があります。`unbounded` は待機中の非同期書き込みの件数制限を外します。バッファーが満杯なら同期書き込みは `false` を返します。
 - レジストリーでは `{ builtins: ['node:zlib', 'node:stream/iter'] }` のようにモジュールごとに選択できます。CLI と `onFinding` は `version: 'builtin'` と置換先の `replacement` を返し、`resolved` は省略します。
 
 ### SSH、XZ、QStash

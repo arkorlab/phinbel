@@ -1,9 +1,6 @@
 import {
-  broadcast as createBroadcast,
   pull as pipeline,
   pullSync as pipelineSync,
-  share as createShare,
-  shareSync as createShareSync,
   toStreamable,
   toAsyncStreamable,
   broadcastProtocol,
@@ -16,16 +13,18 @@ import {
   type Transform,
   type SyncTransform,
   type PullOptions,
-  type Writer,
 } from 'new-streams';
 import * as consumers from 'new-streams/dist/consumers.js';
 
-import { duplex, push, settings, type ChannelOptions } from './iter/channel.js';
+import { broadcast, duplex, push } from './iter/channel.js';
 import { pipeTo, pipeToSync } from './iter/pipe.js';
+import { share, shareSync } from './iter/share.js';
 import { from, fromSync, mark } from './iter/source.js';
 import { range } from './validation.js';
 
-export { Broadcast, Share, SyncShare } from 'new-streams';
+export { Broadcast } from './iter/channel.js';
+export { Share, SyncShare } from './iter/share.js';
+export { broadcast, share, shareSync };
 export {
   fromReadable,
   fromWritable,
@@ -123,31 +122,6 @@ export function merge(...args: (Input | MergeOptions)[]) {
       ? (args.pop() as MergeOptions)
       : {};
   return mark(consumers.merge(...(args as Input[]).map(from), options));
-}
-
-function multiOptions(options: ChannelOptions) {
-  const { backpressure, signal } = settings(options, 65536);
-  return { backpressure: backpressure === 'unbounded' ? ('block' as const) : backpressure, signal };
-}
-
-export function share(source: Input, options: ChannelOptions = {}) {
-  return createShare(from(source), multiOptions(options));
-}
-export function shareSync(source: SyncInput, options: ChannelOptions = {}) {
-  return createShareSync(fromSync(source), multiOptions(options));
-}
-function adapt(writer: Writer) {
-  Object.defineProperty(writer, 'canWrite', {
-    get() {
-      const n = writer.desiredSize;
-      return n === null ? null : n > 0;
-    },
-  });
-}
-export function broadcast(options: ChannelOptions = {}) {
-  const result = createBroadcast(multiOptions(options));
-  adapt(result.writer);
-  return result;
 }
 
 export const Stream = {
