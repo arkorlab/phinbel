@@ -24,7 +24,8 @@ add     Save packages needed by configured replacements in dependencies.
   -c, --config <file>    Config file (defaults to phinbel.config.ts or phinbel.json)
       --strict           Fail on known unsupported dependencies
       --dry-run          Preview add without running the package manager
-      --package-manager  Select npm, pnpm, yarn or bun for add
+      --package-manager  Override detection for add (pnpm, npm, yarn or bun)
+                         Defaults to pnpm if no manager is detected.
       --json             Emit a JSON report
   -h, --help             Print this help
   -v, --version          Print the installed version

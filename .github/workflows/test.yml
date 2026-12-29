@@ -32,18 +32,19 @@ jobs:
           chmod +x "$tool"
           "$tool" --verify --json=dependencies > "$RUNNER_TEMP/actions.json"
           jq -e 'all(.dependencies[] | select(.direct); .ref == .sha and (.sha | test("^([a-f0-9]{40}|[a-f0-9]{64})$")))' "$RUNNER_TEMP/actions.json"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-          cache: npm
-      - run: npm ci --ignore-scripts
-      - run: npm run format
-      - run: npm test
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm run format
+      - run: pnpm test
       - name: Check the package contents
         run: |
-          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP" --json > "$RUNNER_TEMP/pack.json"
+          pnpm pack --ignore-scripts --out "$RUNNER_TEMP/phinbel.tgz" --json > "$RUNNER_TEMP/pack.json"
           jq -e --slurpfile pkg package.json '
-            (.[0].files | map(.path)) as $files |
+            (.files | map(.path)) as $files |
             ([$pkg[0].exports[], $pkg[0].bin[]] | map(ltrimstr("./"))) as $entries |
             ($entries + ["dist/upwind.d.ts", "dist/upwind-loader.cjs", "LICENSE-APACHE", "LICENSE-MIT", "NOTICE"]) - $files == []
           ' "$RUNNER_TEMP/pack.json"
@@ -56,13 +57,13 @@ jobs:
           modules="$app/node_modules"
           adapter="$modules/@stayingupwind/adapter"
           mkdir -p "$modules/phinbel" "$adapter"
-          tar -xzf "$RUNNER_TEMP/$(jq -r '.[0].filename' "$RUNNER_TEMP/pack.json")" -C "$modules/phinbel" --strip-components=1
+          tar -xzf "$RUNNER_TEMP/phinbel.tgz" -C "$modules/phinbel" --strip-components=1
           # Use the same public declarations and exports as Upwind's published build.
           source_dir=node_modules/upwind-source/packages/adapter
           cp -R "$source_dir/types" "$adapter/dist"
           jq '.exports = .publishConfig.exports' "$source_dir/package.json" > "$adapter/package.json"
           cp test/upwind-types.mts "$app/"
-          node_modules/.bin/tsc --ignoreConfig --noEmit --strict --skipLibCheck --module NodeNext "$app/upwind-types.mts"
+          pnpm exec tsc --ignoreConfig --noEmit --strict --skipLibCheck --module NodeNext "$app/upwind-types.mts"
   windows-add:
     runs-on: windows-latest
     timeout-minutes: 10
@@ -70,10 +71,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-          cache: npm
-      - run: npm ci --ignore-scripts
-      - run: npm run build
-      - run: node --test test/add-npm.test.mjs
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm run build
+      - run: node --test test/add-pnpm.test.mjs test/add-npm.test.mjs

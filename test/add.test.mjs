@@ -26,6 +26,7 @@ function project(t) {
       env: {
         ...process.env,
         PATH: join(root, 'bin') + delimiter + process.env.PATH,
+        PNPM_CONFIG_OFFLINE: 'true',
         npm_config_offline: 'true',
       },
     });
@@ -36,11 +37,24 @@ function project(t) {
   return { root, write, read, exists, run };
 }
 
+test('add defaults to pnpm while respecting lockfiles and explicit managers', (t) => {
+  const { write, run } = project(t);
+  write('.git/HEAD', 'ref: refs/heads/main');
+  write('package.json', { private: true });
+  const preview = (...args) => run(0, 'add', '--dry-run', ...args).packageManager;
+  assert.equal(preview(), 'pnpm');
+  write('yarn.lock', '');
+  assert.equal(preview(), 'yarn');
+  for (const pm of ['npm', 'pnpm', 'yarn', 'bun']) {
+    assert.equal(preview('--package-manager', pm), pm);
+  }
+});
+
 test('add previews configured replacements without installing or requiring an app entry', (t) => {
   const { root, write, read, exists, run } = project(t);
   const manifest = JSON.stringify({
     name: 'app',
-    packageManager: 'pnpm@10.0.0',
+    packageManager: 'pnpm@12.18.0',
     dependencies: { old: '^1' },
     devDependencies: { dev: '~2' },
     optionalDependencies: { optional: '*' },
@@ -135,7 +149,7 @@ test('add is a no-op for built-in rules and refuses invalid projects and argumen
   const { write, exists, run } = project(t);
   assert.match(run(2, 'add').errors[0], /package.json/);
   write('package.json', {});
-  write('bin/npm', '#!/bin/sh\ntouch called\nexit 1');
+  write('bin/pnpm', '#!/bin/sh\ntouch called\nexit 1');
   assert.deepEqual(run(0, 'add').packages, []);
   assert.equal(exists('called'), false);
   for (const args of [

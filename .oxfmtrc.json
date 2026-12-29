@@ -14,7 +14,7 @@
     "**/.next/**",
     "**/.wrangler/**",
     "**/coverage/**",
-    "package-lock.json",
+    "pnpm-lock.yaml",
     "dist/**",
     "test/worker-*/**",
     "test/bundlers-*/**",

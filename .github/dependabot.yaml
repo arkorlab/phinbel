@@ -1,5 +1,6 @@
 version: 2
 updates:
+  # Dependabot manages pnpm lockfiles under the npm ecosystem.
   - package-ecosystem: npm
     directory: /
     schedule:
