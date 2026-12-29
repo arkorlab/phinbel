@@ -50,13 +50,9 @@ jobs:
           # Give the app its own package scope so phinbel/upwind resolves from the tarball.
           echo '{"private":true,"type":"module"}' > "$app/package.json"
           modules="$app/node_modules"
-          adapter="$modules/@stayingupwind/adapter"
-          mkdir -p "$modules/phinbel" "$adapter"
+          mkdir -p "$modules/phinbel"
           tar -xzf "$RUNNER_TEMP"/release/phinbel-*.tgz -C "$modules/phinbel" --strip-components=1
-          # Use the same public declarations and exports as Upwind's published build.
-          source_dir=node_modules/upwind-source/packages/adapter
-          cp -R "$source_dir/types" "$adapter/dist"
-          jq '.exports = .publishConfig.exports' "$source_dir/package.json" > "$adapter/package.json"
+          # The app resolves the published Upwind adapter from the root devDependencies.
           cp test/upwind-types.mts "$app/"
           pnpm exec tsc --ignoreConfig --noEmit --strict --skipLibCheck --module NodeNext "$app/upwind-types.mts"
   windows-add:

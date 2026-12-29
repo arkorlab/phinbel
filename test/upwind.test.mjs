@@ -7,10 +7,9 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
+import { createAdapter } from '@stayingupwind/adapter';
 import { defaultRegistry } from 'phinbel/registry';
 import phinbel, { phinbel as namedPlugin } from 'phinbel/upwind';
-
-import { createAdapter, upwindRoot } from './upwind-host.mjs';
 
 const require = createRequire(import.meta.url);
 // pnpm sets npm_lifecycle_event on every OS. CI enables the same builds in the full suite.
@@ -23,6 +22,14 @@ const context = {
   target: 'cloudflare',
 };
 const glob = '**/node_modules/fast-crc32c/loader.js';
+
+// Keep apps in the project so their adapters resolve the published Upwind
+// package and the local phinbel/upwind export with normal Node resolution.
+async function appFixture(t, suffix = '') {
+  const root = await mkdtemp(join(process.cwd(), 'upwind-fixture-' + suffix));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  return root;
+}
 
 function configure(options = {}, config = {}, ctx = context) {
   assert.equal(phinbel(options).modifyConfig(config, ctx), undefined);
@@ -51,8 +58,7 @@ test('the Upwind plugin can be created without importing the adapter', async () 
 
 test('the plugin loads app configuration and passes only Next.js options to Turbopack', async (t) => {
   t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
-  const projectDir = await mkdtemp(join(process.cwd(), 'upwind-fixture-'));
-  t.after(() => rm(projectDir, { recursive: true, force: true }));
+  const projectDir = await appFixture(t);
   await writeFile(
     join(projectDir, 'phinbel.config.ts'),
     `
@@ -145,8 +151,7 @@ async function driverFixture(root) {
 
 test('Upwind uses the selected registry for transpilation, Turbopack rules and resolution', async (t) => {
   t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1', UPWIND_BUILD_TARGET: '' });
-  const projectDir = await mkdtemp(join(upwindRoot, 'app-'));
-  t.after(() => rm(projectDir, { recursive: true, force: true }));
+  const projectDir = await appFixture(t);
   const resourcePath = await driverFixture(projectDir);
   const registry = { rules: [driverRule], unsupported: { 'custom-addon': 'Needs a shim.' } };
   await writeFile(
@@ -274,8 +279,7 @@ async function esmFixture(root) {
 
 test('Turbopack emits a relative override under a workspace path containing #', async (t) => {
   t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
-  const root = await mkdtemp(join(process.cwd(), 'upwind-fixture-ticket#42-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await appFixture(t, 'ticket#42-');
   await esmFixture(root);
   const config = configure(
     { overrides: { 'named-dep': './named.mjs' } },
@@ -296,8 +300,7 @@ test('Turbopack emits a relative override under a workspace path containing #', 
 
 test('Turbopack forwards default and named-only ES module exports without touching subpaths', async (t) => {
   t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
-  const root = await mkdtemp(join(process.cwd(), 'upwind-fixture-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await appFixture(t);
   await esmFixture(root);
   const config = configure({ root, overrides: esmOverrides });
   for (const [source, file, expected] of [
@@ -343,8 +346,7 @@ for (const [source, manifest, entry, contents] of [
 ]) {
   test(`Turbopack overrides the installed ${source} root and preserves its subpaths`, async (t) => {
     t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
-    const root = await mkdtemp(join(process.cwd(), 'upwind-fixture-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    const root = await appFixture(t);
     const pkg = join(root, 'node_modules', source);
     const dir = join(pkg, 'src');
     await mkdir(dir, { recursive: true });
@@ -374,8 +376,7 @@ for (const [source, manifest, entry, contents] of [
 
 test('Turbopack normalizes JSX roots, skips subpaths and preserves TS CommonJS calls', async (t) => {
   t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
-  const root = await mkdtemp(join(process.cwd(), 'upwind-fixture-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await appFixture(t);
   await esmFixture(root);
   const config = configure({ root, overrides: esmOverrides });
   function transform(source, file, contents) {
@@ -401,8 +402,7 @@ test('Turbopack normalizes JSX roots, skips subpaths and preserves TS CommonJS c
 
 test('Upwind runs Phinbel in order on the same config before adding driver defaults', async (t) => {
   t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1', UPWIND_BUILD_TARGET: '' });
-  const projectDir = await mkdtemp(join(upwindRoot, 'app-'));
-  t.after(() => rm(projectDir, { recursive: true, force: true }));
+  const projectDir = await appFixture(t);
   const config = { experimental: {}, transpilePackages: ['project-transpiled'] };
   const calls = [];
   const adapter = createAdapter({
@@ -444,8 +444,7 @@ test('Upwind runs Phinbel in order on the same config before adding driver defau
 
 test('Upwind preserves driver defaults in audit and exclusion modes and wraps conflicts', async (t) => {
   t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1', UPWIND_BUILD_TARGET: '' });
-  const projectDir = await mkdtemp(join(upwindRoot, 'app-'));
-  t.after(() => rm(projectDir, { recursive: true, force: true }));
+  const projectDir = await appFixture(t);
   const run = (options, external = [], target = 'cloudflare') =>
     createAdapter({
       target,
@@ -471,8 +470,7 @@ test('Upwind preserves driver defaults in audit and exclusion modes and wraps co
 
 test('Turbopack forwards only runtime exports of TypeScript roots and preserves subpaths', async (t) => {
   t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
-  const root = await mkdtemp(join(process.cwd(), 'upwind-fixture-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await appFixture(t);
   await esmFixture(root);
   const config = configure({ root, overrides: esmOverrides });
   const [entry] = config.turbopack.rules[turboGlob('redis')].loaders;
@@ -511,8 +509,7 @@ test('overrides undo default externalization and reject explicit conflicts', (t)
 test('Upwind and Phinbel preserve the project webpack hook and compose on the server', async (t) => {
   t.mock.property(process, 'env', { ...process.env, TURBOPACK: '', UPWIND_BUILD_TARGET: '' });
   assert.deepEqual(configure({ registry: false }), {});
-  const projectDir = await mkdtemp(join(upwindRoot, 'app-'));
-  t.after(() => rm(projectDir, { recursive: true, force: true }));
+  const projectDir = await appFixture(t);
   const first = {};
   const config = {
     experimental: {},
@@ -541,8 +538,7 @@ test('the plugin obeys the Upwind target and phase even when the environment dis
     TURBOPACK: '1',
     UPWIND_BUILD_TARGET: 'cloudflare',
   });
-  const projectDir = await mkdtemp(join(process.cwd(), 'upwind-fixture-'));
-  t.after(() => rm(projectDir, { recursive: true, force: true }));
+  const projectDir = await appFixture(t);
   await writeFile(
     join(projectDir, 'phinbel.config.ts'),
     "throw new Error('Unexpected config load')",
@@ -674,8 +670,7 @@ test(
     timeout: 480_000,
   },
   async (t) => {
-    const root = await mkdtemp(join(upwindRoot, 'app-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    const root = await appFixture(t);
     await clientFixture(
       root,
       `
@@ -785,8 +780,7 @@ for (const bundler of ['turbopack', 'webpack']) {
       timeout: 240_000,
     },
     async (t) => {
-      const root = await mkdtemp(join(upwindRoot, 'app-'));
-      t.after(() => rm(root, { recursive: true, force: true }));
+      const root = await appFixture(t);
       await esmFixture(root);
       await driverFixture(root);
       const consumer = join(root, 'node_modules/consumer');

@@ -1,7 +1,7 @@
 # Only the explicit install step may change node_modules.
 verifyDepsBeforeRun: false
 strictPeerDependencies: true
-# The optional adapter peer on the registry predates Upwind plugins.
+# Keep the Next.js and Upwind test versions explicit.
 autoInstallPeers: false
 
 # The fixtures use the JS fallbacks. esbuild and workerd resolve their
@@ -12,3 +12,9 @@ allowBuilds:
   sse4_crc32: false
   utf-8-validate: false
   workerd: false
+
+# Only the exact releases verified against the Upwind v0.11.0 release assets.
+minimumReleaseAgeExclude:
+  - '@stayingupwind/adapter@0.11.0'
+  - '@stayingupwind/core@0.11.0'
+  - '@stayingupwind/runtime@0.11.0'
