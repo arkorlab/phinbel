@@ -30,6 +30,10 @@ function project(t) {
         ...process.env,
         CI: 'true',
         PNPM_CONFIG_OFFLINE: 'true',
+        // Use the installed pnpm. Resolving the fixture's packageManager pin
+        // would need registry metadata even for an entirely local install.
+        PNPM_CONFIG_PM_ON_FAIL: 'ignore',
+        PNPM_CONFIG_CACHE_DIR: join(dir, 'cache'),
         PNPM_CONFIG_STORE_DIR: join(dir, 'store'),
         COREPACK_ENABLE_NETWORK: '0',
       },

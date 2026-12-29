@@ -44,6 +44,21 @@ interface ResolveEdge {
   };
 }
 
+// Returning plugin errors keeps esbuild's import locations without printing
+// an internal callback stack for a strict-mode compatibility diagnostic.
+function esbuildError(error: unknown) {
+  const text = error instanceof Error ? error.message : String(error);
+  return { errors: [{ text, detail: error }] };
+}
+
+function hasLocalOverride({ mode, overrides, exclude }: Options) {
+  if (mode === 'audit' || !overrides) return false;
+  return Object.entries(overrides).some(
+    ([source, target]) =>
+      !exclude?.includes(source) && (isAbsolute(target) || /^\.{1,2}(?:[\\/]|$)/u.test(target)),
+  );
+}
+
 // During development, Vite pre-bundles dependencies before the server can
 // transform them. The optimizer gets absolute entry files, then normal imports
 // inside those entries. Keep its cache separate across Phinbel configurations.
@@ -59,7 +74,14 @@ function optimizerPlugins(options: Options): RolldownPlugin[] {
         if (!isEntry || importer || !isAbsolute(id)) return;
         const original = await this.resolve(id, undefined, { skipSelf: true });
         if (!original || original.external || original.id !== id) return;
-        return resolver.resolveEntry(id, 'import');
+        return resolver.resolveEntry(id, 'import', {
+          // Without an importer Vite looks up the original optimizer input.
+          // A different condition's root can be a subpath in this environment.
+          isPackageRoot: async (source) => {
+            const entry = await this.resolve(source, undefined, { skipSelf: true });
+            return entry?.id === id && !entry.external;
+          },
+        });
       },
     },
     phinbel.rolldown({ ...options, configFile: false }),
@@ -111,10 +133,14 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
           build.onLoad({ filter: sourceFilter, namespace: 'file' }, ({ path, suffix }) => {
             if (suffix) return;
             const files = new Set<string>();
-            const contents = resolver.transform(path, readFileSync(path, 'utf8'), {
-              fileDependencies: files,
-            });
-            if (contents !== undefined) return { contents, loader: 'js', watchFiles: [...files] };
+            try {
+              const contents = resolver.transform(path, readFileSync(path, 'utf8'), {
+                fileDependencies: files,
+              });
+              if (contents !== undefined) return { contents, loader: 'js', watchFiles: [...files] };
+            } catch (error) {
+              return esbuildError(error);
+            }
           });
           const probe = Symbol('phinbel');
           build.onResolve({ filter: /^[\w@-]/ }, async (args) => {
@@ -141,7 +167,7 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
               // Leave esbuild in charge of emitting its disabled module.
               return;
             }
-            let path, errors;
+            let path;
             try {
               path = resolver.resolve(
                 args.path,
@@ -151,11 +177,10 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
                 { fileDependencies: inputs, missingDependencies: inputs },
               );
             } catch (error) {
-              const text = error instanceof Error ? error.message : String(error);
-              errors = [{ text, detail: error }];
+              return esbuildError(error);
             }
             // esbuild ignores watchFiles and emits a warning without a path.
-            if (!path) return errors && { errors };
+            if (!path) return;
             // enhanced-resolve also records ancestor directories up to the filesystem
             // root. Watch only individual files, including absent higher-priority ones.
             const watchFiles = [...inputs].filter(
@@ -176,7 +201,7 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
               utf8.set(original.path, { contents, watchFiles });
               return;
             }
-            return { path, errors, watchFiles };
+            return { path, watchFiles };
           });
         },
       },
@@ -209,6 +234,9 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
           if (!optimizer) continue;
           const { options } = (state ??= initialize());
           if (options.environments && !options.environments.includes(name)) continue;
+          // The lockfile and plugin options do not change when developers
+          // edit a local adapter or one of its imports between server runs.
+          if (hasLocalOverride(options)) env.optimizeDeps.force = true;
           optimizer.plugins = [optimizer.plugins, ...optimizerPlugins(options)];
         }
       },

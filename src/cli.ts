@@ -31,6 +31,10 @@ add     Save packages needed by configured replacements in dependencies.
   -h, --help             Print this help
   -v, --version          Print the installed version
 
+check and build assume nodejs_compat by default. They do not read deployment flags.
+For CI on a Worker without nodejs_compat, use both flags together.
+  phinbel check src/worker.ts --strict --no-node-compat
+
 Exit status: 0 success, 1 check, build or add failed, 2 usage or config error.`;
 
 function defaultEntry() {
@@ -305,6 +309,14 @@ async function main() {
     );
   } else {
     printFindings(rows, checking || mode === 'audit');
+    if (rows.some((row) => row.requiresNodeCompat)) {
+      console.log(
+        'Phinbel assumes nodejs_compat. For a Worker without it, run with --strict --no-node-compat.',
+      );
+    }
+    if (!errors.length && rows.some((row) => row.action === 'unsupported')) {
+      console.log('Use --strict to fail on unsupported dependencies.');
+    }
     for (const text of [...warnings, ...errors]) console.error(text);
     const count = rows.length === 1 ? '1 finding' : `${rows.length} findings`;
     if (!errors.length)

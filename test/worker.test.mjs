@@ -12,9 +12,41 @@ import { createBuilder, createServer, resolveConfig } from 'vite';
 
 import { config, request } from './workerd.mjs';
 
-test('Cloudflare Vite dev optimizes direct, linked and transitive packages before the first request', async (t) => {
+async function devProject(t) {
   const root = await mkdtemp(join(import.meta.dirname, 'worker-dev-'));
   t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(
+    join(root, 'cloudflare.config.ts'),
+    'export default ' + JSON.stringify({ worker: { ...config, entrypoint: 'worker.js' } }),
+  );
+  return root;
+}
+
+async function devRequest(root, options, environments) {
+  const server = await createServer({
+    root,
+    cacheDir: join(root, '.vite'),
+    configFile: false,
+    logLevel: 'error',
+    server: { host: '127.0.0.1', port: 0 },
+    environments,
+    plugins: [
+      phinbel.vite(options),
+      cloudflare({ inspectorPort: false, persistState: false, types: { generate: false } }),
+    ],
+  });
+  try {
+    await server.listen();
+    const response = await fetch(server.resolvedUrls.local[0]);
+    assert.equal(response.status, 200);
+    return await response.json();
+  } finally {
+    await server.close();
+  }
+}
+
+test('Cloudflare Vite dev optimizes direct, linked and transitive packages before the first request', async (t) => {
+  const root = await devProject(t);
   const dir = join(root, 'node_modules/consumer');
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, 'package.json'), '{"name":"consumer","main":"index.cjs"}');
@@ -26,10 +58,6 @@ test('Cloudflare Vite dev optimizes direct, linked and transitive packages befor
     dereference: true,
   });
   await symlink(linked, join(root, 'node_modules/fast-crc32c'), 'junction');
-  await writeFile(
-    join(root, 'cloudflare.config.ts'),
-    'export default ' + JSON.stringify({ worker: { ...config, entrypoint: 'worker.js' } }),
-  );
   await writeFile(
     join(root, 'worker.js'),
     `
@@ -46,23 +74,12 @@ test('Cloudflare Vite dev optimizes direct, linked and transitive packages befor
   `,
   );
   const found = new Set();
-  const server = await createServer({
+  const values = await devRequest(
     root,
-    cacheDir: join(root, '.vite'),
-    configFile: false,
-    logLevel: 'error',
-    server: { host: '127.0.0.1', port: 0 },
-    environments: { ssr: { optimizeDeps: { include: ['fast-crc32c'] } } },
-    plugins: [
-      phinbel.vite({ onFinding: (row) => found.add(row.source) }),
-      cloudflare({ inspectorPort: false, persistState: false, types: { generate: false } }),
-    ],
-  });
-  t.after(() => server.close());
-  await server.listen();
-  const response = await fetch(server.resolvedUrls.local[0]);
-  assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), ['e3069283', 'e3069283', 'cbf43926', 'function']);
+    { onFinding: (row) => found.add(row.source) },
+    { ssr: { optimizeDeps: { include: ['fast-crc32c'] } } },
+  );
+  assert.deepEqual(values, ['e3069283', 'e3069283', 'cbf43926', 'function']);
   assert.deepEqual([...found].sort(), [
     '@chainsafe/fast-crc32c',
     '@upstash/qstash',
@@ -71,9 +88,73 @@ test('Cloudflare Vite dev optimizes direct, linked and transitive packages befor
   ]);
 });
 
+test('Vite dev follows Worker export conditions for overrides and preserves subpaths', async (t) => {
+  const root = await devProject(t);
+  for (const condition of ['workerd', 'worker']) {
+    const name = condition + '-only';
+    const dir = join(root, 'node_modules', name);
+    await mkdir(dir, { recursive: true });
+    await writeFile(
+      join(dir, 'package.json'),
+      JSON.stringify({
+        name,
+        exports: {
+          '.': { [condition]: './selected.mjs', default: './fallback.mjs' },
+          './child': './fallback.mjs',
+        },
+      }),
+    );
+    await writeFile(join(dir, 'selected.mjs'), "export default 'original'");
+    await writeFile(join(dir, 'fallback.mjs'), "export default 'child'");
+  }
+  const subpaths = join(root, 'node_modules/subpaths');
+  await mkdir(subpaths);
+  await writeFile(
+    join(subpaths, 'package.json'),
+    '{"name":"subpaths","exports":{"./only":"./only.mjs"}}',
+  );
+  await writeFile(join(subpaths, 'only.mjs'), "export default 'only'");
+  await writeFile(join(root, 'adapter.mjs'), "export default 'adapter'");
+  await writeFile(
+    join(root, 'worker.js'),
+    `
+    import first from 'workerd-only'
+    import second from 'worker-only'
+    import child from 'workerd-only/child'
+    import only from 'subpaths/only'
+    export default {fetch() { return Response.json([first, second, child, only]) }}
+  `,
+  );
+  const values = await devRequest(root, {
+    overrides: {
+      'workerd-only': './adapter.mjs',
+      'worker-only': './adapter.mjs',
+      subpaths: './adapter.mjs',
+    },
+  });
+  assert.deepEqual(values, ['adapter', 'adapter', 'child', 'only']);
+});
+
+test('Vite dev refreshes a local override for a transitive require on restart', async (t) => {
+  const root = await devProject(t);
+  const dir = join(root, 'node_modules/consumer');
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'package.json'), '{"name":"consumer","main":"index.cjs"}');
+  await writeFile(join(dir, 'index.cjs'), "module.exports = require('fast-crc32c')");
+  await writeFile(
+    join(root, 'worker.js'),
+    `import value from 'consumer'
+     export default {fetch() { return Response.json(value) }}`,
+  );
+  for (const value of ['first', 'second']) {
+    await writeFile(join(root, 'local.cjs'), 'module.exports = ' + JSON.stringify(value));
+    assert.equal(await devRequest(root, { overrides: { 'fast-crc32c': './local.cjs' } }), value);
+  }
+});
+
 test('Vite dev limits optimization to selected Worker servers and keys the cache by config', async () => {
   const worker = { consumer: 'server', resolve: { conditions: ['workerd'] } };
-  async function plugins(exclude) {
+  async function optimizers(options = {}) {
     const config = await resolveConfig(
       {
         configFile: false,
@@ -82,26 +163,38 @@ test('Vite dev limits optimization to selected Worker servers and keys the cache
           other: worker,
           client: { resolve: { conditions: ['workerd'] } },
         },
-        plugins: [phinbel.vite({ environments: ['client', 'ssr', 'selected'], exclude })],
+        plugins: [phinbel.vite({ environments: ['client', 'ssr', 'selected'], ...options })],
       },
       'serve',
     );
     return Object.fromEntries(
-      Object.entries(config.environments).map(([name, env]) => [
-        name,
-        env.optimizeDeps.rolldownOptions?.plugins
-          ?.flat()
-          .filter(Boolean)
-          .map((p) => p.name) ?? [],
-      ]),
+      Object.entries(config.environments).map(([name, env]) => [name, env.optimizeDeps]),
     );
   }
-  const initial = await plugins([]);
-  assert.deepEqual(initial.client, []);
-  assert.deepEqual(initial.ssr, []);
-  assert.deepEqual(initial.other, []);
-  assert.ok(initial.selected.includes('phinbel'));
-  assert.notDeepEqual((await plugins(['crc-native'])).selected, initial.selected);
+  const plugins = (env) =>
+    env.rolldownOptions?.plugins
+      ?.flat()
+      .filter(Boolean)
+      .map((p) => p.name) ?? [];
+  const initial = await optimizers();
+  assert.deepEqual(plugins(initial.client), []);
+  assert.deepEqual(plugins(initial.ssr), []);
+  assert.deepEqual(plugins(initial.other), []);
+  assert.ok(plugins(initial.selected).includes('phinbel'));
+  const excluded = await optimizers({ exclude: ['crc-native'] });
+  assert.notDeepEqual(plugins(excluded.selected), plugins(initial.selected));
+
+  const overrides = { legacy: './local.cjs' };
+  const local = await optimizers({ overrides });
+  assert.equal(local.selected.force, true);
+  for (const env of ['client', 'ssr', 'other']) assert.equal(local[env].force, initial[env].force);
+  for (const options of [
+    { overrides, exclude: ['legacy'] },
+    { overrides, mode: 'audit' },
+    { overrides: { legacy: 'other-package' } },
+  ]) {
+    assert.equal((await optimizers(options)).selected.force, initial.selected.force);
+  }
 });
 
 test('Cloudflare Vite and CLI bundles run transitive JS fallbacks in workerd', async (t) => {

@@ -44,13 +44,18 @@ test('check follows transitive imports without executing the app or writing file
     ['src/index.ts', 'src/route.ts', 'node_modules/consumer/index.js'],
   );
   assert.equal(existsSync(join(root, '.phinbel-check')), false);
-  assert.match(run(0, 'check'), /would replace.*fast-crc32c[\s\S]*Requires nodejs_compat/);
+  const output = run(0, 'check', '--strict');
+  assert.match(output, /would replace.*fast-crc32c[\s\S]*Requires nodejs_compat/);
+  assert.match(output, /assumes nodejs_compat.*--strict --no-node-compat/);
 });
 
 test('--no-node-compat overrides config for check and build without watch warnings', (t) => {
   const { root, add, run } = project(t);
   add('index.js', "import '@chainsafe/fast-crc32c'");
   add('phinbel.json', '{"nodeCompat":true}');
+  const output = run(0, 'check', '--no-node-compat');
+  assert.match(output, /\[unsupported\][\s\S]*Use --strict to fail/);
+  assert.doesNotMatch(output, /assumes nodejs_compat/);
   for (const args of [['check'], ['build', 'index.js', '-o', 'out.mjs']]) {
     const report = JSON.parse(run(1, ...args, '--strict', '--no-node-compat', '--json'));
     assert.equal(report.findings[0].action, 'unsupported');
@@ -80,6 +85,10 @@ test('CLI groups duplicate advice while JSON retains every file and error', (t) 
   const json = JSON.parse(run(1, ...plain, '--json'));
   assert.equal(json.findings.filter((row) => row.source === 'ssh2').length, edits.length);
   assert.ok(json.errors.filter((message) => message.includes('node:fs')).length > 1);
+  const failed = exec(1, 'build', 'index.js', '-o', 'out.mjs', '--strict', '--no-node-compat');
+  assert.match(failed.stdout, /SSH needs/);
+  assert.match(failed.stderr, /index\.js:1:/);
+  assert.doesNotMatch(failed.stderr, /at notify|esbuild[\\/]lib[\\/]main\.js/);
 });
 
 test('build applies replacements, workerd exports and CommonJS builtin imports', async (t) => {
@@ -220,7 +229,9 @@ test('config overrides work for nested imports and can be selected explicitly', 
 
 test('CLI reports usage, config and build errors with distinct exit statuses', (t) => {
   const { add, run } = project(t);
-  assert.match(run(0, '--help'), /phinbel check/);
+  const help = run(0, '--help');
+  assert.match(help, /assume nodejs_compat by default.*do not read deployment flags/);
+  assert.match(help, /phinbel check src\/worker\.ts --strict --no-node-compat/);
   assert.equal(run(0, '--version').trim(), pkg.version);
   for (const args of [
     ['check'],

@@ -50,7 +50,20 @@ The root export still exposes `phinbel.vite()` and the other unplugin factories.
 
 Vite applies Phinbel to server builds. With the Cloudflare plugin on Vite 8, `pnpm exec vite dev` also applies the rules when Rolldown pre-bundles dependencies for a server environment with the `workerd` condition. Client bundles and dependencies excluded from pre-bundling stay under Vite's control. Use `environments` to limit Phinbel to specific server environments. Restart the dev server after editing Phinbel configuration.
 
-If Vite skips a linked workspace package, add its name to `environments.ssr.optimizeDeps.include` in the Vite config. Replace `ssr` with the Worker environment name if you changed it.
+For a direct dependency with conditional exports, Phinbel checks the package root selected by Vite, including `workerd` and `worker` entries. If an active override points to a local file or directory, the selected Worker environment re-bundles dependencies on each dev server start. Restart after editing the adapter or one of its imports. This can increase startup time. Package-name overrides keep Vite's normal cache behavior.
+
+If a linked CommonJS workspace package fails in dev with `ReferenceError: module is not defined`, Vite may have skipped pre-bundling it. Add the package to `optimizeDeps.include` for the Worker environment in `vite.config.ts`. Replace `ssr` with your environment name if you changed it.
+
+```ts
+export default defineConfig({
+  environments: {
+    ssr: { optimizeDeps: { include: ['fast-crc32c'] } },
+  },
+  plugins: [phinbel(), cloudflare()],
+});
+```
+
+After editing a linked dependency, use `pnpm exec vite dev --force` if Vite still serves an older copy.
 
 To test the production bundle, run `pnpm exec vite build` followed by `pnpm exec vite preview` and request a route that uses the dependency.
 
@@ -143,6 +156,8 @@ The CLI assumes Node.js compatibility by default. Even `--strict` uses your Phin
 ```sh
 pnpm exec phinbel check src/worker.ts --strict --no-node-compat
 ```
+
+For CI, use both flags as shown above. `--no-node-compat` selects the target. `--strict` makes an `unsupported` finding fail the command, even if esbuild could produce a bundle.
 
 The CLI groups matching findings and shows a representative import path. Use `--json` for individual findings, import paths and error locations. When a selected replacement needs `nodejs_compat`, the CLI says so and the JSON and `onFinding` reports include `requiresNodeCompat: true`.
 
