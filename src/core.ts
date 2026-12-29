@@ -1,0 +1,403 @@
+import fs, { readFileSync, statSync } from 'node:fs';
+import { createRequire, isBuiltin } from 'node:module';
+import { basename, dirname, isAbsolute, join, relative, resolve as absolute, sep } from 'node:path';
+
+import enhancedResolve from 'enhanced-resolve';
+
+import { getRegistry, type CompatibilityRegistry } from './registry.js';
+
+export { rules, unsupported } from './registry.js';
+
+export interface Options {
+  mode?: 'safe' | 'strict' | 'audit';
+  /** Replace all built-in compatibility checks, or disable them with false. */
+  registry?: CompatibilityRegistry | false;
+  /** Resolve explicit replacement modules from here. Defaults to the working directory. */
+  root?: string;
+  /** Exact import specifiers that must remain untouched. */
+  exclude?: string[];
+  /** Map an exact package import to an installed package or a project file. */
+  overrides?: Record<string, string>;
+  /** Whether the target supplies Node.js compatibility, including global Buffer. */
+  nodeCompat?: boolean;
+  /** Limit the Vite plugin to these server environments. */
+  environments?: string[];
+  onFinding?: (finding: Finding) => void;
+}
+
+export interface Finding {
+  source: string;
+  importer: string;
+  /** Absent when only the explicit replacement resolves for this target. */
+  resolved?: string;
+  version: string;
+  action: 'replace' | 'unsupported' | 'skip';
+  reason: string;
+  replacement?: string;
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function text(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && !value.includes('\0');
+}
+
+const keys = new Set([
+  'mode',
+  'registry',
+  'root',
+  'exclude',
+  'overrides',
+  'nodeCompat',
+  'environments',
+  'onFinding',
+]);
+
+function validateAndGetRegistry(value: unknown) {
+  if (!record(value)) throw new TypeError('Phinbel options must be an object');
+  for (const key of Object.keys(value)) {
+    if (!keys.has(key)) throw new TypeError('Unknown Phinbel option: ' + key);
+  }
+  const { mode, root, exclude, overrides, nodeCompat, environments, onFinding } = value;
+  if (mode !== undefined && mode !== 'safe' && mode !== 'audit' && mode !== 'strict')
+    throw new TypeError('mode must be safe, strict or audit');
+  if (root !== undefined && !text(root)) throw new TypeError('root must be a path');
+  if (nodeCompat !== undefined && typeof nodeCompat !== 'boolean')
+    throw new TypeError('nodeCompat must be a boolean');
+  if (onFinding !== undefined && typeof onFinding !== 'function')
+    throw new TypeError('onFinding must be a function');
+  for (const [key, list] of Object.entries({ exclude, environments })) {
+    if (list !== undefined && (!Array.isArray(list) || !list.every(text)))
+      throw new TypeError(key + ' must be a string array');
+  }
+  if (overrides !== undefined) {
+    if (!record(overrides)) throw new TypeError('overrides must be a package mapping');
+    for (const [key, target] of Object.entries(overrides)) {
+      if (
+        !/^(?:@[\w.-]+\/)?[\w-][\w.-]*(?:\/[\w.-]+)*$/u.test(key) ||
+        isBuiltin(key) ||
+        !text(target) ||
+        isBuiltin(target) ||
+        target === key
+      )
+        throw new TypeError('Invalid overrides entry for ' + key);
+    }
+  }
+  return getRegistry(value.registry as Options['registry']);
+}
+
+export function validateOptions(value: unknown): asserts value is Options {
+  validateAndGetRegistry(value);
+}
+
+// Hosts may pass a virtual ID or append a query. A literal # or ? can also
+// belong to the actual file name, so verify ambiguous paths on disk.
+function fileId(file: string) {
+  if (!isAbsolute(file) || file.includes('\0')) return false;
+  return !/[?#]/.test(file) || statSync(file, { throwIfNoEntry: false })?.isFile();
+}
+
+function installedName(dir: string) {
+  const parent = dirname(dir);
+  if (basename(parent) === 'node_modules') return basename(dir);
+  if (basename(parent).startsWith('@') && basename(dirname(parent)) === 'node_modules') {
+    return basename(parent) + '/' + basename(dir);
+  }
+}
+
+function packageAt(file: string, dependencies?: enhancedResolve.ResolveContext) {
+  let dir = dirname(file);
+  while (basename(dir) !== 'node_modules' && dirname(dir) !== dir) {
+    let pkg: unknown;
+    const manifest = join(dir, 'package.json');
+    try {
+      pkg = JSON.parse(readFileSync(manifest, 'utf8'));
+      dependencies?.fileDependencies?.add(manifest);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      dependencies?.missingDependencies?.add(manifest);
+    }
+    const name = record(pkg) && text(pkg.name) ? pkg.name : undefined;
+    // npm aliases and nameless packages still have an import specifier.
+    // Keep it separate from the verified name used by automatic rules.
+    const source = installedName(dir) ?? name;
+    if (source) {
+      const version = record(pkg) && text(pkg.version) ? pkg.version : 'unknown';
+      return { dir, name, source, version };
+    }
+    dir = dirname(dir);
+  }
+}
+
+// Explicit replacements live in the application, even when the import came
+// from a nested dependency. Prefer Worker and browser exports over Node's.
+type ImportKind = 'import' | 'require';
+type EntryKind = ImportKind | (() => ImportKind);
+interface EntryContext {
+  dependencies?: enhancedResolve.ResolveContext;
+  cacheComponents?: boolean;
+  resolveExtensions?: string[];
+  skip?: () => boolean;
+  resolveRoot?: (dir: string, name: string) => Promise<string | false>;
+}
+
+const extensions = ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.jsx', '.tsx', '.json'];
+
+function fileResolver(options: enhancedResolve.ResolveOptionsOptionalFS) {
+  const resolver = enhancedResolve.ResolverFactory.createResolver({
+    ...options,
+    // The default filesystem caches package.json for four seconds, which
+    // can outlive a complete watch rebuild.
+    fileSystem: fs,
+    useSyncFileSystemCalls: true,
+  });
+  return (root: string, source: string, dependencies?: enhancedResolve.ResolveContext) => {
+    const id = resolver.resolveSync({}, root, source, dependencies);
+    if (!id) return false;
+    // resolveSync serializes a webpack request. Decode literal hashes before
+    // comparing entries or reporting paths, keeping resource suffixes distinct.
+    const { request, query, fragment } = resolver.parse(id);
+    return query || fragment ? false : request;
+  };
+}
+
+function workerResolver(kind: ImportKind) {
+  return fileResolver({
+    conditionNames: ['workerd', 'worker', 'browser', 'module', kind, 'production'],
+    // Package fields predate conditional exports. A require() caller can
+    // expect module.exports itself (e.g. a function), not an ESM namespace.
+    mainFields: kind === 'require' ? ['browser', 'main', 'module'] : ['browser', 'module', 'main'],
+    // Object-form browser fields redirect individual files, including main.
+    aliasFields: ['browser'],
+    extensions,
+  });
+}
+const worker = { import: workerResolver('import'), require: workerResolver('require') };
+
+export function resolveWorker(
+  root: string,
+  target: string,
+  kind?: ImportKind,
+  dependencies?: enhancedResolve.ResolveContext,
+) {
+  if (kind) return worker[kind](root, target, dependencies);
+  // Some hosts expose only the file, without the dependency category.
+  try {
+    return worker.import(root, target, dependencies);
+  } catch (error) {
+    try {
+      return worker.require(root, target, dependencies);
+    } catch {
+      throw error;
+    }
+  }
+}
+
+// An extensionless server entry can have JS and TS siblings. Every probe
+// for the original file must follow Turbopack's order. Node's require.resolve
+// and the Worker resolver can otherwise mistake a direct subpath for the root.
+const nextExtensions = ['.tsx', '.ts', '.jsx', '.js', '.mjs', '.node', '.json'];
+
+function serverResolvers(extensions: string[]) {
+  function probe(kind: ImportKind, ...conditions: string[]) {
+    const edge = conditions.includes('edge-light');
+    return fileResolver({
+      // "module" is both an active export condition and a legacy entry
+      // field in Turbopack. Edge also enables browser mappings.
+      conditionNames: [...conditions, kind, 'module', 'production'],
+      mainFields: edge ? ['browser', 'module', 'main'] : ['module', 'main'],
+      aliasFields: edge ? ['browser'] : [],
+      extensions,
+    });
+  }
+
+  const kinds = ['import', 'require'] as const;
+  const ordinary = kinds.flatMap((kind) => [
+    probe(kind, 'node'),
+    probe(kind, 'react-server', 'node'),
+    probe(kind, 'edge-light', 'browser'),
+    probe(kind, 'react-server', 'edge-light', 'browser'),
+  ]);
+  // Cache Components adds next-js on eligible Node routes only.
+  const cached = [
+    ...ordinary,
+    ...kinds.flatMap((kind) => [
+      probe(kind, 'next-js', 'node'),
+      probe(kind, 'next-js', 'react-server', 'node'),
+    ]),
+  ];
+  return { ordinary, cached };
+}
+
+// Loader options are deserialized for each file. Reuse the last configuration
+// without retaining a resolver set for every application in a long-lived process.
+let lastServer: { key: string; resolvers: ReturnType<typeof serverResolvers> } | undefined;
+function serverEntries(extensions = nextExtensions) {
+  const key = JSON.stringify(extensions);
+  if (lastServer?.key !== key) lastServer = { key, resolvers: serverResolvers(extensions) };
+  return lastServer.resolvers;
+}
+
+function lookup(source: string, importer: string) {
+  try {
+    return createRequire(importer).resolve(source);
+  } catch (error) {
+    if (
+      ['MODULE_NOT_FOUND', 'ERR_PACKAGE_PATH_NOT_EXPORTED'].includes(
+        (error as NodeJS.ErrnoException).code ?? '',
+      )
+    )
+      return;
+    throw error;
+  }
+}
+
+export function createResolver(options: Options = {}) {
+  const { rules, unsupported: reasons } = validateAndGetRegistry(options);
+  const unsupported = new Map(Object.entries(reasons));
+  const root = absolute(options.root ?? process.cwd());
+  const overrides = new Map(Object.entries(options.overrides ?? {}));
+  const names = new Set([
+    ...rules.map((rule) => rule.name),
+    ...unsupported.keys(),
+    ...overrides.keys(),
+  ]);
+  for (const name of options.exclude ?? []) names.delete(name);
+  const has = (source: string) => names.has(source);
+
+  function decide(
+    source: string,
+    importer: string,
+    resolved: string | undefined,
+    pkg: ReturnType<typeof packageAt>,
+    kind?: EntryKind,
+    dependencies?: enhancedResolve.ResolveContext,
+  ) {
+    const version = pkg?.version ?? 'unknown';
+    function report(action: Finding['action'], reason: string, replacement?: string) {
+      const finding = { source, importer, resolved, version, action, reason, replacement };
+      options.onFinding?.(finding);
+      if (action === 'unsupported' && options.mode === 'strict') {
+        throw new Error(
+          '[phinbel] ' + source + '@' + version + ' from ' + importer + ': ' + reason,
+        );
+      }
+      if (!options.onFinding && (action === 'unsupported' || options.mode === 'audit')) {
+        console.warn(
+          '[phinbel] ' +
+            action +
+            ' ' +
+            source +
+            '@' +
+            version +
+            ' from ' +
+            importer +
+            ': ' +
+            reason,
+        );
+      }
+      return options.mode === 'audit' ? undefined : replacement;
+    }
+
+    const override = overrides.get(source);
+    if (override) {
+      // A loader may need to parse the source to determine its module kind.
+      // Only request that analysis when selecting a replacement export.
+      const target = resolveWorker(
+        root,
+        override,
+        typeof kind === 'function' ? kind() : kind,
+        dependencies,
+      );
+      if (!target || !isAbsolute(target) || target === resolved) {
+        throw new Error(
+          '[phinbel] Cannot replace ' + source + ' with ' + override + ' from ' + root,
+        );
+      }
+      return report('replace', 'Explicit project override', target);
+    }
+    // A user alias or an upstream plugin may already have changed the package.
+    if (!resolved || !pkg || source !== pkg.name) return;
+    const reason = unsupported.get(source);
+    if (reason) return report('unsupported', reason);
+    const candidates = rules.filter((rule) => rule.name === source && rule.version === version);
+    if (!candidates.length) return report('skip', 'No verified rule for this version.');
+    const entry = relative(pkg.dir, resolved).split(sep).join('/');
+    const rule = candidates.find((rule) => rule.entry === entry);
+    if (!rule) return;
+    if (rule.needsBuffer && options.nodeCompat === false) {
+      return report(
+        'unsupported',
+        'The JS implementation needs global Buffer. Enable nodejs_compat.',
+      );
+    }
+    const target = join(pkg.dir, rule.replacement);
+    if (!statSync(target, { throwIfNoEntry: false })?.isFile()) {
+      dependencies?.missingDependencies?.add(target);
+      return report('unsupported', 'Expected fallback is missing: ' + rule.replacement);
+    }
+    dependencies?.fileDependencies?.add(target);
+    return report('replace', rule.reason, target);
+  }
+
+  // null means the host failed to resolve this import under Worker conditions.
+  // Only a project mapping can redirect a request without a verified original.
+  function resolve(
+    source: string,
+    importer: string,
+    resolved?: string | null,
+    kind?: ImportKind,
+    dependencies?: enhancedResolve.ResolveContext,
+  ) {
+    if (!has(source)) return;
+    const file =
+      resolved === undefined && isAbsolute(importer) ? lookup(source, importer) : resolved;
+    if (!file) {
+      if (overrides.has(source))
+        return decide(source, importer, undefined, undefined, kind, dependencies);
+      return;
+    }
+    if (!fileId(file)) return;
+    return decide(source, importer, file, packageAt(file, dependencies), kind, dependencies);
+  }
+
+  // Loader integrations receive the already-selected file instead of an import.
+  function resolveEntry(file: string, kind?: EntryKind): string | undefined;
+  function resolveEntry(
+    file: string,
+    kind: EntryKind | undefined,
+    context: EntryContext,
+  ): string | undefined | Promise<string | undefined>;
+  function resolveEntry(file: string, kind?: EntryKind, context: EntryContext = {}) {
+    if (!names.size || !fileId(file)) return;
+    const pkg = packageAt(file, context.dependencies);
+    if (!pkg || !has(pkg.source)) return;
+    const select = () => {
+      if (context.skip?.()) return;
+      return decide(pkg.source, file, file, pkg, kind, context.dependencies);
+    };
+    if (overrides.has(pkg.source) || unsupported.has(pkg.source)) {
+      const { ordinary, cached } = serverEntries(context.resolveExtensions);
+      const entries = context.cacheComponents ? cached : ordinary;
+      const isEntry = entries.some((resolve) => {
+        try {
+          return resolve(pkg.dir, pkg.source, context.dependencies) === file;
+        } catch {
+          return false;
+        }
+      });
+      if (!isEntry) {
+        // A project alias or tsconfig can select a different entry. Allow
+        // any source format when the host confirms this exact root file.
+        return context.resolveRoot?.(pkg.dir, pkg.source).then(
+          (selected) => (selected === file ? select() : undefined),
+          () => undefined,
+        );
+      }
+    }
+    return select();
+  }
+  return { has, resolve, resolveEntry };
+}

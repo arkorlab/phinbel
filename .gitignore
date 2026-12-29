@@ -1,0 +1,17 @@
+node_modules/
+dist/
+.next/
+.upwind/
+.cloudflare/
+*.tgz
+*.tsbuildinfo
+.env*
+.arkor/
+upwind-fixture-*/
+test/bundlers-*/
+test/cli-*/
+test/worker-*/
+.wrangler/
+coverage/
+*.log
+.DS_Store

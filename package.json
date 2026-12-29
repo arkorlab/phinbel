@@ -1,0 +1,94 @@
+{
+  "name": "phinbel",
+  "version": "0.1.0",
+  "description": "Build-time compatibility fallbacks for Cloudflare Workers with unplugin, Upwind and a CLI.",
+  "homepage": "https://github.com/arkorlab/phinbel#readme",
+  "bugs": "https://github.com/arkorlab/phinbel/issues",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/arkorlab/phinbel.git"
+  },
+  "bin": {
+    "phinbel": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "src",
+    "LICENSE-APACHE",
+    "LICENSE-MIT",
+    "NOTICE",
+    "README.ja.md"
+  ],
+  "type": "module",
+  "exports": {
+    ".": "./dist/index.js",
+    "./config": "./dist/config.js",
+    "./core": "./dist/core.js",
+    "./registry": "./dist/registry.js",
+    "./esbuild": "./dist/bundlers/esbuild.js",
+    "./rollup": "./dist/bundlers/rollup.js",
+    "./rolldown": "./dist/bundlers/rolldown.js",
+    "./rsbuild": "./dist/bundlers/rsbuild.js",
+    "./rspack": "./dist/bundlers/rspack.js",
+    "./vite": "./dist/bundlers/vite.js",
+    "./webpack": "./dist/bundlers/webpack.js",
+    "./upwind": "./dist/upwind.js",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "pnpm run build && node --test test/*.test.mjs",
+    "prepack": "pnpm run build",
+    "test:upwind": "pnpm run build && node --test test/upwind.test.mjs",
+    "format": "oxfmt --check",
+    "format:write": "oxfmt"
+  },
+  "dependencies": {
+    "@babel/parser": "^7.29.21",
+    "cross-spawn": "^8.0.0",
+    "enhanced-resolve": "^5.27.3",
+    "es-module-lexer": "^3.0.6",
+    "esbuild": "^0.28.2",
+    "unconfig": "^7.5.0",
+    "unplugin": "^3.8.0"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.2.3",
+    "@rollup/plugin-commonjs": "^29.1.2",
+    "@rollup/plugin-node-resolve": "^16.1.0",
+    "@rsbuild/core": "^2.3.10",
+    "@rspack/core": "^2.3.7",
+    "@stayingupwind/adapter": "0.11.0",
+    "@types/node": "^24.19.5",
+    "bufferutil": "4.3.0",
+    "fast-crc32c": "2.0.0",
+    "miniflare": "^5.20261217.1",
+    "next": "^16.5.3",
+    "oxfmt": "^0.84.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "rolldown": "^1.6.0",
+    "rollup": "^4.71.1",
+    "typescript": "^6.0.3",
+    "utf-8-validate": "6.2.0",
+    "vite": "^8.4.6",
+    "webpack": "^5.114.4"
+  },
+  "peerDependencies": {
+    "@stayingupwind/adapter": ">=0.11.0 <1",
+    "next": ">=16.2.0 <17"
+  },
+  "peerDependenciesMeta": {
+    "@stayingupwind/adapter": {
+      "optional": true
+    },
+    "next": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": ">=24.10"
+  },
+  "packageManager": "pnpm@12.18.0+sha512.9d7882d5dc82147ecfc4e062aa34834e0ad0296710a1837a1115ae012127d36b7109e321ac1598a1dd0a65597681b1e99917e12ed0d749eae91187943363beb3"
+}

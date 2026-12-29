@@ -1,0 +1,155 @@
+import { readFileSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import type { UpwindPlugin } from '@stayingupwind/adapter';
+import { createWebpackPlugin } from 'unplugin';
+
+import { loadOptions } from './config.js';
+import { createResolver, validateOptions, type Options } from './core.js';
+import { isClientEntry } from './next-boundary.js';
+import { getRegistry } from './registry.js';
+import { webpackHooks } from './webpack.js';
+
+type NextBuildConfig = Parameters<NonNullable<UpwindPlugin['modifyConfig']>>[0];
+type ActiveRegistry = ReturnType<typeof getRegistry>;
+export type UpwindOptions = Pick<
+  Options,
+  'root' | 'mode' | 'nodeCompat' | 'exclude' | 'overrides' | 'registry'
+>;
+
+// Next externalizes some packages, including bcrypt and sharp, by default.
+// An external does not pass through either the loader or the webpack resolver.
+function bundleCandidates(
+  config: NextBuildConfig,
+  options: UpwindOptions,
+  { rules }: ActiveRegistry,
+) {
+  if (options.mode === 'audit') return;
+  const external = new Set(config.serverExternalPackages);
+  const targets = new Set(config.transpilePackages);
+  for (const { name } of rules) {
+    if (!external.has(name) && !options.exclude?.includes(name)) targets.add(name);
+  }
+  for (const source of Object.keys(options.overrides ?? {})) {
+    if (options.exclude?.includes(source)) continue;
+    const name = source
+      .split('/')
+      .slice(0, source.startsWith('@') ? 2 : 1)
+      .join('/');
+    if (external.has(name)) {
+      throw new Error(`[phinbel] Remove ${name} from serverExternalPackages to override it.`);
+    }
+    // Upwind applies its own driver defaults after the plugins and leaves
+    // packages listed in transpilePackages to Next.js.
+    targets.add(name);
+  }
+  config.transpilePackages = [...targets];
+}
+
+function installTurbopack(
+  config: NextBuildConfig,
+  options: UpwindOptions,
+  { rules, unsupported }: ActiveRegistry,
+) {
+  // Turbopack cannot run unplugin's resolveId. Use the file it actually
+  // selected, preserving package versions and conditional exports.
+  const resolveExtensions = config.turbopack?.resolveExtensions;
+  const loaders = [
+    {
+      loader: fileURLToPath(new URL('./upwind-loader.cjs', import.meta.url)),
+      options: {
+        phinbel: JSON.stringify(options),
+        cacheComponents: config.cacheComponents === true,
+        ...(resolveExtensions && { resolveExtensions }),
+      },
+    },
+  ];
+  const packages = new Set([...Object.keys(unsupported), ...Object.keys(options.overrides ?? {})]);
+  const entries = new Set<string>();
+  for (const name of packages) {
+    if (options.exclude?.includes(name)) continue;
+    if (name.split('/').length !== (name.startsWith('@') ? 2 : 1)) {
+      throw new Error(`[phinbel] Turbopack overrides must target a package root: ${name}`);
+    }
+    // The loader verifies this is the actual entry before replacing it.
+    entries.add(`${name}/**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx}`);
+  }
+  for (const { name, entry } of rules) {
+    if (!packages.has(name) && !options.exclude?.includes(name)) entries.add(`${name}/${entry}`);
+  }
+  const merged = { ...config.turbopack?.rules };
+  for (const entry of entries) {
+    const glob = `**/node_modules/${entry}`;
+    // Leave an existing rule for exactly this file in charge.
+    merged[glob] ??= { condition: { all: ['production', { not: 'browser' }] }, loaders };
+  }
+  config.turbopack = { ...config.turbopack, rules: merged };
+}
+
+// The server compilation also discovers Client Components. Leave these
+// modules in place so Next can generate its client references.
+const nextWebpack = createWebpackPlugin<UpwindOptions, false>((options) =>
+  webpackHooks(
+    createResolver(options),
+    (file) =>
+      isAbsolute(file) &&
+      /\.[cm]?[jt]sx?$/.test(file) &&
+      isClientEntry(file, readFileSync(file, 'utf8')),
+    // Client Component dependencies inherit the SSR layer even if only
+    // their parent declares 'use client'.
+    (layer) => layer === 'ssr',
+  ),
+);
+
+/** Register with createAdapter({ plugins: [phinbel()] }) in the project's adapter module. */
+export function phinbel(options: UpwindOptions = {}): UpwindPlugin {
+  validateOptions(options);
+  return {
+    name: 'phinbel',
+    modifyConfig(config, { phase, projectDir, target }) {
+      if (phase !== 'phase-production-build' || target !== 'cloudflare') return;
+      // A shared config may contain callbacks or Vite environments. Only
+      // forward the options understood by both Next.js compilers.
+      const {
+        root = projectDir,
+        mode,
+        nodeCompat,
+        exclude,
+        overrides,
+        registry,
+      } = loadOptions(options, projectDir);
+      const active = getRegistry(registry);
+      if (
+        !active.rules.length &&
+        !Object.keys(active.unsupported).length &&
+        !Object.keys(overrides ?? {}).some((name) => !exclude?.includes(name))
+      )
+        return;
+      // Both compilers must use the same snapshot as the generated filters.
+      const settings: UpwindOptions = {
+        root,
+        mode,
+        nodeCompat,
+        exclude,
+        overrides,
+        registry: registry && active,
+      };
+      bundleCandidates(config, settings, active);
+      if (process.env.TURBOPACK) {
+        installTurbopack(config, settings, active);
+      } else {
+        const previous = config.webpack;
+        config.webpack = function (base, ctx) {
+          const result = previous ? previous.call(this, base, ctx) : base;
+          if (ctx.isServer && !ctx.dev) {
+            result.plugins = [...(result.plugins ?? []), nextWebpack(settings)];
+          }
+          return result;
+        };
+      }
+    },
+  };
+}
+
+export default phinbel;

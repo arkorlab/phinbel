@@ -1,0 +1,72 @@
+name: Test
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      UPWIND_TELEMETRY_DISABLED: '1'
+      NEXT_TELEMETRY_DISABLED: '1'
+      WRANGLER_SEND_METRICS: 'false'
+      PHINBEL_UPWIND_E2E: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the Actions lockfile
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Verify the immutable Linux x64 release asset before executing it.
+          tool="$RUNNER_TEMP/gh-actions-lock"
+          gh release download v0.4.1 -R github/gh-actions-lock -p linux-amd64 -O "$tool"
+          echo "39deb2fe714dbf74b073d8245fc7f3d50cd0eee18d5c0900e9e849ae933ae17e  $tool" | sha256sum --check
+          chmod +x "$tool"
+          "$tool" --verify --json=dependencies > "$RUNNER_TEMP/actions.json"
+          jq -e 'all(.dependencies[] | select(.direct); .ref == .sha and (.sha | test("^([a-f0-9]{40}|[a-f0-9]{64})$")))' "$RUNNER_TEMP/actions.json"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm run format
+      - run: pnpm test
+      - name: Test release tag verification
+        run: bash .github/scripts/test-release.sh
+      - name: Check the package, SBOMs and dry-run publication
+        run: bash .github/scripts/pack.sh
+      - name: Typecheck an app against the packed plugin
+        run: |
+          app="$(mktemp -d "$PWD/upwind-fixture-XXXXXX")"
+          # Give the app its own package scope so phinbel/upwind resolves from the tarball.
+          echo '{"private":true,"type":"module"}' > "$app/package.json"
+          modules="$app/node_modules"
+          mkdir -p "$modules/phinbel"
+          tar -xzf "$RUNNER_TEMP"/release/phinbel-*.tgz -C "$modules/phinbel" --strip-components=1
+          # The app resolves the published Upwind adapter from the root devDependencies.
+          cp test/upwind-types.mts "$app/"
+          pnpm exec tsc --ignoreConfig --noEmit --strict --skipLibCheck --module NodeNext "$app/upwind-types.mts"
+  windows-add:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm run build
+      - run: node --test test/add-pnpm.test.mjs test/add-npm.test.mjs

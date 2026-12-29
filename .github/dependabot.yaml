@@ -1,0 +1,25 @@
+version: 2
+updates:
+  # Dependabot manages pnpm lockfiles under the npm ecosystem.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 1
+    ignore:
+      # Change the Node.js major alongside the runtime used in CI.
+      - dependency-name: '@types/node'
+        update-types:
+          - version-update:semver-major
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 1
+    groups:
+      actions:
+        patterns:
+          - '*'
