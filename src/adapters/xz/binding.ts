@@ -110,7 +110,10 @@ export class LZMA {
 // Estimates use the same preset scale as the browser API. The memory
 // occupied by input and output depends separately on the data supplied.
 export function easyEncoderMemusage(level: number) {
-  return ([1.5, 2, 3, 4, 5, 6, 9, 17, 33, 64][level & 31] ?? 9) * 1024 * 1024;
+  if (typeof level !== 'number') throw new TypeError('Expected a preset number argument');
+  // The native API converts to uint32 and accepts only the EXTREME flag.
+  const mib = [1.5, 2, 3, 4, 5, 6, 9, 17, 33, 64][level & ~preset.EXTREME];
+  return mib === undefined ? 0xffffffff : mib * 1024 * 1024;
 }
 export function easyDecoderMemusage() {
   return 64 * 1024 * 1024;

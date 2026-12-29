@@ -85,7 +85,18 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
       name,
       esbuild: {
         setup(build) {
-          const resolver = createResolver(loadOptions(inline, build.initialOptions.absWorkingDir));
+          const options = loadOptions(inline, build.initialOptions.absWorkingDir);
+          const resolver = createResolver(options);
+          // With default browser main fields, esbuild can switch an earlier
+          // import from module to main when it sees a require of the same copy.
+          // Returning a path from onResolve loses that pairing. Forward the
+          // verified SDK entries at load time so esbuild still picks the decoder.
+          const utf8 = new Map<string, { contents: string; watchFiles: string[] }>();
+          const sdkEntry = /[\\/]dist-(es|cjs)[\\/]index\.js$/;
+          build.onStart(() => utf8.clear());
+          build.onLoad({ filter: sdkEntry, namespace: 'file' }, ({ path, suffix }) => {
+            if (!suffix) return utf8.get(path);
+          });
           build.onLoad({ filter: sourceFilter, namespace: 'file' }, ({ path, suffix }) => {
             if (suffix) return;
             const files = new Set<string>();
@@ -139,6 +150,21 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
             const watchFiles = [...inputs].filter(
               (file) => !statSync(file, { throwIfNoEntry: false })?.isDirectory(),
             );
+            if (
+              path &&
+              (build.initialOptions.platform ?? 'browser') === 'browser' &&
+              !build.initialOptions.mainFields &&
+              !options.overrides?.[args.path] &&
+              (args.path === '@aws-sdk/util-utf8' || args.path === '@smithy/util-utf8') &&
+              sdkEntry.test(original.path)
+            ) {
+              const target = JSON.stringify(path);
+              const contents = path.endsWith('.cjs')
+                ? 'module.exports = require(' + target + ')'
+                : 'export * from ' + target;
+              utf8.set(original.path, { contents, watchFiles });
+              return;
+            }
             return { path, errors, watchFiles };
           });
         },
