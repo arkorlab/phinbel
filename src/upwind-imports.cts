@@ -60,17 +60,21 @@ async function replace(
   });
 
   const dir = path.dirname(file);
-  // An installed package can provide a bare zlib shim. Turbopack returns
-  // the project directory for some external modules, so verify actual files.
-  let shim = false;
-  if (resolve && imports.some(({ source }) => source === 'zlib')) {
-    const original = await resolve(dir, 'zlib').catch(() => undefined);
-    shim =
-      original === false ||
-      Boolean(original && fs.statSync(original, { throwIfNoEntry: false })?.isFile());
-  }
+  // Keep installed bare shims. Turbopack sometimes returns the project
+  // directory for an external, so check that it actually selected a file.
+  const shims = new Map<string, boolean>();
   for (const { start, end, source } of imports.reverse()) {
-    if (source === 'zlib' && shim) continue;
+    if (resolve && !source.startsWith('node:')) {
+      if (!shims.has(source)) {
+        const original = await resolve(dir, source).catch(() => undefined);
+        shims.set(
+          source,
+          original === false ||
+            Boolean(original && fs.statSync(original, { throwIfNoEntry: false })?.isFile()),
+        );
+      }
+      if (shims.get(source)) continue;
+    }
     const target = resolver.resolve(source, file, null);
     if (!target) continue;
     const request = './' + path.relative(dir, target).split(path.sep).join('/');

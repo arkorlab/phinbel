@@ -347,3 +347,59 @@ test('--strict overrides audit mode consistently for check and build', (t) => {
   }
   assert.equal(existsSync(join(root, 'out.mjs')), false);
 });
+
+test('check and build reuse nodejs_compat from a local Wrangler project and honor an explicit choice', (t) => {
+  const { root, add, run } = project(t);
+  add(
+    'wrangler.jsonc',
+    `{
+    // A Worker config shared by all deployments
+    "compatibility_date":"2025-10-01",
+    "compatibility_flags":["nodejs_compat",],
+    "env":{"staging":{"name":"staging"}},
+  }`,
+  );
+  add(
+    'src/index.js',
+    "export {ZipBuffer,gzipSync} from 'node:zlib'; export {compressGzip} from 'zlib/iter'; export {text} from 'node:stream/iter'",
+  );
+  const report = JSON.parse(run(0, 'check', '--json', '--strict'));
+  assert.deepEqual(report.findings.map((f) => f.source).sort(), [
+    'node:stream/iter',
+    'node:zlib',
+    'zlib/iter',
+  ]);
+  assert.ok(report.findings.every((f) => /native[^/\\]*\.js$/.test(f.replacement)));
+  const bundle = () => {
+    run(0, 'build', 'src/index.js', '-o', 'out.js', '--strict');
+    return readFileSync(join(root, 'out.js'), 'utf8');
+  };
+  const native = bundle();
+  assert.match(native, /from ["']node:zlib/);
+  assert.doesNotMatch(native, /pako|brotli-lib|zstdify|readable-stream/);
+  add('phinbel.json', '{"nodeCompat":false}');
+  assert.doesNotMatch(bundle(), /from ["']node:/);
+});
+
+test('Wrangler inference needs one unambiguous local configuration', async (t) => {
+  const { wranglerNodeCompat } = await import('../dist/wrangler.js');
+  for (const [file, data, expected] of [
+    ['wrangler.toml', 'compatibility_flags = ["nodejs_compat"]', true],
+    ['wrangler.json', '{"compatibility_flags":["nodejs_compat"]}', true],
+    ['wrangler.jsonc', '{/* nodejs_compat */ "compatibility_flags":[]}', false],
+    ['wrangler.json', '{"compatibility_flags":["nodejs_compat"]', false],
+    [
+      'wrangler.toml',
+      'compatibility_flags = ["nodejs_compat"]\n[env.dev]\ncompatibility_flags=[]',
+      false,
+    ],
+  ]) {
+    const { root, add } = project(t);
+    add(file, data);
+    assert.equal(wranglerNodeCompat(root), expected);
+    mkdirSync(join(root, 'app'));
+    assert.equal(wranglerNodeCompat(join(root, 'app')), false);
+    add(file === 'wrangler.jsonc' ? 'wrangler.json' : 'wrangler.jsonc', '{}');
+    assert.equal(wranglerNodeCompat(root), false);
+  }
+});

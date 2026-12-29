@@ -102,20 +102,46 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 
 Phinbel flags `bcrypt`, `better-sqlite3` and `sharp` for application-specific review. Unknown packages pass through. Check the APIs your Worker uses on a real request.
 
-### Compression with `node:zlib`
+### ZIP and compression
 
-Keep your existing imports. The CLI and Worker bundlers can supply a JavaScript adapter for `node:zlib` and `zlib` without `nodejs_compat`, a global `Buffer` or an extra installation. Static imports, literal dynamic imports and CommonJS calls work in dependencies too.
+Use `node:zlib`, `node:zlib/iter` and `node:stream/iter` in your Worker or in a dependency. Phinbel also recognizes the bare names `zlib`, `zlib/iter` and `stream/iter`. Static imports, literal dynamic imports and CommonJS calls work without an extra installation.
 
-```ts
-import { gzipSync, gunzipSync } from 'node:zlib';
+```js
+import { bytes, text } from 'node:stream/iter';
+import { createZipArchive, ZipBuffer, ZipEntry } from 'node:zlib';
 
-const message = gunzipSync(gzipSync('hello'), { maxOutputLength: 1024 }).toString();
+const data = new TextEncoder().encode('hello');
+const entry = await ZipEntry.create('note.txt', data);
+const archive = await bytes(createZipArchive([entry]));
+const note = new ZipBuffer(archive).get('note.txt');
+const message = await text(note.contentIterator({ maxSize: 1024 }));
 ```
 
-- The adapter provides gzip, zlib-wrapped and raw DEFLATE, automatic `unzip`, Brotli and Zstandard through synchronous functions, callbacks and Transform streams. It also exports `crc32`, `crc32c`, `codes` and `constants`. Prefer named imports so bundlers can drop unused codecs. The adapter targets the Node 24 compression API plus CRC-32C. Node 26’s experimental ZIP archive APIs and the separate `node:zlib/iter` module are outside this rule.
-- The CLI selects this adapter by default. Cloudflare Vite keeps the runtime module when the environment provides it. With Upwind, Edge routes can use the adapter and ordinary Node routes keep their native imports by default. Set `nodeCompat: true` to leave compression to the host or `nodeCompat: false` for a target without Node built-ins. Explicit externals, existing shims and project aliases take priority. To exclude both spellings use `exclude: ['node:zlib', 'zlib']`.
-- JavaScript compression runs on the Worker thread. Brotli and Zstandard decoders buffer their input until completion. Zstandard compression buffers until the end of the stream. Explicit flushes use uncompressed blocks in a single frame and retain earlier input only when a content checksum is requested. Bound input sizes and use `maxOutputLength` with convenience methods. Compressed bytes can differ from Node's output. For advanced tuning, native flush behavior or mid-stream `params()` changes, use the runtime's public API with `nodejs_compat` and `nodeCompat: true`. Private Node handles are unavailable on Workers even with that flag.
-- This is a runtime module. The CLI and `onFinding` report `version: 'builtin'` with a `replacement` path and no package entry in `resolved`. A custom registry can enable just this adapter with `{ builtins: ['node:zlib'] }`.
+The [experimental Node.js ZIP API](https://nodejs.org/docs/latest-v26.x/api/zlib.html#class-zlibzipbuffer) reads and writes single-disk ZIP and ZIP64 archives. It supports store, raw DEFLATE and Zstandard, directory and symbolic link entries, comments and Unix permissions. Use `ZipBuffer` for in-memory edits. `createZipArchiveSync()` yields chunks, while `createZipArchive()` returns a readable stream and accepts single-use `ZipEntry.createStream()` entries. The compression function `unzip()` handles gzip and zlib streams.
+
+- `ZipFile` and `zipFiles()` use the runtime's `node:fs`. Enable `nodejs_compat` with filesystem support (tested with compatibility date `2025-10-01`). A Worker can write files under `/tmp`. In-place edits are not atomic. Use `compact()` to write a fresh archive. In-memory ZIP operations also work without Node compatibility.
+- `content()` and `contentSync()` verify CRC-32 by default. Use `maxSize` for untrusted archives. The initial buffer limit is 256 MiB. `getMaxZipContentSize()` and `setMaxZipContentSize()` share a default within the isolate. Iterators require an explicit limit and only finish verification after the last chunk. Treat member names and symlink targets as untrusted paths. Encrypted entries and multi-disk archives are unsupported.
+
+#### Runtime selection
+
+- With `nodejs_compat`, Phinbel keeps workerd's codecs, streams, Buffer and filesystem. It supplies missing ZIP and CRC-32C exports and iterator modules. Cloudflare Vite detects the Worker setting during builds. The CLI infers it from a single `wrangler.json`, `wrangler.jsonc` or `wrangler.toml` in the working directory when the top level enables the flag and all environments agree. For other bundlers or ambiguous targets, set `nodeCompat: true` to select the native path. An explicit `nodeCompat` always wins. Phinbel leaves Cloudflare settings unchanged.
+- With `nodeCompat: false` or no indication of Node support, Worker builds use the portable implementation. Upwind targets Edge routes by default and preserves ordinary Node routes. Explicit externals, existing shims and project aliases take priority. Exclusions match exact spellings, for example `exclude: ['node:zlib', 'zlib']`.
+- Both implementations expose gzip, zlib-wrapped and raw DEFLATE, automatic `unzip`, Brotli and Zstandard through synchronous functions, callbacks and Transform streams. They include `crc32`, `crc32c`, `codes` and `constants`. Prefer named imports so bundlers can drop unused codecs.
+- JavaScript compression runs on the Worker thread. Brotli and Zstandard decoders and Zstandard compression buffer input until completion. Explicit Zstandard flushes use uncompressed blocks in a single frame and retain earlier input only when a content checksum is requested. Bound input sizes and use `maxOutputLength` with convenience methods. Compressed bytes can differ from Node's output. For advanced tuning, native flush behavior or mid-stream `params()` changes, use the native path. Workers do not expose private Node handles.
+
+#### Iterable streams
+
+```js
+import { from, pull, text } from 'node:stream/iter';
+import { compressGzip, decompressGzip } from 'node:zlib/iter';
+
+const input = from(['hello', ' world']);
+const message = await text(pull(input, compressGzip(), decompressGzip()));
+```
+
+- `node:zlib/iter` adds sync and async compression and decompression transforms for gzip, DEFLATE, Brotli and Zstandard. Synchronous transforms collect the input before producing output.
+- `node:stream/iter` adapts [new-streams](https://www.npmjs.com/package/new-streams) for byte sources and consumers, pull pipelines, push and duplex channels, sharing, broadcasting and classic stream bridges. Use `limit` on consumers and `signal` to cancel asynchronous work. The Node APIs are experimental. Batch boundaries and scheduling can differ. Push and duplex writers use byte budgets. Multi-consumer queues use the library's batch limits.
+- Each module is independently selectable in a registry, for example `{ builtins: ['node:zlib', 'node:stream/iter'] }`. The CLI and `onFinding` report `version: 'builtin'` and a `replacement` path, with no package entry in `resolved`.
 
 ### SSH, XZ and QStash
 
@@ -184,7 +210,7 @@ pnpm exec phinbel build src/worker.ts -o dist/worker.mjs --strict
 ```
 
 - `check` builds the reachable graph in memory, following replacements, without executing the application. Omit the entry to look for `src/index` or `index` in JS or TS. The JSON report includes findings, one importer trail per finding, warnings and errors. If a build fails without a dependency graph, the CLI can make a second pass in memory to recover the trails. The reported diagnostics come from the original build.
-- `build` uses esbuild to write an ES module. By default it leaves Worker APIs and explicit `node:` imports other than `node:zlib` for the runtime. For bare built-in names such as `events`, it first checks installed shims and browser mappings. It does not deploy, inject Wrangler polyfills or change your compatibility flags.
+- `build` uses esbuild to write an ES module. By default it leaves Worker APIs and explicit `node:` imports other than `node:zlib`, `node:zlib/iter` and `node:stream/iter` for the runtime. For bare built-in names such as `events`, it first checks installed shims and browser mappings. It does not deploy, inject Wrangler polyfills or change your compatibility flags.
 - Both accept `--config path/to/file.ts`, `--json` and `--strict`. The flag `--strict` takes precedence over the configured mode for both commands. Exit codes are 0 for success, 1 for a failed check, build or installation and 2 for invalid arguments or configuration.
 
 Set `nodeCompat: false` for a Worker without Node.js compatibility. The CLI rejects static ES imports of unavailable Node built-ins. A CommonJS `require()` or dynamic `import()` fails only when called, so a dependency can catch the error and load a JavaScript fallback. An unconditional call still fails at runtime.

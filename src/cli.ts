@@ -10,6 +10,7 @@ import { loadOptions } from './config.js';
 import type { Finding } from './core.js';
 import { browserProbe } from './esbuild-browser.js';
 import { defaultRegistry, defineRegistry } from './registry.js';
+import { wranglerNodeCompat } from './wrangler.js';
 
 const help = `Phinbel for Cloudflare Workers
 
@@ -216,6 +217,8 @@ async function main() {
   if (!checking && (!input || !outfile)) throw new Error('build requires an entry and --outfile');
   const entry = input || defaultEntry();
   const config = options();
+  if (config.nodeCompat === undefined && wranglerNodeCompat(process.cwd()))
+    config.nodeCompat = true;
   const mode = values.strict ? 'strict' : (config.mode ?? 'safe');
   const findings: Finding[] = [];
   let parents: Parents = new Map();
