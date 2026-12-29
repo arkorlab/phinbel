@@ -1,12 +1,12 @@
 import { hash } from 'node:crypto';
-import { basename, isAbsolute, join, normalize, posix } from 'node:path';
+import { globSync, readFileSync } from 'node:fs';
+import { findPackageJSON } from 'node:module';
+import { basename, dirname, isAbsolute, join, normalize, posix, relative, sep } from 'node:path';
 
 import type { Plugin } from 'rolldown';
 import type { OptimizedDepInfo } from 'vite';
 
 import { createResolver, type Options } from './core.js';
-
-export const optimizerProbe = Symbol('phinbel:optimizer');
 
 export function hasLocalOverride({ mode, overrides, exclude }: Options) {
   if (mode === 'audit' || !overrides) return false;
@@ -35,10 +35,62 @@ interface ExplicitInputs {
 interface Candidate {
   id: string;
   selected?: string;
-  probe?: string;
+}
+
+// When discovery is disabled we need the other names a glob can include,
+// even if they have no Phinbel rule. A flattened name alone cannot tell
+// "driver/api_/index.js" from "driver/api/_index.js".
+function* packageSubpaths(name: string, root: string) {
+  let manifest;
+  let exports: unknown;
+  try {
+    manifest = findPackageJSON(name, join(root, 'package.json'));
+    if (!manifest) return;
+    exports = JSON.parse(readFileSync(manifest, 'utf8').replace(/^\uFEFF/, '')).exports;
+  } catch {
+    // Vite skips globs for packages without a readable manifest.
+    return;
+  }
+  const cwd = dirname(manifest);
+  let files: string[] | undefined;
+  function packageFiles() {
+    return (files ??= globSync('**/*', {
+      cwd,
+      exclude: ['**/node_modules/**'],
+      withFileTypes: true,
+    })
+      .filter((entry) => !entry.isDirectory())
+      .map((entry) => relative(cwd, join(entry.parentPath, entry.name)).split(sep).join('/')));
+  }
+  if (!exports) {
+    yield* packageFiles();
+    return;
+  }
+  if (typeof exports !== 'object' || Array.isArray(exports)) return;
+  for (let [key, target] of Object.entries(exports)) {
+    if (!key.startsWith('./') || target == null) continue;
+    if (!key.includes('*')) {
+      yield key.slice(2);
+      continue;
+    }
+    // Vite lists wildcard names using the first target. The actual file
+    // and export conditions still come from the host's optimizer input.
+    while (target && typeof target === 'object') target = Object.values(target)[0];
+    if (typeof target !== 'string' || !target.startsWith('./') || !target.includes('*')) continue;
+    const parts = target.slice(2).split('*');
+    const fixedLength = parts.join('').length;
+    for (const file of packageFiles()) {
+      // Each occurrence of * in an export target stands for the same text.
+      const length = (file.length - fixedLength) / (parts.length - 1);
+      if (!Number.isInteger(length) || length <= 0) continue;
+      const value = file.slice(parts[0].length, parts[0].length + length);
+      if (parts.join(value) === file) yield key.slice(2).replace('*', () => value);
+    }
+  }
 }
 
 function optimizerInputs(
+  input: Record<string, string>,
   options: Options,
   dependencies: () => OptimizedDepInfo[],
   explicit?: ExplicitInputs,
@@ -50,7 +102,6 @@ function optimizerInputs(
     // for one import change another, including an explicitly excluded one.
     if (current === undefined) inputs.set(name, candidate);
     else if (current?.id !== candidate.id) inputs.set(name, null);
-    else if (current.probe && !candidate.probe) inputs.set(name, candidate);
   }
   if (!explicit) {
     for (const { id, file, src } of dependencies()) {
@@ -59,10 +110,12 @@ function optimizerInputs(
     return inputs;
   }
 
-  // Vite also includes the package root for a glob. Only overrides can
-  // target subpaths. A glob match is a candidate until the host verifies it.
-  const subpaths = new Set([...Object.keys(options.overrides ?? {}), ...(options.exclude ?? [])]);
-  const probe = join(explicit.root, 'package.json');
+  // Vite also includes the package root for a glob. Enumerate subpaths
+  // only when an active override could apply to an actual input.
+  const overrides = Object.keys(options.overrides ?? {}).filter(
+    (id) => !options.exclude?.includes(id) && Object.hasOwn(input, explicitInputName(id)),
+  );
+  const packages = new Map<string, string[]>();
   for (const pattern of explicit.include) {
     if (!/[*?{[(]/.test(pattern)) {
       const id = pattern.replace(/\s*>\s*/g, ' > ');
@@ -71,9 +124,12 @@ function optimizerInputs(
     }
     const root = pattern.split('/', pattern.startsWith('@') ? 2 : 1).join('/');
     add(explicitInputName(root), { id: root });
-    for (const id of subpaths) {
-      if (id.startsWith(root + '/') && posix.matchesGlob(id, pattern))
-        add(explicitInputName(id), { id, probe });
+    if (!overrides.some((id) => id.startsWith(root + '/'))) continue;
+    const paths = packages.get(root) ?? [...packageSubpaths(root, explicit.root)];
+    packages.set(root, paths);
+    for (const path of paths) {
+      const id = root + '/' + path;
+      if (posix.matchesGlob(id, pattern)) add(explicitInputName(id), { id });
     }
   }
   return inputs;
@@ -89,7 +145,7 @@ export function optimizerEntries(
 ): Plugin {
   const resolver = createResolver(options);
   const key = hash('sha256', JSON.stringify(options)).slice(0, 16);
-  const entries = new Map<string, { source: string; file: string; probe?: string }>();
+  const entries = new Map<string, { source: string; file: string }>();
   return {
     name: 'phinbel:entries:' + key,
     options(config) {
@@ -97,16 +153,16 @@ export function optimizerEntries(
       if (!config.input || typeof config.input !== 'object' || Array.isArray(config.input)) return;
       const input = { ...config.input };
       entries.clear();
-      for (const [name, candidate] of optimizerInputs(options, dependencies, explicit)) {
+      for (const [name, candidate] of optimizerInputs(input, options, dependencies, explicit)) {
         if (!candidate) continue;
-        const { id, selected, probe } = candidate;
+        const { id, selected } = candidate;
         // For "consumer > driver", the input already points at the nested copy.
         const source = id.split(/\s*>\s*/).at(-1)!;
         const file = input[name];
         if (!resolver.has(source) || typeof file !== 'string' || !isAbsolute(file)) continue;
         if (selected && normalize(selected) !== normalize(file)) continue;
         const entry = '\0phinbel:' + id;
-        entries.set(entry, { source, file, probe });
+        entries.set(entry, { source, file });
         input[name] = entry;
       }
       return { ...config, input };
@@ -115,18 +171,9 @@ export function optimizerEntries(
       if (!isEntry || importer) return;
       const entry = entries.get(id);
       if (!entry) return;
-      const { source, file, probe } = entry;
+      const { source, file } = entry;
       const original = await this.resolve(file, undefined, { isEntry: true, skipSelf: true });
       if (!original || original.external || original.id !== file) return original;
-      if (probe) {
-        // Different imports can flatten to the same name. Resolve a glob
-        // candidate from the project, bypassing Vite's flattened entry map
-        // and our own overrides. An unexported subpath can reject resolution.
-        const match = await this.resolve(source, probe, {
-          custom: { [optimizerProbe]: true },
-        }).catch(() => null);
-        if (!match || match.external || normalize(match.id) !== normalize(file)) return original;
-      }
       return resolver.resolve(source, file, file, 'import') ?? original;
     },
   };

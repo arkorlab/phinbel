@@ -169,6 +169,8 @@ Vite ではサーバー向けのビルドに適用します。Vite 8 と Cloudfl
 
 Phinbel はインポート時の指定と、`workerd` や `worker` などの条件で Vite が選んだファイルを照合します。パッケージのルートとサブパスが同じファイルを公開していても、ルートの置換はサブパスに適用しません。`optimizeDeps.include` に `consumer > driver` と指定した場合、`driver` の置換は `consumer` が読み込むバージョンに適用します。
 
+異なるインポートに対して Vite が同じ事前バンドルのファイル名を生成すると、Phinbel はその置換を見送ります。`optimizeDeps.include` の glob が両方に一致している場合は、必要なパスに絞り込んでください。
+
 有効な `overrides` の置換先にローカルファイルやディレクトリーがあると、対象の Worker 環境では開発サーバーの起動ごとに依存関係を事前バンドルします。起動に時間がかかる場合がありますが、アダプターやその依存ファイルを編集したら再起動で反映できます。置換先がパッケージ名だけの場合は通常の Vite のキャッシュを使います。
 
 リンクした CommonJS パッケージで開発時に `ReferenceError: module is not defined` が出る場合、Vite が事前バンドルを省略している可能性があります。`vite.config.ts` で Worker 環境の `optimizeDeps.include` にパッケージ名を追加します。環境名を変更している場合は `ssr` をその名前に置き換えます。

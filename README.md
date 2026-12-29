@@ -52,6 +52,8 @@ Vite applies Phinbel to server builds. With the Cloudflare plugin on Vite 8, `pn
 
 Phinbel matches the exact import and the file Vite selects under conditions such as `workerd` and `worker`. A root override leaves subpaths alone even when they export the same file. For a nested `optimizeDeps.include` entry such as `consumer > driver`, the override for `driver` applies to the copy selected for `consumer`.
 
+If Vite gives two imports the same pre-bundle filename, Phinbel skips the ambiguous override. If a glob in `optimizeDeps.include` brought in both imports, narrow it to the paths you need.
+
 If an active override points to a local file or directory, the selected Worker environment re-bundles dependencies on each dev server start. Restart after editing the adapter or one of its imports. This can increase startup time. Package-name overrides keep Vite's normal cache behavior.
 
 If a linked CommonJS workspace package fails in dev with `ReferenceError: module is not defined`, Vite may have skipped pre-bundling it. Add the package to `optimizeDeps.include` for the Worker environment in `vite.config.ts`. Replace `ssr` with your environment name if you changed it.

@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 import { cloudflare } from '@cloudflare/vite-plugin';
@@ -247,26 +248,40 @@ test('Vite globs preserve exclusions and ignore unrelated overrides with collidi
         './api/other.js': './driver.mjs',
         './both_/index.js': './driver.mjs',
         './both/_index.js': './driver.mjs',
+        './shared_/index.js': './driver.mjs',
+        './shared/_index.js': './driver.mjs',
+        './helpers/*.js': { workerd: './tools/*.mjs' },
       },
     }),
   );
   await writeFile(join(dir, 'driver.mjs'), "export default 'driver'");
-  const exclude = ['fast-crc32c/impls/js_crc32c.js', 'driver/both/_index.js'];
+  await mkdir(join(dir, 'tools'));
+  await writeFile(join(dir, 'tools/active.mjs'), "export default 'active'");
+  const crc = 'fast-crc32c/impls/js_crc32c.js';
   const include = ['fast-crc32c/impls/js*.js', 'driver/**/*.js'];
   const { found, optimized } = await explicitDeps(root, include, {
-    exclude: ['fast-crc32c', ...exclude],
+    exclude: ['fast-crc32c', crc, 'driver/both/_index.js'],
     overrides: {
       'fast-crc32c/impls/js/.crc32c.js': './adapter.mjs', // outside the glob
       'driver/api_/index.js': './adapter.mjs', // absent from exports
       'driver/both_/index.js': './adapter.mjs', // shares a chunk with an excluded import
+      'driver/shared_/index.js': './adapter.mjs', // shares a chunk with an unconfigured import
       'driver/api/other.js': './adapter.mjs',
+      'driver/helpers/active.js': './adapter.mjs',
     },
   });
-  assert.deepEqual(found, [['driver/api/other.js', 'replace']]);
-  assert.match(await readFile(optimized['driver/api/other.js'].file, 'utf8'), /test-adapter/);
-  for (const id of [...exclude, 'driver/api/_index.js']) {
-    assert.doesNotMatch(await readFile(optimized[id].file, 'utf8'), /test-adapter/);
+  const replaced = ['driver/api/other.js', 'driver/helpers/active.js'];
+  assert.deepEqual(
+    found,
+    replaced.map((id) => [id, 'replace']),
+  );
+  async function value(id) {
+    return (await import(pathToFileURL(optimized[id].file))).default;
   }
+  for (const id of replaced) assert.equal(await value(id), 'test-adapter');
+  for (const id of ['driver/api/_index.js', 'driver/both/_index.js', 'driver/shared/_index.js'])
+    assert.equal(await value(id), 'driver');
+  assert.equal((await value(crc)).calculate('123456789'), 0xe3069283);
 });
 
 test('Vite dev refreshes a local override for a transitive require on restart', async (t) => {
