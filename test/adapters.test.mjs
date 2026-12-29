@@ -14,6 +14,19 @@ function adapter(name, version) {
   return require('../dist/' + row.replacement);
 }
 
+test('Node XZ memory estimates reject unsupported presets and allow the EXTREME flag', () => {
+  const { easyEncoderMemusage, LZMA_PRESET_EXTREME } = require('../dist/adapters/xz/binding.js');
+  for (let level = 0; level <= 9; level++) {
+    const estimate = easyEncoderMemusage(level);
+    assert.ok(estimate > 0 && estimate < 0xffffffff);
+    assert.equal(easyEncoderMemusage(level | LZMA_PRESET_EXTREME), estimate);
+    assert.equal(easyEncoderMemusage(level + LZMA_PRESET_EXTREME), estimate);
+  }
+  for (const preset of [10, 32, 0x40000006, 10 | LZMA_PRESET_EXTREME, -1])
+    assert.equal(easyEncoderMemusage(preset), 0xffffffff);
+  assert.throws(() => easyEncoderMemusage('6'), TypeError);
+});
+
 test('sse4_crc32 preserves the accumulator and return type across API changes', () => {
   for (const version of ['1.0.0', '1.1.0', '2.0.0', '2.1.0', '3.0.1', '5.4.0']) {
     const crc = adapter('sse4_crc32', version);

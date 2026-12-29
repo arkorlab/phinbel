@@ -373,6 +373,38 @@ test('no-argument factories bundle package replacements and adapters through dep
   }
 });
 
+test('esbuild keeps the host UTF-8 decoder when import and require share an SDK package', async () => {
+  const esm = "import {toUtf8 as a} from '@aws-sdk/util-utf8'";
+  const cjs = "const {toUtf8:b} = require('@aws-sdk/util-utf8')";
+  for (const [imports, calls, mainFields] of [
+    [esm, 'a(bytes)'],
+    [cjs, 'b(bytes)'],
+    [esm + ';' + cjs, 'a(bytes), b(bytes), a === b'],
+    [cjs + ';' + esm, 'a(bytes), b(bytes), a === b'],
+    [esm + ';' + cjs, 'a(bytes), b(bytes), a === b', ['module', 'main']],
+  ]) {
+    async function run(original) {
+      const { outputFiles } = await esbuild({
+        stdin: {
+          resolveDir: import.meta.dirname,
+          contents: `${imports}; const bytes = Uint8Array.of(239,187,191,123,125);
+            globalThis.result = [${calls}]`,
+        },
+        mainFields,
+        bundle: true,
+        write: false,
+        external: original ? ['buffer'] : [],
+        plugins: original ? [] : [esbuildPlugin({ nodeCompat: false })],
+      });
+      const context = { TextEncoder, TextDecoder, Uint8Array };
+      if (original) context.require = () => ({ Buffer });
+      runInNewContext(outputFiles[0].text, context);
+      return Array.from(context.result);
+    }
+    assert.deepEqual(await run(false), await run(true), imports);
+  }
+});
+
 test('bundlers rewrite minified QStash imports and inline XZ modules before parsing dependencies', async (t) => {
   const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
   t.after(() => rm(root, { recursive: true, force: true }));
