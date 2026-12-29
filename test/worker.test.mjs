@@ -177,6 +177,33 @@ test('Vite dev applies overrides to the copy selected by a nested optimizer incl
   assert.deepEqual([...versions], ['2.0.0']);
 });
 
+async function explicitDeps(root, include, options) {
+  await writeFile(join(root, 'adapter.mjs'), "export default 'test-adapter'");
+  const found = [];
+  const server = await createServer({
+    root,
+    cacheDir: join(root, '.vite'),
+    configFile: false,
+    logLevel: 'error',
+    environments: {
+      ssr: {
+        resolve: { conditions: ['workerd'] },
+        optimizeDeps: { noDiscovery: true, include },
+      },
+    },
+    plugins: [
+      phinbel.vite({ ...options, onFinding: (row) => found.push([row.source, row.action]) }),
+    ],
+  });
+  try {
+    const optimizer = server.environments.ssr.depsOptimizer;
+    await optimizer.init();
+    return { found: found.sort(), optimized: optimizer.metadata.optimized };
+  } finally {
+    await server.close();
+  }
+}
+
 test('Vite explicit optimization preserves exact imports in literal and glob includes', async (t) => {
   const root = await devProject(t);
   const name = '@fixture/driver_v1.0';
@@ -193,40 +220,52 @@ test('Vite explicit optimization preserves exact imports in literal and glob inc
     );
     await writeFile(join(dir, 'worker.mjs'), "export default 'original'");
   }
-  await writeFile(join(root, 'adapter.mjs'), "export default 'adapter'");
-  const found = [];
-  const server = await createServer({
-    root,
-    cacheDir: join(root, '.vite'),
-    configFile: false,
-    logLevel: 'error',
-    environments: {
-      ssr: {
-        resolve: { conditions: ['workerd'] },
-        optimizeDeps: {
-          noDiscovery: true,
-          include: [name, name + '/child', 'sharp', 'sharp/child', 'fast-crc32c/impls/js*.js'],
-        },
-      },
-    },
-    plugins: [
-      phinbel.vite({
-        nodeCompat: false,
-        overrides: { [name]: './adapter.mjs', [child]: './adapter.mjs' },
-        onFinding: (row) => found.push([row.source, row.action]),
-      }),
-    ],
+  const include = [name, name + '/child', 'sharp', 'sharp/child', 'fast-crc32c/impls/js*.js'];
+  const { found } = await explicitDeps(root, include, {
+    nodeCompat: false,
+    overrides: { [name]: './adapter.mjs', [child]: './adapter.mjs' },
   });
-  try {
-    await server.environments.ssr.depsOptimizer.init();
-    assert.deepEqual(found.sort(), [
-      [name, 'replace'],
-      ['fast-crc32c', 'unsupported'],
-      [child, 'replace'],
-      ['sharp', 'unsupported'],
-    ]);
-  } finally {
-    await server.close();
+  assert.deepEqual(found, [
+    [name, 'replace'],
+    ['fast-crc32c', 'unsupported'],
+    [child, 'replace'],
+    ['sharp', 'unsupported'],
+  ]);
+});
+
+test('Vite globs preserve exclusions and ignore unrelated overrides with colliding names', async (t) => {
+  const root = await devProject(t);
+  const dir = join(root, 'node_modules/driver');
+  await mkdir(dir, { recursive: true });
+  await writeFile(
+    join(dir, 'package.json'),
+    JSON.stringify({
+      name: 'driver',
+      exports: {
+        '.': './driver.mjs',
+        './api/_index.js': './driver.mjs',
+        './api/other.js': './driver.mjs',
+        './both_/index.js': './driver.mjs',
+        './both/_index.js': './driver.mjs',
+      },
+    }),
+  );
+  await writeFile(join(dir, 'driver.mjs'), "export default 'driver'");
+  const exclude = ['fast-crc32c/impls/js_crc32c.js', 'driver/both/_index.js'];
+  const include = ['fast-crc32c/impls/js*.js', 'driver/**/*.js'];
+  const { found, optimized } = await explicitDeps(root, include, {
+    exclude: ['fast-crc32c', ...exclude],
+    overrides: {
+      'fast-crc32c/impls/js/.crc32c.js': './adapter.mjs', // outside the glob
+      'driver/api_/index.js': './adapter.mjs', // absent from exports
+      'driver/both_/index.js': './adapter.mjs', // shares a chunk with an excluded import
+      'driver/api/other.js': './adapter.mjs',
+    },
+  });
+  assert.deepEqual(found, [['driver/api/other.js', 'replace']]);
+  assert.match(await readFile(optimized['driver/api/other.js'].file, 'utf8'), /test-adapter/);
+  for (const id of [...exclude, 'driver/api/_index.js']) {
+    assert.doesNotMatch(await readFile(optimized[id].file, 'utf8'), /test-adapter/);
   }
 });
 

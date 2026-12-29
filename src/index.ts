@@ -8,7 +8,7 @@ import { createResolver, type Options } from './core.js';
 import { browserDisabled } from './esbuild-browser.js';
 import { applyRspack } from './rspack.js';
 import { sourceFilter } from './source-rules.js';
-import { hasLocalOverride, optimizerEntries } from './vite-optimizer.js';
+import { hasLocalOverride, optimizerEntries, optimizerProbe } from './vite-optimizer.js';
 import { webpackHooks } from './webpack.js';
 
 export {
@@ -40,6 +40,7 @@ interface ResolveEdge {
   custom?: {
     'node-resolve'?: { isRequire?: boolean; importee?: string; resolved?: { id: string } };
     [rollupProbe]?: { source: string; importer: string; handled: boolean };
+    [optimizerProbe]?: boolean;
   };
 }
 
@@ -214,7 +215,9 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
             optimizerEntries(
               options,
               dependencies,
-              env.optimizeDeps.noDiscovery ? env.optimizeDeps.include : undefined,
+              env.optimizeDeps.noDiscovery
+                ? { include: env.optimizeDeps.include ?? [], root: config.root }
+                : undefined,
             ),
             phinbel.rolldown({ ...options, configFile: false }),
           ];
@@ -241,6 +244,7 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
       if (!importer) return;
       const host = this as unknown as RollupContext;
       const edge = (context ?? {}) as ResolveEdge;
+      if (edge.custom?.[optimizerProbe]) return;
       const node = edge.custom?.['node-resolve'];
       const parent = edge.custom?.[rollupProbe];
       // node-resolve asks plugins about the absolute file a second time. The
