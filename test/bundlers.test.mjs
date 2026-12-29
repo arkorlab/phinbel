@@ -446,11 +446,18 @@ test('no-argument factories bundle package replacements and adapters through dep
       const {crc32} = require('crc-native')
       const {crc32c} = require('@node-rs/crc32')
       const {fromUtf8} = require('@aws-sdk/util-utf8-node')
+      const randomBytes = require('randombytes')
+      const crcBuffer = require('buffer-crc32')
+      const base64url = require('base64url')
+      const bcrypt = require('bcryptjs')
+      const {Buffer: Safer} = require('safer-buffer')
       const {customAlphabet} = require('nanoid')
       const uuid = require('uuid')
       module.exports = bytes => [
         crc32(bytes), crc32c(bytes.subarray(3), crc32c(bytes.subarray(0, 3))),
-        fromUtf8('☕')[0], customAlphabet('x', 4)(2), uuid()[14], uuid.v1()[14]
+        fromUtf8('☕')[0], customAlphabet('x', 4)(2), uuid()[14], uuid.v1()[14],
+        randomBytes(16).length, base64url(crcBuffer('123456789')), bcrypt.genSaltSync().length,
+        Safer.alloc(2).toString('hex'), typeof Safer.allocUnsafe
       ]
     `,
     },
@@ -478,15 +485,22 @@ test('no-argument factories bundle package replacements and adapters through dep
     import {crc32} from '@node-rs/crc32'
     import {toBase64} from '@smithy/util-base64'
     import {toUtf8} from '@smithy/util-utf8'
+    import {fromString} from '@smithy/util-buffer-from'
+    import {decodeStrict} from 'base64-url'
+    import {ulid, decodeTime} from 'ulid'
+    import {genSaltSync} from 'bcryptjs'
+    import {Buffer as Safe} from 'safe-buffer'
     globalThis.result = [
       ...compute(new TextEncoder().encode('123456789')), crc32('☕'), toBase64('☕'),
-      toUtf8(Uint8Array.of(226, 152, 149))
+      toUtf8(Uint8Array.of(226, 152, 149)), fromString('☕').toString('hex'),
+      decodeStrict('4piV'), decodeTime(ulid(123)), genSaltSync().length,
+      Safe.from('☕').toString('base64')
     ]
   `,
   );
   for (const [name, build] of Object.entries(builds)) {
     await t.test(name, async () => {
-      const context = { TextEncoder, TextDecoder, Uint8Array, crypto };
+      const context = { TextEncoder, TextDecoder, Uint8Array, crypto, setTimeout };
       const code = await build(entry);
       runInNewContext(code, context);
       assert.deepEqual(Array.from(context.result), [
@@ -496,9 +510,19 @@ test('no-argument factories bundle package replacements and adapters through dep
         'xxxx',
         '4',
         '1',
+        16,
+        'y_Q5Jg',
+        29,
+        '0000',
+        'undefined',
         1826273797,
         '4piV',
         '☕',
+        'e29895',
+        '☕',
+        123,
+        29,
+        '4piV',
       ]);
     });
   }

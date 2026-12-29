@@ -152,13 +152,24 @@ test('static Node imports fail with instructions when Node compatibility is disa
   assert.equal(existsSync(join(root, 'bundle.mjs')), false);
 });
 
-test('check validates Buffer even when the browser mapping already selected keccak JS', (t) => {
+test('check distinguishes the safe-buffer fallback from keccak’s global Buffer requirement', (t) => {
   const { add, run } = project(t);
   add('index.js', "export {default} from 'keccak'");
-  const check = (status) => JSON.parse(run(status, 'check', '--strict', '--json'));
-  assert.deepEqual(check(0).findings, []);
+  const check = (status) => {
+    const { findings } = JSON.parse(run(status, 'check', '--strict', '--json'));
+    // The browser mapping has already selected keccak JS. Its stream
+    // dependency still imports safe-buffer through string_decoder.
+    const safe = findings.filter((row) => row.source === 'safe-buffer');
+    assert.equal(safe.length, 1);
+    assert.equal(safe[0].action, 'replace');
+    assert.ok(safe[0].replacement.endsWith(join('adapters', 'safe-buffer.cjs')));
+    assert.ok(safe[0].trail.some((file) => file.endsWith(join('keccak', 'js.js'))));
+    assert.ok(safe[0].importer.endsWith(join('string_decoder', 'lib', 'string_decoder.js')));
+    return findings.filter((row) => row.source !== 'safe-buffer');
+  };
+  assert.deepEqual(check(0), []);
   add('phinbel.json', '{"nodeCompat":false}');
-  const { findings } = check(1);
+  const findings = check(1);
   assert.equal(findings.length, 1);
   assert.equal(findings[0].action, 'unsupported');
   assert.equal(findings[0].source, 'keccak');

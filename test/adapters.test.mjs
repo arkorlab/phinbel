@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import test from 'node:test';
+import { zstdCompressSync, zstdDecompressSync } from 'node:zlib';
 
 import { rules } from 'phinbel/core';
 
@@ -13,6 +14,165 @@ function adapter(name, version) {
   assert.equal(row?.strategy, 'adapter', name + '@' + version);
   return require('../dist/' + row.replacement);
 }
+
+test('random byte and ID adapters preserve synchronous, callback and Promise APIs', async (t) => {
+  const sizes = [];
+  t.mock.method(crypto, 'getRandomValues', (bytes) => {
+    sizes.push(bytes.byteLength);
+    return bytes.fill(255);
+  });
+  const randomBytes = adapter('randombytes', '2.1.0');
+  const bytes = adapter('random-bytes', '1.0.0');
+  const uid = adapter('uid-safe', '2.1.5');
+  const secure = adapter('secure-random', '1.1.2');
+  assert.deepEqual(randomBytes(65537), Buffer.alloc(65537, 255));
+  assert.deepEqual(sizes, [65536, 1]);
+  assert.deepEqual(randomBytes(0), Buffer.alloc(0));
+  assert.deepEqual(secure(2), [255, 255]);
+  assert.deepEqual(secure.randomArray(2), [255, 255]);
+  assert.deepEqual(secure.randomBuffer(2), Buffer.of(255, 255));
+  assert.deepEqual(secure.randomUint8Array(2), Uint8Array.of(255, 255));
+  assert.throws(() => secure(2, { type: 'other' }), /unsupported/);
+  for (const [generate, expected] of [
+    [randomBytes, Buffer.of(255, 255)],
+    [bytes, Buffer.of(255, 255)],
+    [uid, '__8'],
+  ]) {
+    if (generate !== randomBytes) {
+      assert.deepEqual(generate.sync(2), expected);
+      assert.deepEqual(await generate(2), expected);
+      await assert.rejects(generate(-1), RangeError);
+      assert.throws(() => generate.sync(-1), RangeError);
+    }
+    let returned = false;
+    const callback = new Promise((resolve, reject) => {
+      assert.equal(
+        generate(2, (err, result) => {
+          if (err) reject(err);
+          else resolve([returned, result]);
+        }),
+        undefined,
+      );
+    });
+    returned = true;
+    assert.deepEqual(await callback, [true, expected]);
+    assert.throws(() => generate(1, 'callback'), TypeError);
+    assert.throws(() => generate(-1, () => {}), RangeError);
+  }
+});
+
+test('randomfill respects the backing view, element width and callback overloads', async (t) => {
+  const { randomFill, randomFillSync } = adapter('randomfill', '1.0.4');
+  t.mock.method(crypto, 'getRandomValues', (bytes) => bytes.fill(42));
+  const bytes = new Uint8Array(12);
+  const view = new Uint16Array(bytes.buffer, 2, 4);
+  assert.equal(randomFillSync(view, 1, 2), view);
+  assert.deepEqual([...bytes], [0, 0, 0, 0, 42, 42, 42, 42, 0, 0, 0, 0]);
+  const data = new DataView(bytes.buffer, 3, 6);
+  assert.equal(randomFillSync(data), data);
+  assert.deepEqual([...bytes], [0, 0, 0, 42, 42, 42, 42, 42, 42, 0, 0, 0]);
+  bytes.fill(0);
+  randomFillSync(view, 0.75);
+  assert.deepEqual(bytes, new Uint8Array(12).fill(42, 3, 10));
+  assert.throws(() => randomFillSync(view, 3.99, 0.6), RangeError);
+  assert.throws(() => randomFillSync(view, 4.01, 0), RangeError);
+  const slice = bytes.subarray(3, 9);
+  for (const args of [[], [1], [1, 2]]) {
+    bytes.fill(0);
+    const actual = await new Promise((resolve, reject) => {
+      randomFill(slice, ...args, (error, target) => (error ? reject(error) : resolve(target)));
+    });
+    assert.equal(actual, slice);
+    const start = 3 + (args[0] ?? 0);
+    assert.deepEqual(bytes, new Uint8Array(12).fill(42, start, args.length === 2 ? start + 2 : 9));
+  }
+  assert.equal(randomFillSync(bytes.buffer), bytes.buffer);
+  assert.throws(() => randomFillSync(slice, 3, 4), RangeError);
+  assert.throws(() => randomFillSync(slice, -1), RangeError);
+  assert.throws(() => randomFillSync('invalid'), TypeError);
+  assert.throws(() => randomFill(slice, 0, 1), TypeError);
+});
+
+test('SDK Buffer views share memory while buffer-from copies the selected bytes', () => {
+  const copy = adapter('buffer-from', '1.1.2');
+  const legacy = adapter('@aws-sdk/util-buffer-from', '1.0.0-gamma.7');
+  const aws = adapter('@aws-sdk/util-buffer-from', '1.0.0-rc.1');
+  const smithy = adapter('@smithy/util-buffer-from', '4.5.2');
+  for (const sdk of [legacy, aws, smithy]) {
+    const data = Uint8Array.of(0, 1, 2, 3);
+    const output = sdk.fromArrayBuffer(data.buffer, 1, 2);
+    const copied = copy(data.buffer, 1, 2);
+    assert.deepEqual(output, Buffer.of(1, 2));
+    output[0] = 255;
+    assert.equal(data[1], 255);
+    assert.deepEqual(copied, Buffer.of(1, 2));
+    assert.deepEqual(sdk.fromString('4piV', 'base64'), Buffer.from('☕'));
+    const error = sdk === legacy ? 'Error' : 'TypeError';
+    assert.throws(() => sdk.fromArrayBuffer(data), { name: error });
+    assert.throws(() => sdk.fromString(data), { name: error });
+    assert.throws(() => sdk.fromArrayBuffer(data.buffer, 3, 2), RangeError);
+  }
+  assert.throws(() => copy(5), TypeError);
+  assert.throws(() => copy(new ArrayBuffer(2), 1, 2), RangeError);
+});
+
+test('Base64 and CRC adapters agree with the installed Node packages for binary input', () => {
+  const btoa = adapter('btoa', '1.2.1');
+  const atob = adapter('atob', '2.1.2');
+  const url = adapter('base64url', '3.0.1');
+  const strict = adapter('base64-url', '3.0.1');
+  const crc = adapter('buffer-crc32', '1.0.0');
+  const reference = require('buffer-crc32');
+  for (const sample of ['', '☕', '\ufeffa', 'x'.repeat(257), Buffer.of(0, 251, 255)]) {
+    const bytes = Buffer.from(sample);
+    assert.equal(btoa(bytes), require('btoa')(bytes));
+    assert.equal(atob(btoa(bytes)), bytes.toString('latin1'));
+    assert.equal(url(sample), require('base64url')(sample));
+    assert.deepEqual(url.toBuffer(url(sample)), bytes);
+    assert.equal(url.toBase64(url(sample)), btoa(bytes));
+    assert.equal(strict.decodeStrict(url(sample), 'hex'), bytes.toString('hex'));
+    const seed = reference('prefix');
+    assert.deepEqual(crc(sample, seed), reference(sample, seed));
+    assert.equal(crc.signed(sample), reference.signed(sample));
+    assert.equal(crc.unsigned(sample), reference.unsigned(sample));
+  }
+  for (const input of ['A', 'AA', 'AB', 'AAA', 'AAB', '-_8', '+/8=', 'Zg==', 'Z g', 'Zg\n', 1]) {
+    assert.equal(strict.isCanonical(input), require('base64-url').isCanonical(input));
+  }
+  for (let i = 0; i < 128; i++) {
+    for (const prefix of ['', 'A', 'AA', 'AAA']) {
+      const text = prefix + String.fromCharCode(i);
+      assert.equal(strict.isCanonical(text), require('base64-url').isCanonical(text), text);
+    }
+  }
+  assert.equal(atob('-_8'), '\xfb\xff');
+  assert.equal(url, url.default);
+  assert.equal(url, url.encode);
+  assert.equal(strict.decode('Zh'), 'f');
+  assert.throws(() => strict.decodeStrict('Zh'), SyntaxError);
+  assert.throws(() => strict.decodeStrict(null), TypeError);
+  assert.equal(adapter('base64-url', '2.3.3').decodeStrict, undefined);
+});
+
+test('MongoDB Zstandard exchanges frames with Node and rejects invalid inputs asynchronously', async () => {
+  const zstd = adapter('@mongodb-js/zstd', '8.0.0');
+  for (const input of [
+    Buffer.alloc(0),
+    Buffer.from('A☕B').subarray(1, 4),
+    Buffer.from('xyz'.repeat(50000)),
+  ]) {
+    const frame = await zstd.compress(input, 3);
+    assert.ok(Buffer.isBuffer(frame));
+    assert.deepEqual(zstdDecompressSync(frame), input);
+    const native = zstdCompressSync(input);
+    const view = Buffer.concat([Buffer.of(0), native, Buffer.of(1)]).subarray(1, -1);
+    assert.deepEqual(await zstd.decompress(view), input);
+  }
+  await assert.rejects(zstd.compress('text'), TypeError);
+  await assert.rejects(zstd.compress(new Uint8Array(), '3'), TypeError);
+  await assert.rejects(zstd.decompress(new Uint16Array()), TypeError);
+  await assert.rejects(zstd.decompress(Uint8Array.of(1, 2, 3)), /^Error: zstd:/);
+});
 
 test('sse4_crc32 preserves the accumulator and return type across API changes', () => {
   for (const version of ['1.0.0', '1.1.0', '2.0.0', '2.1.0', '3.0.1', '5.4.0']) {

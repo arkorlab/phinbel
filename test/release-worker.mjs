@@ -20,6 +20,148 @@ const encoder = new TextEncoder();
 async function exercise(name, version, entry, api) {
   const data = Bytes.from(encoder.encode('123456789'));
   switch (name) {
+    case 'safe-buffer':
+    case 'safer-buffer': {
+      const { Buffer: Local } = api;
+      equal(Local.from('☕').toString('hex'), 'e29895');
+      equal(Local.alloc(3).toString('hex'), '000000');
+      equal(Local.isBuffer(Local.from(data)), true);
+      throws(() => Local.from(3), TypeError);
+      if (name === 'safer-buffer') {
+        equal(typeof Local, 'object');
+        equal(api.SlowBuffer, undefined);
+        equal(Local.allocUnsafe, undefined);
+        equal(Local.allocUnsafeSlow, undefined);
+        equal(api.constants.MAX_LENGTH, api.kMaxLength);
+      } else {
+        equal(Local.allocUnsafe(3).length, 3);
+        equal(Local.allocUnsafeSlow(4).length, 4);
+        equal(Local.isBuffer(new api.SlowBuffer(5)), true);
+        if (globalThis.Buffer) equal(Local, globalThis.Buffer);
+      }
+      break;
+    }
+    case 'uncrypto':
+      equal(api.default.subtle, crypto.subtle);
+      equal(api.getRandomValues(data), data);
+      equal(api.randomUUID()[14], '4');
+      break;
+    case 'bcryptjs': {
+      const bcrypt = api.default ?? api;
+      equal(bcrypt.genSaltSync().length, 29);
+      equal((await bcrypt.genSalt()).length, 29);
+      break;
+    }
+    case 'crypto-random-string': {
+      const generate = api.default ?? api;
+      const legacy = /^[12]\./.test(version);
+      equal(/^[0-9a-f]{9}$/.test(generate(legacy ? 9 : { length: 9 })), true);
+      if (!legacy) equal(generate({ length: 5, characters: 'x' }), 'xxxxx');
+      if (/^(3\.3|[45]\.)/.test(version)) {
+        const asyncGenerate = api.cryptoRandomStringAsync ?? generate.async;
+        const result = asyncGenerate({ length: 7, type: 'base64' });
+        equal(typeof result.then, 'function');
+        equal((await result).length, 7);
+        equal(await asyncGenerate({ length: 3, characters: 'x' }), 'xxx');
+      }
+      break;
+    }
+    case 'ulid':
+    case 'ulidx': {
+      const id = api.ulid(123456789);
+      if (name === 'ulid' && version.startsWith('2.')) {
+        equal(id.length, 26);
+        equal(typeof api.detectPrng(false)(), 'number');
+      } else equal(api.isValid(id), true);
+      equal(api.decodeTime(id), 123456789);
+      const next = api.monotonicFactory(() => 0);
+      equal(next(1) < next(1), true);
+      break;
+    }
+    case '@smithy/uuid':
+      equal(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(api.v4()),
+        true,
+      );
+      break;
+    case 'randombytes':
+      equal(api(17).toString('hex').length, 34);
+      equal((await new Promise((resolve) => api(5, (_, bytes) => resolve(bytes)))).length, 5);
+      break;
+    case 'randomfill': {
+      const array = new Uint8Array(8);
+      equal(api.randomFillSync(array, 1, 6), array);
+      equal(
+        await new Promise((resolve) => api.randomFill(array, 1, 6, (_, view) => resolve(view))),
+        array,
+      );
+      equal(array[0] + array[7], 0);
+      throws(() => api.randomFillSync(array, 7, 2), RangeError);
+      break;
+    }
+    case 'random-bytes':
+      equal((await api(5)).length, 5);
+      equal(api.sync(17).toString('hex').length, 34);
+      break;
+    case 'uid-safe':
+      equal(/^[A-Za-z0-9_-]{23}$/.test(await api(17)), true);
+      equal(api.sync(1).length, 2);
+      break;
+    case 'secure-random':
+      equal(Array.isArray(api(1)), true);
+      equal(api.randomUint8Array(4).constructor, Uint8Array);
+      equal(api.randomBuffer(8).toString('hex').length, 16);
+      break;
+    case 'atob':
+      equal(api('AP8='), '\x00\xff');
+      if (entry === 'node-atob.js') equal(api.atob, api);
+      break;
+    case 'btoa':
+      equal(api('\x00\xff'), 'AP8=');
+      break;
+    case 'base64url':
+      equal(api, api.encode);
+      equal(api('fbff', 'hex'), '-_8');
+      equal(api.toBuffer('-_8').toString('hex'), 'fbff');
+      equal(api.decode('-_8', 'base64url'), '-_8');
+      equal(api.decode(api('☕')), '☕');
+      break;
+    case 'base64-url':
+      equal(api.encode('fbff', 'hex'), '-_8');
+      equal(api.decode('-_8', 'hex'), 'fbff');
+      equal(api.unescape('-_8'), '+/8=');
+      if (version.startsWith('3.')) {
+        equal(api.default.decodeStrict('4piV'), '☕');
+        equal(api.decodeBytes('-_8').join(','), '251,255');
+        throws(() => api.decodeStrict('Zh'), SyntaxError);
+      }
+      break;
+    case 'buffer-from':
+    case '@aws-sdk/util-buffer-from':
+    case '@smithy/util-buffer-from': {
+      const bytes = (api.fromString ?? api)('e29895', 'hex');
+      equal(bytes.toString(), '☕');
+      equal((api.fromString ?? api)('-_8', 'base64url').toString('hex'), 'fbff');
+      const part = (api.fromArrayBuffer ?? api)(bytes.buffer, bytes.byteOffset + 1, 2);
+      equal(part.toString('hex'), '9895');
+      bytes[1] = 0;
+      equal(part[0], name === 'buffer-from' ? 0x98 : 0);
+      if (globalThis.Buffer) equal(Buffer.isBuffer(part), true);
+      break;
+    }
+    case 'buffer-crc32': {
+      const crc = api.default ?? api;
+      equal(crc('56789', crc('1234')).toString('hex'), 'cbf43926');
+      equal(crc.unsigned('123456789'), 0xcbf43926);
+      equal(crc.signed('123456789'), 0xcbf43926 | 0);
+      break;
+    }
+    case '@mongodb-js/zstd': {
+      const frame = await api.compress(data, 3);
+      equal(frame.toString('hex', 0, 4), '28b52ffd');
+      equal((await api.decompress(frame)).toString(), '123456789');
+      break;
+    }
     case 'ssh2': {
       if (entry === 'lib/protocol/zlib.js') {
         const reader = new api.ZlibPacketReader();

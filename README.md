@@ -64,12 +64,23 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 | ----------------------------- | ----------------------- | -------- | -------------------------------- |
 | `crc-native`                  | 1.0.0–1.1.9             | Package  | `crc-universal/fallback.js`      |
 | `@node-rs/crc32`              | 0.1.1–1.10.8            | Adapter  | `crc32, crc32c`                  |
+| `buffer-crc32`                | 0.2.11–1.0.0            | Adapter  | `crc32`, `signed`, `unsigned`    |
+| `@mongodb-js/zstd`            | 1.0.0–8.0.0             | Adapter  | `compress`, `decompress`         |
 | `sse4_crc32`                  | 1.0.0–7.0.0             | Adapter  | `calculate, CRC32 / fromStream`  |
 | `utf-8-validate`              | 1.0.0–1.2.2             | Adapter  | `Validation.isValidUTF8`         |
+| `safe-buffer`                 | 5.0.0–5.2.1             | Adapter  | `Buffer.from`, `Buffer.alloc`    |
+| `buffer-from`                 | 1.0.0–1.1.2             | Adapter  | `bufferFrom`                     |
+| `atob`                        | 2.0.0–2.1.2             | Adapter  | `atob`                           |
+| `btoa`                        | 1.1.1–1.2.1             | Adapter  | `btoa`                           |
+| `base64url`                   | 2.0.0–3.0.1             | Adapter  | `base64url()`, `toBuffer`        |
+| `base64-url`                  | 2.0.0–3.0.1             | Adapter  | `encode`, `decode`, `escape`     |
+| `@aws-sdk/util-buffer-from`   | 0.1.0-preview.1–3.374.0 | Adapter  | `fromArrayBuffer`, `fromString`  |
 | `@aws-sdk/util-utf8-node`     | 0.1.0-preview.1–3.259.0 | Adapter  | `UTF-8`                          |
 | `@aws-sdk/util-base64-node`   | 0.1.0-preview.1–3.209.0 | Adapter  | `Base64`                         |
 | `@aws-sdk/util-utf8`          | 3.215.0–3.374.0         | Adapter  | `UTF-8`                          |
 | `@aws-sdk/util-base64`        | 3.202.0–3.374.0         | Adapter  | `Base64`                         |
+| `@smithy/util-buffer-from`    | 1.0.0–4.5.2             | Adapter  | `fromArrayBuffer`, `fromString`  |
+| `@smithy/uuid`                | 1.0.0–1.4.2             | Adapter  | `v4()`                           |
 | `@smithy/util-utf8`           | 1.0.0–4.5.2             | Adapter  | `UTF-8`                          |
 | `@smithy/util-base64`         | 1.0.0–4.6.2             | Adapter  | `Base64`                         |
 | `fast-crc32c`                 | 0.1.0–2.0.0             | Bundled  | `crc32c.js / impls/js_crc32c.js` |
@@ -86,6 +97,14 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 | `@vekexasia/bigint-buffer2`   | 1.0.0–1.1.1             | Adapter  | `Uint8Array`                     |
 | `uuid`                        | 1.4.0–3.4.0             | Adapter  | `uuid()`, `v1`, `v4`             |
 | `uuid`                        | 7.0.0-beta.0–14.0.3     | Bundled  | `Web Crypto`                     |
+| `ulid`                        | 3.0.0–3.0.2             | Bundled  | `dist/browser`                   |
+| `ulidx`                       | 2.0.0–2.4.1             | Bundled  | `dist/browser`                   |
+| `uncrypto`                    | 0.1.2–0.1.3             | Bundled  | `Web Crypto`                     |
+| `randombytes`                 | 1.0.0–2.1.0             | Adapter  | `randomBytes(size[, callback])`  |
+| `randomfill`                  | 1.0.0–1.0.4             | Adapter  | `randomFill`, `randomFillSync`   |
+| `random-bytes`                | 1.0.0                   | Adapter  | `randomBytes()`, `.sync`         |
+| `uid-safe`                    | 2.0.0–2.1.5             | Adapter  | `uid()`, `.sync`                 |
+| `secure-random`               | 1.0.0–1.1.2             | Adapter  | `Array`, `Uint8Array`, `Buffer`  |
 | `@lukeed/csprng`              | 1.0.0–1.1.0             | Adapter  | `random(size)` → `Buffer`        |
 | `get-random-values`           | 1.0.0–5.0.1             | Adapter  | `crypto.getRandomValues`         |
 | `nanoid`                      | 0.1.0–2.1.11            | Adapter  | `nanoid(size)`                   |
@@ -93,6 +112,9 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 | `nanoid`                      | 3.1.17–6.0.2            | Bundled  | `Web Crypto`                     |
 
 - The Node entries of `@lukeed/csprng`, plus `bigint-buffer` and its Truffle fork, return a `Buffer`. Phinbel uses the runtime’s `Buffer` when present and a local shim otherwise. It leaves the browser entry of `@lukeed/csprng` unchanged.
+- `buffer-from` copies the selected bytes. The AWS SDK and Smithy `fromArrayBuffer` helpers return a view over the original memory. `base64url` keeps its callable API. In `base64-url` 3, `decodeStrict` rejects padding and nonzero unused bits.
+- `randombytes` returns a `Buffer` synchronously when called without a callback. `random-bytes` and `uid-safe` return a Promise in that case and expose `.sync()` for synchronous use. `randomfill` writes only the requested range. Large requests are split to fit the Web Crypto quota.
+- `@mongodb-js/zstd` works without `nodejs_compat`. Both `compress` and `decompress` return a `Promise<Buffer>`. The JS codec processes the entire input on the Worker thread. Bound the input and decompressed sizes. Compressed bytes and error details can differ from the native addon.
 - `uuid` 1–3 keeps the callable root, `uuid('binary')`, output arrays and offsets. Versions 1–2 also expose `parse` and `unparse`. Direct subpaths such as `uuid/v4` remain outside the rule.
 - Fixed-width BigInt conversions keep the low bytes. `bigint-buffer` and its Truffle fork use the magnitude and `@vekexasia/bigint-buffer2` uses two’s complement.
 - `sse4_crc32` runs in software. Versions 1–5 expose the incremental `CRC32` class and 6–7 provide `fromStream`.
@@ -117,18 +139,24 @@ const message = gunzipSync(gzipSync('hello'), { maxOutputLength: 1024 }).toStrin
 - JavaScript compression runs on the Worker thread. Brotli and Zstandard decoders buffer their input until completion. Zstandard compression buffers until the end of the stream. Explicit flushes use uncompressed blocks in a single frame and retain earlier input only when a content checksum is requested. Bound input sizes and use `maxOutputLength` with convenience methods. Compressed bytes can differ from Node's output. For advanced tuning, native flush behavior or mid-stream `params()` changes, use the runtime's public API with `nodejs_compat` and `nodeCompat: true`. Private Node handles are unavailable on Workers even with that flag.
 - This is a runtime module. The CLI and `onFinding` report `version: 'builtin'` with a `replacement` path and no package entry in `resolved`. A custom registry can enable just this adapter with `{ builtins: ['node:zlib'] }`.
 
-### SSH, XZ and QStash
+### In-package source changes
 
 These rules run with the same `phinbel()` or CLI defaults. Phinbel changes only the listed packages’ verified files in memory. Other uses of `fs`, `child_process`, `cpu-features` and `node-gyp-build` keep their original resolution.
 
-| Package            | Tested releases | What changes                                                                                                                 |
-| ------------------ | --------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `ssh2`             | 0.2.1–2.0.0     | Skip native CPU detection and the optional addon. Use the JS protocol implementation and an adapter for the Poly1305 module. |
-| `ssh2-streams`     | 0.0.1–0.4.10    | Use public file constants and static helpers in place of runtime code generation.                                            |
-| `ssh2-sftp-client` | 13.0.1          | Read the client version from the package manifest at build time.                                                             |
-| `node-liblzma`     | 0.4.1-rc4–5.2.0 | Keep the installed JS API and use a bundled XZ codec in place of the native or WebAssembly binding.                          |
-| `@upstash/qstash`  | 2.11.0–2.13.0   | Remove computed Node imports such as `import($("fs"))` in the local dev server code, including the shared ESM chunk.         |
+| Package                | Tested releases | What changes                                                                                                                 |
+| ---------------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `safer-buffer`         | 2.0.0–2.1.2     | Keep the package’s restricted Buffer API and omit the private Node string limit lookup.                                      |
+| `ulid`                 | 2.0.0–2.4.0     | Read randomness from Web Crypto when `window` is absent. See the table above for version 3.                                  |
+| `crypto-random-string` | 1.0.0–5.0.0     | Supply Web Crypto bytes to the Node entry, preserving each version’s alphabets and async API.                                |
+| `bcryptjs`             | 3.0.0–3.0.3     | Keep the built-in Web Crypto path in ESM and UMD builds and omit the optional Node `crypto` import.                          |
+| `ssh2`                 | 0.2.1–2.0.0     | Skip native CPU detection and the optional addon. Use the JS protocol implementation and an adapter for the Poly1305 module. |
+| `ssh2-streams`         | 0.0.1–0.4.10    | Use public file constants and static helpers in place of runtime code generation.                                            |
+| `ssh2-sftp-client`     | 13.0.1          | Read the client version from the package manifest at build time.                                                             |
+| `node-liblzma`         | 0.4.1-rc4–5.2.0 | Keep the installed JS API and use a bundled XZ codec in place of the native or WebAssembly binding.                          |
+| `@upstash/qstash`      | 2.11.0–2.13.0   | Remove computed Node imports such as `import($("fs"))` in the local dev server code, including the shared ESM chunk.         |
 
+- `safe-buffer` and `safer-buffer` use the runtime’s `Buffer` when available and a local shim otherwise. The `safer-buffer` root omits `SlowBuffer`, `allocUnsafe` and `allocUnsafeSlow`. Direct `buffer` and `node:buffer` imports keep their original resolution.
+- `ulid`, `crypto-random-string` and `bcryptjs` work without `nodejs_compat`. To switch from `bcrypt` to `bcryptjs`, check the APIs your application uses and set an explicit `overrides` entry.
 - **SSH** needs `nodejs_compat`. The same changes apply when `node-ssh` loads `ssh2`. For `ssh2` 1.0.0–2.0.0, Phinbel adapts the private zlib binding that handles compressed packets. The local Worker test opens SFTP sessions with both `zlib` and delayed `zlib@openssh.com` compression over in-memory streams. The server uses `node:timers` to refresh its keepalive interval after authentication. Worker TCP and crypto support still determine which connections work. Windows agent executables cannot run in a Worker.
 - **XZ** supports XZ/LZMA2 buffers, callbacks and streams. The Node entry requires `nodejs_compat` for `Buffer` and Node streams. From 3.0.0, browser, `/inline` and `/wasm` entries support promises and Web Streams without that flag. Browser sync methods still throw. The codec collects the input in memory and emits output on completion. Use it for bounded inputs. A decoder `memlimit` caps both the dictionary and output size. Native threading, custom filter chains, raw WASM pointers and custom WASM loaders are unavailable.
 - **QStash** keeps its publishing, verification and Worker dev server health check. For local development, run the QStash server separately. The Worker cannot launch a binary.

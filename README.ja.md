@@ -61,12 +61,23 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 | ----------------------------- | ----------------------- | -------------- | -------------------------------- |
 | `crc-native`                  | 1.0.0–1.1.9             | 互換パッケージ | `crc-universal/fallback.js`      |
 | `@node-rs/crc32`              | 0.1.1–1.10.8            | アダプター     | `crc32, crc32c`                  |
+| `buffer-crc32`                | 0.2.11–1.0.0            | アダプター     | `crc32`, `signed`, `unsigned`    |
+| `@mongodb-js/zstd`            | 1.0.0–8.0.0             | アダプター     | `compress`, `decompress`         |
 | `sse4_crc32`                  | 1.0.0–7.0.0             | アダプター     | `calculate, CRC32 / fromStream`  |
 | `utf-8-validate`              | 1.0.0–1.2.2             | アダプター     | `Validation.isValidUTF8`         |
+| `safe-buffer`                 | 5.0.0–5.2.1             | アダプター     | `Buffer.from`, `Buffer.alloc`    |
+| `buffer-from`                 | 1.0.0–1.1.2             | アダプター     | `bufferFrom`                     |
+| `atob`                        | 2.0.0–2.1.2             | アダプター     | `atob`                           |
+| `btoa`                        | 1.1.1–1.2.1             | アダプター     | `btoa`                           |
+| `base64url`                   | 2.0.0–3.0.1             | アダプター     | `base64url()`, `toBuffer`        |
+| `base64-url`                  | 2.0.0–3.0.1             | アダプター     | `encode`, `decode`, `escape`     |
+| `@aws-sdk/util-buffer-from`   | 0.1.0-preview.1–3.374.0 | アダプター     | `fromArrayBuffer`, `fromString`  |
 | `@aws-sdk/util-utf8-node`     | 0.1.0-preview.1–3.259.0 | アダプター     | `UTF-8`                          |
 | `@aws-sdk/util-base64-node`   | 0.1.0-preview.1–3.209.0 | アダプター     | `Base64`                         |
 | `@aws-sdk/util-utf8`          | 3.215.0–3.374.0         | アダプター     | `UTF-8`                          |
 | `@aws-sdk/util-base64`        | 3.202.0–3.374.0         | アダプター     | `Base64`                         |
+| `@smithy/util-buffer-from`    | 1.0.0–4.5.2             | アダプター     | `fromArrayBuffer`, `fromString`  |
+| `@smithy/uuid`                | 1.0.0–1.4.2             | アダプター     | `v4()`                           |
 | `@smithy/util-utf8`           | 1.0.0–4.5.2             | アダプター     | `UTF-8`                          |
 | `@smithy/util-base64`         | 1.0.0–4.6.2             | アダプター     | `Base64`                         |
 | `fast-crc32c`                 | 0.1.0–2.0.0             | 同梱           | `crc32c.js / impls/js_crc32c.js` |
@@ -83,6 +94,14 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 | `@vekexasia/bigint-buffer2`   | 1.0.0–1.1.1             | アダプター     | `Uint8Array`                     |
 | `uuid`                        | 1.4.0–3.4.0             | アダプター     | `uuid()`, `v1`, `v4`             |
 | `uuid`                        | 7.0.0-beta.0–14.0.3     | 同梱           | `Web Crypto`                     |
+| `ulid`                        | 3.0.0–3.0.2             | 同梱           | `dist/browser`                   |
+| `ulidx`                       | 2.0.0–2.4.1             | 同梱           | `dist/browser`                   |
+| `uncrypto`                    | 0.1.2–0.1.3             | 同梱           | `Web Crypto`                     |
+| `randombytes`                 | 1.0.0–2.1.0             | アダプター     | `randomBytes(size[, callback])`  |
+| `randomfill`                  | 1.0.0–1.0.4             | アダプター     | `randomFill`, `randomFillSync`   |
+| `random-bytes`                | 1.0.0                   | アダプター     | `randomBytes()`, `.sync`         |
+| `uid-safe`                    | 2.0.0–2.1.5             | アダプター     | `uid()`, `.sync`                 |
+| `secure-random`               | 1.0.0–1.1.2             | アダプター     | `Array`, `Uint8Array`, `Buffer`  |
 | `@lukeed/csprng`              | 1.0.0–1.1.0             | アダプター     | `random(size)` → `Buffer`        |
 | `get-random-values`           | 1.0.0–5.0.1             | アダプター     | `crypto.getRandomValues`         |
 | `nanoid`                      | 0.1.0–2.1.11            | アダプター     | `nanoid(size)`                   |
@@ -90,6 +109,9 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 | `nanoid`                      | 3.1.17–6.0.2            | 同梱           | `Web Crypto`                     |
 
 - `@lukeed/csprng` の Node.js 向けエントリーと `bigint-buffer` および Truffle 版は、実行環境に `Buffer` がなければアダプター内の互換実装を使って `Buffer` を返します。`@lukeed/csprng` のブラウザー向けエントリーはそのまま使います。
+- `buffer-from` は指定された範囲をコピーします。AWS SDK と Smithy の `fromArrayBuffer` は同じメモリーを参照するビューを返します。`base64url` は関数として呼び出せます。`base64-url` 3 系の `decodeStrict` はパディングや末尾の未使用ビットがゼロでない入力を拒否します。
+- `randombytes` はコールバックを省略すると同期的に `Buffer` を返します。`random-bytes` と `uid-safe` はコールバックを省略すると Promise を返し、同期処理には `.sync()` が使えます。`randomfill` は指定された範囲だけに書き込みます。大きな要求は Web Crypto の上限に合わせて分割します。
+- `@mongodb-js/zstd` は `nodejs_compat` なしで動作し、`compress` と `decompress` は `Promise<Buffer>` を返します。JavaScript 版は Worker のスレッド上で入力全体を処理します。入力と展開後のサイズを制限してください。圧縮後のバイト列やエラーの詳細はネイティブ版と異なる場合があります。
 - `uuid` 1〜3 系では `uuid()`、`uuid('binary')`、出力先の配列と書き込み位置の指定に対応します。1〜2 系では `parse` と `unparse` も使えます。`uuid/v4` などのサブパスは置換の対象外です。
 - 固定幅の BigInt 変換では下位バイトを残します。`bigint-buffer` と Truffle 版は絶対値、`@vekexasia/bigint-buffer2` は2の補数を使います。
 - `sse4_crc32` はソフトウェアで計算します。1〜5 系は逐次更新用の `CRC32` クラス、6〜7 系は `fromStream` に対応します。
@@ -114,18 +136,24 @@ const message = gunzipSync(gzipSync('hello'), { maxOutputLength: 1024 }).toStrin
 - JavaScript 版は Worker のスレッド上で処理します。Brotli と Zstandard の展開、Zstandard の圧縮では入力全体をメモリーに保持します。Zstandard の圧縮で明示的にフラッシュすると、単一フレーム内に非圧縮ブロックを書き出します。このとき、出力済みの入力を保持するのはチェックサムを指定した場合だけです。入力サイズを制限し、一括処理では `maxOutputLength` を指定してください。圧縮後のバイト列は Node.js と異なる場合があります。高度な圧縮パラメーター、ネイティブのフラッシュ動作、処理途中の `params()` による変更が必要な場合は `nodejs_compat` と `nodeCompat: true` を指定して実行環境の公開 API を使います。この場合も Workers では Node.js 内部のハンドルを利用できません。
 - 組み込みモジュールのため、CLI と `onFinding` は `version: 'builtin'` と置換先の `replacement` を返し、`resolved` は省略します。独自レジストリーでは `{ builtins: ['node:zlib'] }` でこのアダプターだけを有効にできます。
 
-### SSH、XZ、QStash
+### パッケージ内のファイル変換
 
 `phinbel()` または CLI を使えば、次のパッケージにも追加設定なしで対応します。バンドラーが読み込んだ検証済みのファイルだけをメモリー上で書き換えます。インストール済みのファイルや、他のパッケージからの `fs`、`child_process`、`cpu-features`、`node-gyp-build` の読み込みには影響しません。
 
-| パッケージ         | 検証したバージョン | 処理内容                                                                                                 |
-| ------------------ | ------------------ | -------------------------------------------------------------------------------------------------------- |
-| `ssh2`             | 0.2.1〜2.0.0       | CPU 検出と任意のネイティブアドオンを省き、JavaScript 実装と Poly1305 のアダプターを使います。            |
-| `ssh2-streams`     | 0.0.1〜0.4.10      | ファイル操作の定数を公開 API から取得し、実行時のコード生成を避けます。                                  |
-| `ssh2-sftp-client` | 13.0.1             | ビルド時にパッケージのバージョンを読み取ります。                                                         |
-| `node-liblzma`     | 0.4.1-rc4〜5.2.0   | 各版の JavaScript API を維持し、ネイティブ実装や WebAssembly を同梱の XZ コーデックに置き換えます。      |
-| `@upstash/qstash`  | 2.11.0〜2.13.0     | 共有 ESM チャンクを含め、ローカル開発サーバー用の `import($("fs"))` などの動的な読み込みを取り除きます。 |
+| パッケージ             | 検証したバージョン | 処理内容                                                                                                 |
+| ---------------------- | ------------------ | -------------------------------------------------------------------------------------------------------- |
+| `safer-buffer`         | 2.0.0〜2.1.2       | 制限付きの Buffer API を維持し、Node.js の内部 API から文字列長の上限を取得する処理を省きます。          |
+| `ulid`                 | 2.0.0〜2.4.0       | `window` のない Worker では Web Crypto で乱数を取得します。3 系の置換先は上の表に記載しています。        |
+| `crypto-random-string` | 1.0.0〜5.0.0       | Node.js 向けの乱数取得を Web Crypto に置き換え、各版の文字集合と非同期 API を維持します。                |
+| `bcryptjs`             | 3.0.0〜3.0.3       | ESM 版と UMD 版から Node.js の `crypto` の読み込みを取り除き、同梱の Web Crypto 処理を使います。         |
+| `ssh2`                 | 0.2.1〜2.0.0       | CPU 検出と任意のネイティブアドオンを省き、JavaScript 実装と Poly1305 のアダプターを使います。            |
+| `ssh2-streams`         | 0.0.1〜0.4.10      | ファイル操作の定数を公開 API から取得し、実行時のコード生成を避けます。                                  |
+| `ssh2-sftp-client`     | 13.0.1             | ビルド時にパッケージのバージョンを読み取ります。                                                         |
+| `node-liblzma`         | 0.4.1-rc4〜5.2.0   | 各版の JavaScript API を維持し、ネイティブ実装や WebAssembly を同梱の XZ コーデックに置き換えます。      |
+| `@upstash/qstash`      | 2.11.0〜2.13.0     | 共有 ESM チャンクを含め、ローカル開発サーバー用の `import($("fs"))` などの動的な読み込みを取り除きます。 |
 
+- `safe-buffer` と `safer-buffer` は実行環境の `Buffer` を優先し、使えない場合はアダプター内の互換実装を使います。`safer-buffer` のルートは `SlowBuffer`、`allocUnsafe`、`allocUnsafeSlow` を公開しません。`buffer` と `node:buffer` の直接読み込みには影響しません。
+- `ulid`、`crypto-random-string`、`bcryptjs` は `nodejs_compat` なしで使えます。`bcrypt` を `bcryptjs` に切り替える場合は、利用する API の互換性を確認したうえで `overrides` を指定してください。
 - **SSH** には `nodejs_compat` が必要です。`node-ssh` が内部で使う `ssh2` にも適用します。`ssh2` 1.0.0〜2.0.0 が圧縮パケットを処理するときに呼び出す zlib の内部 API も置換します。ローカルの Worker でメモリー上のストリームを使い、即時圧縮の `zlib` と認証後に圧縮を始める `zlib@openssh.com` の両方で SFTP 接続を検証しています。認証後のキープアライブには `node:timers` を使います。実際に利用できる接続先と暗号方式は Workers の TCP と暗号 API によります。Windows のエージェント用の実行ファイルは起動できません。
 - **XZ** は XZ/LZMA2 のバッファー処理、コールバック、ストリームに対応します。Node.js 向けは `Buffer` と Node.js のストリームを使うため `nodejs_compat` が必要です。3.0.0 以降のブラウザー向け、`/inline`、`/wasm` では互換フラグなしで Promise と Web Streams が使えます。ブラウザー向けの同期 API は元の仕様どおり例外になります。入力全体をメモリーに保持し、処理の終了時に出力するため、データ量を制限してください。展開時の `memlimit` は辞書と出力サイズの両方に適用します。ネイティブの並列処理、独自のフィルター列、WASM のポインターや独自ローダーは使えません。
 - **QStash** はメッセージの送信、検証、Worker からの開発サーバーの疎通確認を維持します。開発サーバーのバイナリーは Worker から起動できないため、別途起動してください。

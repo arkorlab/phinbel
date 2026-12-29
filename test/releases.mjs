@@ -91,8 +91,12 @@ test('every published version and entry has a working replacement', async (t) =>
   await dependencies(
     root,
     { inherits: '2.0.4', 'safe-buffer': '5.2.1' },
-    { keccak: ['readable-stream'] },
+    { keccak: ['readable-stream'], ulidx: ['layerr'] },
   );
+  // ulidx moved to layerr 3 in 2.4. Keep the older releases on their own major.
+  const legacy = join(root, 'ulidx-legacy');
+  await mkdir(legacy);
+  await dependencies(legacy, { layerr: '2.0.1' }, {});
   const calls = [];
   const web = [];
   for (const [name, rows] of Map.groupBy(rules, (rule) => rule.name)) {
@@ -100,11 +104,12 @@ test('every published version and entry has a working replacement', async (t) =>
     const archives = pack(root, name, [...versions.keys()]);
     assert.equal(archives.length, versions.size);
     for (const { version, filename } of archives) {
-      const dir = join(root, version, 'node_modules', name);
+      const parent = name === 'ulidx' && !version.startsWith('2.4.') ? legacy : root;
+      const dir = join(parent, version, 'node_modules', name);
       const manifest = await unpack(root, dir, name, { version, filename });
       // A file can exist even when the package's exports map is invalid.
       // Resolve the real bare import before checking the other host conditions.
-      const main = createRequire(join(root, version, 'consumer.cjs')).resolve(name);
+      const main = createRequire(join(parent, version, 'consumer.cjs')).resolve(name);
       assert.ok(
         versions.get(version).some((rule) => join(dir, rule.entry) === main),
         main,
@@ -159,7 +164,7 @@ async function verify(root, calls, nodeCompat) {
   assert.deepEqual(result, { status: 200, body: String(calls.length) });
 }
 
-test('the published SSH, XZ and QStash files can be bundled and used in workerd', async (t) => {
+test('the published files with source rules can be bundled and used in workerd', async (t) => {
   const root = await mkdtemp(join(import.meta.dirname, 'worker-source-releases-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const resolver = createResolver({ mode: 'strict' });
@@ -214,12 +219,17 @@ test('the published SSH, XZ and QStash files can be bundled and used in workerd'
             assert.equal(result.match(/QStash needs/g)?.length, 5, file);
           files++;
         }
-        const entries =
-          name === 'node-liblzma' && !row.needsNode
-            ? ['lib/lzma.browser.js', 'lib/lzma.inline.js', 'lib/wasm/index.js']
-            : name === '@upstash/qstash'
-              ? [manifest.main, manifest.module]
-              : [manifest.main];
+        let entries = [manifest.main];
+        if (name === 'node-liblzma' && !row.needsNode)
+          entries = ['lib/lzma.browser.js', 'lib/lzma.inline.js', 'lib/wasm/index.js'];
+        else if (name === '@upstash/qstash') entries.push(manifest.module);
+        else if (!row.needsNode) {
+          // The portable Buffer and Web Crypto edits apply to public roots.
+          // Exercise every ESM and CommonJS variant, even without a main field.
+          entries = [...row.entries];
+          for (const entry of entries)
+            assert.ok(entryFiles(manifest).includes(entry), join(dir, entry));
+        }
         if (name === 'ssh2' && row.entries.includes('lib/protocol/zlib.js'))
           entries.push('lib/protocol/zlib.js');
         for (const entry of entries) {
