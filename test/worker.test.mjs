@@ -177,9 +177,10 @@ test('Vite dev applies overrides to the copy selected by a nested optimizer incl
   assert.deepEqual([...versions], ['2.0.0']);
 });
 
-test('Vite explicit optimization keeps scoped roots distinct from their subpaths', async (t) => {
+test('Vite explicit optimization preserves exact imports in literal and glob includes', async (t) => {
   const root = await devProject(t);
   const name = '@fixture/driver_v1.0';
+  const child = 'fast-crc32c/impls/js_crc32c.js';
   for (const source of [name, 'sharp']) {
     const dir = join(root, 'node_modules', source);
     await mkdir(dir, { recursive: true });
@@ -199,29 +200,34 @@ test('Vite explicit optimization keeps scoped roots distinct from their subpaths
     cacheDir: join(root, '.vite'),
     configFile: false,
     logLevel: 'error',
-    server: { host: '127.0.0.1', port: 0 },
     environments: {
       ssr: {
         resolve: { conditions: ['workerd'] },
         optimizeDeps: {
           noDiscovery: true,
-          include: [name, name + '/child', 'sharp', 'sharp/child'],
+          include: [name, name + '/child', 'sharp', 'sharp/child', 'fast-crc32c/impls/js*.js'],
         },
       },
     },
     plugins: [
       phinbel.vite({
-        overrides: { [name]: './adapter.mjs' },
+        nodeCompat: false,
+        overrides: { [name]: './adapter.mjs', [child]: './adapter.mjs' },
         onFinding: (row) => found.push([row.source, row.action]),
       }),
     ],
   });
-  t.after(() => server.close());
-  await server.listen();
-  assert.deepEqual(found.sort(), [
-    [name, 'replace'],
-    ['sharp', 'unsupported'],
-  ]);
+  try {
+    await server.environments.ssr.depsOptimizer.init();
+    assert.deepEqual(found.sort(), [
+      [name, 'replace'],
+      ['fast-crc32c', 'unsupported'],
+      [child, 'replace'],
+      ['sharp', 'unsupported'],
+    ]);
+  } finally {
+    await server.close();
+  }
 });
 
 test('Vite dev refreshes a local override for a transitive require on restart', async (t) => {

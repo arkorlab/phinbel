@@ -25,6 +25,22 @@ function explicitInputName(id: string) {
   return name.length > 170 ? name.slice(0, 161) + '_' + hash('sha256', name).slice(0, 8) : name;
 }
 
+// Vite expands a glob to its package root and matching subpaths. Built-in
+// rules target roots. Only explicit overrides can also target a subpath.
+// Let the actual optimizer inputs decide which candidates were included.
+function explicitCandidates(include: string[], overrides: Options['overrides']) {
+  const ids = new Set(include);
+  for (const pattern of include) {
+    if (!/[*?{[(]/.test(pattern)) continue;
+    const root = pattern.split('/', pattern.startsWith('@') ? 2 : 1).join('/');
+    ids.add(root);
+    for (const source of Object.keys(overrides ?? {})) {
+      if (source.startsWith(root + '/')) ids.add(source);
+    }
+  }
+  return ids;
+}
+
 // Vite pre-bundles dependencies before the server can transform them. Preserve
 // the specifier alongside its selected file until Rolldown resolves the entry.
 // Two imports can select the same file but require different decisions.
@@ -54,7 +70,9 @@ export function optimizerEntries(
         input[name] = entry;
       }
       if (explicit) {
-        for (const id of explicit) register(id, explicitInputName(id));
+        for (const id of explicitCandidates(explicit, options.overrides)) {
+          register(id, explicitInputName(id));
+        }
       } else {
         for (const { id, file, src } of dependencies()) {
           if (src) register(id, basename(file, '.js'), src);
