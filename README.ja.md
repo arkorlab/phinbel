@@ -117,6 +117,7 @@ const message = await text(note.contentIterator({ maxSize: 1024 }));
 [Node.js の実験的な ZIP API](https://nodejs.org/docs/latest-v26.x/api/zlib.html#class-zlibzipbuffer) で、単一ディスクの ZIP と ZIP64 を読み書きできます。無圧縮、raw DEFLATE、Zstandard、ディレクトリー、シンボリックリンク、コメント、Unix パーミッションに対応します。メモリー上での編集には `ZipBuffer` を使います。`createZipArchiveSync()` はチャンクのイテレーターを返します。`createZipArchive()` は読み取りストリームを返し、`ZipEntry.createStream()` で作った使い切りのエントリーも受け取れます。圧縮関数の `unzip()` は gzip と zlib 形式のストリームを展開します。
 
 - `ZipFile` と `zipFiles()` は実行環境の `node:fs` を使います。ファイルシステムを利用できる互換日付で `nodejs_compat` を有効にしてください。`2025-10-01` で動作を確認しています。Worker では `/tmp` 以下に書き込めます。ファイルの直接編集は途中で失敗すると元に戻せません。別のファイルに書き出す場合は `compact()` を使います。メモリー上の ZIP 操作には互換フラグは不要です。
+- エントリー名は Node.js と同じ順序で判定します。有効な Info-ZIP Unicode Path を優先し、UTF-8 フラグがある場合とバイト列が有効な UTF-8 の場合は UTF-8、それ以外は CP437 として読みます。元のバイト列は `nameBuffer` で取得できます。
 - `content()` と `contentSync()` は既定で CRC-32 を検証します。外部から受け取った ZIP には `maxSize` で展開後のサイズ上限を指定してください。バッファーの上限の初期値は 256 MiB です。`getMaxZipContentSize()` と `setMaxZipContentSize()` で扱う既定値は同一の isolate 内で共有されます。イテレーターの上限は個別に指定し、最後まで読み込んで検証結果を確認してください。エントリー名やリンク先をパスとして使う前に検証してください。暗号化されたエントリーの展開や分割アーカイブには対応していません。
 
 #### 実行環境の選択

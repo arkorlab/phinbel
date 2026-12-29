@@ -120,6 +120,7 @@ const message = await text(note.contentIterator({ maxSize: 1024 }));
 The [experimental Node.js ZIP API](https://nodejs.org/docs/latest-v26.x/api/zlib.html#class-zlibzipbuffer) reads and writes single-disk ZIP and ZIP64 archives. It supports store, raw DEFLATE and Zstandard, directory and symbolic link entries, comments and Unix permissions. Use `ZipBuffer` for in-memory edits. `createZipArchiveSync()` yields chunks, while `createZipArchive()` returns a readable stream and accepts single-use `ZipEntry.createStream()` entries. The compression function `unzip()` handles gzip and zlib streams.
 
 - `ZipFile` and `zipFiles()` use the runtime's `node:fs`. Enable `nodejs_compat` with filesystem support (tested with compatibility date `2025-10-01`). A Worker can write files under `/tmp`. In-place edits are not atomic. Use `compact()` to write a fresh archive. In-memory ZIP operations also work without Node compatibility.
+- For names, Node prefers a valid Info-ZIP Unicode Path, then UTF-8 if flagged or valid, then CP437. Use `nameBuffer` to access the original bytes when encodings are ambiguous.
 - `content()` and `contentSync()` verify CRC-32 by default. Use `maxSize` for untrusted archives. The initial buffer limit is 256 MiB. `getMaxZipContentSize()` and `setMaxZipContentSize()` share a default within the isolate. Iterators require an explicit limit and only finish verification after the last chunk. Treat member names and symlink targets as untrusted paths. Encrypted entries and multi-disk archives are unsupported.
 
 #### Runtime selection

@@ -27,7 +27,14 @@ function header(h: Header, offset?: number) {
   const year = date.getFullYear();
   const seconds = Math.floor(date.getTime() / 1000);
   const unix = seconds >= -0x80000000 && seconds <= 0x7fffffff && date.getTime() % 2000 !== 0;
-  const extra = (zip64 ? zip64 + 4 : 0) + (unix ? 9 : 0);
+  const path = h.originalAttributes?.unicodePath;
+  const note = directory ? h.originalAttributes?.unicodeComment : undefined;
+  const extra =
+    (zip64 ? zip64 + 4 : 0) +
+    (unix ? 9 : 0) +
+    (path ? path.length + 4 : 0) +
+    (note ? note.length + 4 : 0);
+  if (extra > 0xffff) limitError('ZIP extra fields exceed 65535 bytes');
   const fixed = directory ? 46 : 30;
   const buf = Bytes.alloc(fixed + name.length + extra + (comment?.length ?? 0));
   buf.writeUInt32LE(directory ? central : local, 0);
@@ -81,7 +88,16 @@ function header(h: Header, offset?: number) {
     buf.writeUInt32LE(0x00055455, at);
     buf[at + 4] = 1;
     buf.writeInt32LE(seconds, at + 5);
+    at += 9;
   }
+  function append(id: number, data: Buffer) {
+    buf.writeUInt16LE(id, at);
+    buf.writeUInt16LE(data.length, at + 2);
+    buf.set(data, at + 4);
+    at += 4 + data.length;
+  }
+  if (path) append(0x7075, path);
+  if (note) append(0x6375, note);
   if (comment) buf.set(comment, fixed + name.length + extra);
   return buf;
 }

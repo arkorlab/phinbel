@@ -262,6 +262,44 @@ test('unflagged valid UTF-8 names and comments follow Node before CP437 fallback
   }
 });
 
+test('a validated Info-ZIP Unicode Path survives editing while nameBuffer retains the original bytes', () => {
+  function field(id, original, value) {
+    const data = Buffer.from(value);
+    const prefix = Buffer.alloc(9);
+    prefix.writeUInt16LE(id);
+    prefix.writeUInt16LE(data.length + 5, 2);
+    prefix[4] = 1;
+    prefix.writeUInt32LE(native.crc32(original), 5);
+    return Buffer.concat([prefix, data]);
+  }
+  const label = field(0x7075, 'DATA', '資料');
+  const note = field(0x6375, 'C', '備考');
+  const extra = Buffer.concat([label, note]);
+  const data = sync([ZipEntry.createSync('DATA', payload, { comment: 'C' })]);
+  const central = data.readUInt32LE(data.length - 6);
+  data.writeUInt16LE(0, 6);
+  data.writeUInt16LE(0, central + 8);
+  const length = data.readUInt16LE(central + 30);
+  const position = central + 46 + 4 + length;
+  data.writeUInt16LE(length + extra.length, central + 30);
+  data.writeUInt32LE(data.readUInt32LE(data.length - 10) + extra.length, data.length - 10);
+  const input = Buffer.concat([data.subarray(0, position), extra, data.subarray(position)]);
+  const archive = new ZipBuffer(input);
+  archive.addSync('other', payload);
+  const output = archive.toBufferSync();
+  assert.ok(output.includes(note));
+  for (const Reader of new Set([ZipBuffer, native.ZipBuffer].filter(Boolean))) {
+    for (const buffer of [input, output]) {
+      const entry = new Reader(buffer).get('資料');
+      assert.deepEqual(entry.nameBuffer, Buffer.from('DATA'));
+      assert.equal(entry.comment, 'C');
+      assert.deepEqual(entry.contentSync(), payload);
+    }
+  }
+  input[position + 5] ^= 1;
+  assert.deepEqual([...new ZipBuffer(input).keys()], ['DATA']);
+});
+
 test('DOS file attributes survive ZIP edits and compaction without introducing a Unix mode', async (t) => {
   const input = sync([
     ZipEntry.createSync('data', payload),

@@ -185,10 +185,17 @@ function member(source: Source, data: Buffer, base: number, boundary: number): M
   }
   const header: Header = {
     name: label(nameBuffer, flags, extras.get(0x7075)),
-    comment: label(commentBuffer, flags, extras.get(0x6375)),
+    // Node uses the Unicode Path field for names, but decodes the member
+    // comment itself. Keep both fields for other ZIP readers on rewrite.
+    comment: decode(commentBuffer, !!(flags & 0x800)),
     nameBuffer,
     commentBuffer,
-    originalAttributes: { madeBy: data.readUInt16LE(4), external: data.readUInt32LE(38) },
+    originalAttributes: {
+      madeBy: data.readUInt16LE(4),
+      external: data.readUInt32LE(38),
+      unicodePath: extras.get(0x7075),
+      unicodeComment: extras.get(0x6375),
+    },
     mode: attributes & 0o7777,
     symlink: (attributes & 0o170000) === 0o120000,
     modified: timestamp(extras) ?? timestamp(localFields) ?? dosDate(data.readUInt32LE(12)),

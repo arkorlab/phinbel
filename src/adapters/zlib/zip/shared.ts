@@ -88,7 +88,12 @@ export interface Header {
   mode: number;
   modified: Date;
   symlink: boolean;
-  originalAttributes?: { madeBy: number; external: number };
+  originalAttributes?: {
+    madeBy: number;
+    external: number;
+    unicodePath?: Buffer;
+    unicodeComment?: Buffer;
+  };
   flags: number;
   method: number;
   crc32: number;
