@@ -27,6 +27,14 @@ The final command also runs production Next.js builds with both Turbopack and we
 Cloudflare account. Run `npm run format:write` to apply the formatter and `npm pack` to try a local
 build in another application.
 
+Until Upwind publishes [its plugin API](https://github.com/arkorlab/upwind/pull/955), the
+`upwind-source` dev dependency pins the upstream workspace by commit. TypeScript checks the
+adapter's public declarations and [the test fixture](test/upwind-host.mjs) runs its source from
+that same revision. The snapshot still identifies itself as 0.10.0, so the optional peer range
+allows that version for local builds. The npm release with that version predates plugins.
+When switching to a published adapter, raise the minimum peer version and remove the path mapping,
+temporary workspace setup and dev dependencies used only by that fixture.
+
 ## Adding a fallback
 
 1. Reproduce the failure with a pinned package version. Show where the package selects its native

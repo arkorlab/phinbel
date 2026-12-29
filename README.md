@@ -123,34 +123,36 @@ The project directory is the CLI working directory, Vite root, webpack or Rspack
 
 ## Next.js with Upwind
 
-Phinbel changes dependency resolution for an existing [Upwind](https://github.com/arkorlab/upwind) build. Upwind owns the Next.js adapter, capabilities, build completion and deployment output. Install `@stayingupwind/adapter@0.10.0` in your Next.js 16 app.
+The default export of `phinbel/upwind` returns an `UpwindPlugin`. Add it to the `plugins` array in your existing adapter or create an adapter module in your Next.js app. Upwind handles build completion and deployment output.
 
-Upwind does not yet expose a plugin API. Until it does, point Next.js at the included bridge to use the built-in rules and optional project config.
+**Requires the plugin API from [Upwind #955](https://github.com/arkorlab/upwind/pull/955).** The npm release `@stayingupwind/adapter@0.10.0` ignores `plugins`. Use a build that includes #955. Phinbel tests against the [merged revision](https://github.com/arkorlab/upwind/commit/73825c9bf6370dedd27b5c8fb846803f04280c42).
+
+```js
+// adapter.mjs
+import { createAdapter } from '@stayingupwind/adapter';
+import phinbel from 'phinbel/upwind';
+
+export default createAdapter({ plugins: [phinbel()] });
+```
+
+Point Next.js at this file, then run `next build` or `next build --webpack`.
 
 ```js
 // next.config.mjs
 import { createRequire } from 'node:module';
 
 export default {
-  adapterPath: createRequire(import.meta.url).resolve('phinbel/upwind/adapter'),
+  adapterPath: createRequire(import.meta.url).resolve('./adapter.mjs'),
 };
 ```
 
-**Migration.** If you previously pointed `adapterPath` at `phinbel/upwind`, change it to `phinbel/upwind/adapter`. The default export of `phinbel/upwind` is now a plugin factory. For a custom Upwind instance, set `adapterPath` to your own `adapter.mjs` and apply the plugin there.
+**Migration.** Replace `withPhinbel(upwind, options)` or `phinbel(options)(upwind)` with `phinbel(options)` in the plugin array. The `phinbel/upwind/adapter` entry has been removed. Keep any other adapter options on `createAdapter`.
 
-```js
-// adapter.mjs
-import upwind from '@stayingupwind/adapter';
-import phinbel from 'phinbel/upwind';
-
-export default phinbel()(upwind);
-```
-
-`withPhinbel(upwind, options)` remains available. This adapter decorator is a temporary integration provided by Phinbel. It only extends `modifyConfig` for Cloudflare production builds. Development, browser builds and Node targets are left alone. Run `next build` or `next build --webpack`. When running `next build apps/web` from a workspace, Phinbel looks for config in `apps/web` and resolves replacements there by default.
+Upwind runs plugin hooks in registration order. Phinbel only changes dependency resolution for Cloudflare production server builds. It leaves development, browser bundles and Node targets alone. By default it reads the optional `phinbel.config.ts` and resolves replacements in Upwind's `projectDir` (for example, `apps/web` for `next build apps/web`). Inline options such as `phinbel({ mode: 'strict' })` take precedence.
 
 Both Next.js bundlers preserve package entries marked with `'use client'` so that React can identify Client Components. During App Router server rendering, Phinbel also leaves the dependencies of Client Components unchanged so they match the browser bundle. A Server Component can still use the replacement for the same import. webpack identifies this boundary by the SSR layer. Turbopack uses Next.js’s `server-only` marker for the current module graph. Keep Next.js’s default mapping for this marker. This distinction does not cover shared Pages Router page code. When Cache Components is enabled, the Turbopack loader also recognizes package roots selected by the `next-js` export condition. For extensionless package entries the loader follows the default Next.js extension order or the project’s `turbopack.resolveExtensions`. Replacement modules still use Worker conditions and extension order.
 
-Turbopack uses a loader for selected package entry files in `node_modules`. Overrides there require a resolvable JavaScript or TypeScript package root, including JSX or TSX. A project override takes precedence over Upwind's default externalization. Remove the package from your own `serverExternalPackages` before overriding it. The loader recognizes React Server and Edge runtime entries and forwards the original entry’s ESM or CommonJS exports. Direct imports of the same physical entry share the rewrite. For an externalized parent, add the parent to Next's `transpilePackages` so the bundler can see its dependencies. A strict check cannot inspect externalized code or arbitrary computed imports.
+Turbopack uses a loader for selected package entry files in `node_modules`. Overrides there require a resolvable JavaScript or TypeScript package root, including JSX or TSX. A project override takes precedence over Upwind's default externalization. Remove the package from `serverExternalPackages` in your app or any earlier plugin before overriding it. The loader recognizes React Server and Edge runtime entries and forwards the original entry’s ESM or CommonJS exports. Direct imports of the same physical entry share the rewrite. For an externalized parent, add the parent to Next's `transpilePackages` so the bundler can see its dependencies. A strict check cannot inspect externalized code or arbitrary computed imports.
 
 **Next.js 16.5.3 and Edge routes.** We test the Edge runtime with the App Router on Turbopack and a Pages Router API route on webpack. In a minimal App Router project containing only route handlers, `next build --webpack` can fail to collect Edge route data because the client reference manifest is missing. We reproduced this with Next.js alone. Use Turbopack for that configuration.
 
