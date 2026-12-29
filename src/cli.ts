@@ -11,8 +11,8 @@ import type { Finding } from './core.js';
 
 const help = `Phinbel for Cloudflare Workers
 
-  phinbel check [entry] [--strict] [--json] [--config file]
-  phinbel build <entry> --outfile <file> [--strict] [--json] [--config file]
+  phinbel check [entry] [--strict] [--no-node-compat] [--json] [--config file]
+  phinbel build <entry> --outfile <file> [--strict] [--no-node-compat] [--json] [--config file]
   phinbel add [--dry-run] [--package-manager name] [--json] [--config file]
 
 check   Trace reachable imports with esbuild without executing or writing the app.
@@ -23,6 +23,7 @@ add     Save packages needed by configured replacements in dependencies.
   -o, --outfile <file>   Output file for build
   -c, --config <file>    Config file (defaults to phinbel.config.ts or phinbel.json)
       --strict           Fail on known unsupported dependencies
+      --no-node-compat   Target a Worker without nodejs_compat (check and build)
       --dry-run          Preview add without running the package manager
       --package-manager  Override detection for add (pnpm, npm, yarn or bun)
                          Defaults to pnpm if no manager is detected.
@@ -42,6 +43,9 @@ function defaultEntry() {
   throw new Error('No default entry found. Pass a file, e.g. phinbel check src/worker.ts');
 }
 
+const nodeCompatAdvice =
+  'Use browser shims or enable nodejs_compat and set nodeCompat to true (omit --no-node-compat).';
+
 // An external require() in an ES module becomes a dynamic require shim that
 // cannot run on Workers. Bridge static CommonJS calls with a real ESM import.
 const workerBuiltins = (nodeCompat = true): Plugin => ({
@@ -49,7 +53,7 @@ const workerBuiltins = (nodeCompat = true): Plugin => ({
   setup(ctx) {
     const probe = Symbol('phinbel-browser-resolution');
     const unavailable = (id: string) =>
-      `${id} is unavailable with nodeCompat: false. Enable nodejs_compat and set nodeCompat to true, or use a browser shim.`;
+      `${id} is unavailable with nodeCompat: false. ${nodeCompatAdvice}`;
     ctx.onResolve({ filter: /^[a-z_]/ }, async ({ path, pluginData, ...context }) => {
       if (pluginData === probe) return;
       let id = path;
@@ -65,7 +69,7 @@ const workerBuiltins = (nodeCompat = true): Plugin => ({
         // Preserve optional dependencies: throw only if a guarded call runs.
         if (context.kind === 'require-call' || context.kind === 'dynamic-import')
           return { path: id, namespace: 'phinbel-unavailable' };
-        return { errors: [{ text: unavailable(id) }] };
+        return { errors: [{ text: unavailable(id), detail: id }] };
       }
       return context.kind === 'require-call'
         ? { path: id, namespace: 'phinbel-builtin' }
@@ -141,6 +145,44 @@ function format(messages: Message[], kind: 'error' | 'warning') {
   return formatMessagesSync(messages, { kind, color: false }).map((text) => text.trim());
 }
 
+function formatErrors(messages: Message[], json = false) {
+  if (json) return format(messages, 'error');
+  const unavailable = new Set<string>();
+  const other = messages.filter((m) => {
+    if (m.pluginName !== 'phinbel-worker-builtins' || typeof m.detail !== 'string') return true;
+    unavailable.add(m.detail);
+    return false;
+  });
+  if (messages.length - other.length < 2) return format(messages, 'error');
+  return [
+    `Unavailable with nodeCompat: false — ${[...unavailable].sort().join(', ')}. ${nodeCompatAdvice} Run with --json for locations.`,
+    ...format(other, 'error'),
+  ];
+}
+
+function printFindings(rows: (Finding & { trail: string[] })[], preview: boolean) {
+  const groups = new Map<string, { row: (typeof rows)[number]; packages: Map<string, number> }>();
+  for (const row of rows) {
+    const key = JSON.stringify([row.action, row.reason, row.replacement, row.requiresNodeCompat]);
+    const group = groups.get(key) ?? { row, packages: new Map<string, number>() };
+    const name = row.source + '@' + row.version;
+    group.packages.set(name, (group.packages.get(name) ?? 0) + 1);
+    if (row.trail.length < group.row.trail.length) group.row = row;
+    groups.set(key, group);
+  }
+  for (const { row, packages } of groups.values()) {
+    const label = preview && row.action === 'replace' ? 'would replace' : row.action;
+    const names = [...packages].map(([name, count]) =>
+      count === 1 ? name : name + ' (' + count + ' findings)',
+    );
+    const target = row.replacement ? ' → ' + row.replacement : '';
+    const requirement = row.requiresNodeCompat ? ' Requires nodejs_compat on the Worker.' : '';
+    console.log(`[${label}] ${names.join(', ')}${target}\n  ${row.reason}${requirement}`);
+    console.log('  ' + row.trail.join(' → '));
+  }
+  if (groups.size < rows.length) console.log('Use --json for all import paths.');
+}
+
 async function main() {
   const { positionals, values } = parseArgs({
     allowPositionals: true,
@@ -148,6 +190,7 @@ async function main() {
       config: { type: 'string', short: 'c' },
       outfile: { type: 'string', short: 'o' },
       strict: { type: 'boolean' },
+      'no-node-compat': { type: 'boolean' },
       'dry-run': { type: 'boolean' },
       'package-manager': { type: 'string' },
       json: { type: 'boolean' },
@@ -163,6 +206,8 @@ async function main() {
 
   const [command, input] = positionals;
   if (command === 'add') {
+    if (values['no-node-compat'])
+      throw new Error('--no-node-compat is only valid for check and build');
     if (input !== undefined || values.strict || values.outfile !== undefined) {
       throw new Error('add does not accept an entry, --strict or --outfile');
     }
@@ -196,6 +241,7 @@ async function main() {
   if (!checking && (!input || !outfile)) throw new Error('build requires an entry and --outfile');
   const entry = input || defaultEntry();
   const config = loadOptions({ configFile: values.config });
+  if (values['no-node-compat']) config.nodeCompat = false;
   const mode = values.strict ? 'strict' : (config.mode ?? 'safe');
   const findings: Finding[] = [];
   let parents: Parents = new Map();
@@ -239,7 +285,7 @@ async function main() {
       await bundle(recordParents(parents)).catch(() => {});
     }
     if (error instanceof Error && 'errors' in error && Array.isArray(error.errors)) {
-      errors = error.errors.length ? format(error.errors, 'error') : [message(error)];
+      errors = error.errors.length ? formatErrors(error.errors, values.json) : [message(error)];
       if ('warnings' in error && Array.isArray(error.warnings))
         warnings = format(error.warnings, 'warning');
     } else {
@@ -258,14 +304,7 @@ async function main() {
       JSON.stringify({ command, mode, entry, outfile, findings: rows, warnings, errors }),
     );
   } else {
-    for (const row of rows) {
-      const label =
-        (checking || mode === 'audit') && row.action === 'replace' ? 'would replace' : row.action;
-      const target = row.replacement ? ' → ' + row.replacement : '';
-      console.log(
-        `[${label}] ${row.source}@${row.version}${target}\n  ${row.trail.join(' → ')}\n  ${row.reason}`,
-      );
-    }
+    printFindings(rows, checking || mode === 'audit');
     for (const text of [...warnings, ...errors]) console.error(text);
     const count = rows.length === 1 ? '1 finding' : `${rows.length} findings`;
     if (!errors.length)

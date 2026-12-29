@@ -22,7 +22,15 @@ pnpm exec phinbel build src/worker.ts -o dist/worker.mjs --strict
 
 `check` はアプリを実行せずに、置換後の依存関係をメモリー上で解析します。`build` は ES モジュールを生成します。どちらも作業ディレクトリーの設定を自動で読み込みます。`--strict` を指定すると設定ファイルのモードより優先されます。CLI は `events` などの組み込みモジュール名について、インストール済みの互換パッケージと `browser` 設定を先に確認します。既定では明示的な `node:` の読み込みを実行環境に委ねます。デプロイは行いません。
 
-Node.js 互換性のない Worker には `nodeCompat: false` を指定します。使えない Node.js 組み込みモジュールの静的な ES インポートは CLI がビルド時にエラーにします。`require()` や動的な `import()` は呼び出したときに失敗するため、依存ライブラリーがエラーを捕捉して JavaScript 実装に切り替えられます。
+CLI は既定で Node.js 互換機能が有効と仮定します。`--strict` でも判定には Phinbel の設定を使い、Worker のデプロイ設定は読み取りません。`nodejs_compat` を使わない場合は Phinbel に `nodeCompat: false` を指定します。今回の確認やビルドだけ設定を上書きするには `--no-node-compat` を使います。
+
+```sh
+pnpm exec phinbel check src/worker.ts --strict --no-node-compat
+```
+
+CLI は同じ理由の報告をまとめ、代表的な依存経路を表示します。個別の報告、依存経路、エラーの発生箇所は `--json` で確認できます。置換先に `nodejs_compat` が必要な場合はその旨を表示し、JSON と `onFinding` の報告に `requiresNodeCompat: true` を含めます。
+
+Node.js 互換機能を無効にすると、使えない Node.js 組み込みモジュールの静的な ES インポートは CLI がビルド時にエラーにします。`require()` や動的な `import()` は呼び出したときに失敗するため、依存ライブラリーがエラーを捕捉して JavaScript 実装に切り替えられます。
 
 ビルドの失敗で依存経路を取得できなかった場合、CLI は必要に応じてメモリー上で再解析します。エラーと警告には初回の結果を使います。
 
@@ -153,7 +161,13 @@ export default defineConfig({
 });
 ```
 
-`phinbel/vite`、`phinbel/rollup`、`phinbel/rolldown`、`phinbel/esbuild`、`phinbel/webpack`、`phinbel/rspack`、`phinbel/rsbuild` からデフォルトまたは名前付きの `phinbel` を読み込めます。従来の `phinbel.vite()` なども引き続き使えます。Rollup では node-resolve と commonjs の前に置きます。Vite ではビルド時のサーバー環境に適用し、必要に応じて `environments` で対象を絞れます。
+`phinbel/vite`、`phinbel/rollup`、`phinbel/rolldown`、`phinbel/esbuild`、`phinbel/webpack`、`phinbel/rspack`、`phinbel/rsbuild` からデフォルトまたは名前付きの `phinbel` を読み込めます。従来の `phinbel.vite()` なども引き続き使えます。Rollup では node-resolve と commonjs の前に置きます。
+
+Vite ではサーバー向けのビルドに適用します。Vite 8 と Cloudflare プラグインの組み合わせでは、`pnpm exec vite dev` でも `workerd` 条件を持つサーバー環境で Rolldown が依存関係を事前にバンドルするときにルールを適用します。ブラウザー向けの処理と、事前バンドルから除外した依存関係の開発時の処理は Vite に委ねます。`environments` で対象のサーバー環境を絞れます。Phinbel の設定を変更したら開発サーバーを再起動してください。
+
+ワークスペースからリンクしたパッケージを Vite が事前バンドルしない場合は、Vite 設定の `environments.ssr.optimizeDeps.include` にパッケージ名を追加してください。Worker の環境名を変更している場合は、`ssr` をその名前に置き換えます。
+
+本番用のビルド結果を確認するには `pnpm exec vite build`、`pnpm exec vite preview` の順に実行し、対象の依存関係を使うルートにリクエストを送ってください。
 
 ## Next.js と Upwind
 

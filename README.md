@@ -46,7 +46,13 @@ Each entry exports the same factory as both `default` and `phinbel`. For example
 | Rspack   | `phinbel/rspack`   |
 | Rsbuild  | `phinbel/rsbuild`  |
 
-The root export still exposes `phinbel.vite()` and the other unplugin factories. On Rollup, put Phinbel before node-resolve and commonjs. On Vite, the plugin runs in server environments during `pnpm exec vite build`. Set `environments` only when you need to restrict the plugin to specific server environments. Client bundles and the dev optimizer are outside its scope.
+The root export still exposes `phinbel.vite()` and the other unplugin factories. On Rollup, put Phinbel before node-resolve and commonjs.
+
+Vite applies Phinbel to server builds. With the Cloudflare plugin on Vite 8, `pnpm exec vite dev` also applies the rules when Rolldown pre-bundles dependencies for a server environment with the `workerd` condition. Client bundles and dependencies excluded from pre-bundling stay under Vite's control. Use `environments` to limit Phinbel to specific server environments. Restart the dev server after editing Phinbel configuration.
+
+If Vite skips a linked workspace package, add its name to `environments.ssr.optimizeDeps.include` in the Vite config. Replace `ssr` with the Worker environment name if you changed it.
+
+To test the production bundle, run `pnpm exec vite build` followed by `pnpm exec vite preview` and request a route that uses the dependency.
 
 Configure the bundler to include dependencies and the `workerd` export condition. The [integration tests](test/bundlers.test.mjs) include complete build options for each host. A package already marked external cannot be inspected through its imports.
 
@@ -132,7 +138,15 @@ pnpm exec phinbel build src/worker.ts -o dist/worker.mjs --strict
 - `build` uses esbuild to write an ES module. By default it leaves Worker APIs and explicit `node:` imports for the runtime. For bare built-in names such as `events`, it first checks installed shims and browser mappings. It does not deploy, inject Wrangler polyfills or change your compatibility flags.
 - Both accept `--config path/to/file.ts`, `--json` and `--strict`. The flag `--strict` takes precedence over the configured mode for both commands. Exit codes are 0 for success, 1 for a failed check, build or installation and 2 for invalid arguments or configuration.
 
-Set `nodeCompat: false` for a Worker without Node.js compatibility. The CLI rejects static ES imports of unavailable Node built-ins. A CommonJS `require()` or dynamic `import()` fails only when called, so a dependency can catch the error and load a JavaScript fallback. An unconditional call still fails at runtime.
+The CLI assumes Node.js compatibility by default. Even `--strict` uses your Phinbel settings and does not read the Worker's deployment flags. For a Worker without `nodejs_compat`, set `nodeCompat: false` in Phinbel or pass `--no-node-compat` to override that setting for one check or build.
+
+```sh
+pnpm exec phinbel check src/worker.ts --strict --no-node-compat
+```
+
+The CLI groups matching findings and shows a representative import path. Use `--json` for individual findings, import paths and error locations. When a selected replacement needs `nodejs_compat`, the CLI says so and the JSON and `onFinding` reports include `requiresNodeCompat: true`.
+
+With Node.js compatibility disabled, the CLI rejects static ES imports of unavailable Node built-ins. A CommonJS `require()` or dynamic `import()` fails only when called, so a dependency can catch the error and load a JavaScript fallback. An unconditional call still fails at runtime.
 
 ### Add replacement dependencies
 

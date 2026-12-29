@@ -33,6 +33,8 @@ export interface Finding {
   action: 'replace' | 'unsupported' | 'skip';
   reason: string;
   replacement?: string;
+  /** The selected implementation requires the Worker's nodejs_compat flag. */
+  requiresNodeCompat?: true;
 }
 
 export const unsupported = new Map([
@@ -265,7 +267,8 @@ export function createResolver(options: Options = {}) {
   for (const name of options.exclude ?? []) names.delete(name);
   const has = (source: string) => names.has(source);
 
-  function notify(finding: Finding) {
+  function notify(finding: Finding, requiresNodeCompat = false) {
+    if (requiresNodeCompat) finding.requiresNodeCompat = true;
     const { action, source, version, importer, reason } = finding;
     options.onFinding?.(finding);
     if (action === 'unsupported' && options.mode === 'strict') {
@@ -305,7 +308,8 @@ export function createResolver(options: Options = {}) {
     }
     const result = rewriteSource(source, version, entry, file, code);
     if (result === code) return;
-    if (notify({ ...context, action: 'replace', reason: rule.reason })) return result;
+    if (notify({ ...context, action: 'replace', reason: rule.reason }, rule.needsNode))
+      return result;
   }
 
   function decide(
@@ -317,9 +321,14 @@ export function createResolver(options: Options = {}) {
     dependencies?: enhancedResolve.ResolveContext,
   ) {
     const version = pkg?.version ?? 'unknown';
-    function report(action: Finding['action'], reason: string, replacement?: string) {
+    function report(
+      action: Finding['action'],
+      reason: string,
+      replacement?: string,
+      requiresNodeCompat?: boolean,
+    ) {
       const finding = { source, importer, resolved, version, action, reason, replacement };
-      return notify(finding) ? replacement : undefined;
+      return notify(finding, requiresNodeCompat) ? replacement : undefined;
     }
 
     const override = overrides.get(source);
@@ -392,7 +401,7 @@ export function createResolver(options: Options = {}) {
       return report('unsupported', 'Expected fallback is missing: ' + rule.replacement);
     }
     dependencies?.fileDependencies?.add(target);
-    return report('replace', rule.reason, target);
+    return report('replace', rule.reason, target, rule.needsBuffer || rule.needsStream);
   }
 
   // null means the host failed to resolve this import under Worker conditions.

@@ -18,13 +18,13 @@ function project(t) {
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, content);
   }
-  function run(status, ...args) {
+  function exec(status, ...args) {
     const result = spawnSync(process.execPath, [cli, ...args], { cwd: root, encoding: 'utf8' });
     assert.ifError(result.error);
     assert.equal(result.status, status, result.stderr + result.stdout);
-    return result.stdout;
+    return result;
   }
-  return { root, add, run };
+  return { root, add, exec, run: (...args) => exec(...args).stdout };
 }
 
 test('check follows transitive imports without executing the app or writing files', (t) => {
@@ -38,12 +38,48 @@ test('check follows transitive imports without executing the app or writing file
   const row = report.findings.find((f) => f.source === 'fast-crc32c');
   assert.equal(row.action, 'replace');
   assert.equal(row.version, '2.0.0');
+  assert.equal(row.requiresNodeCompat, true);
   assert.deepEqual(
     row.trail.map((path) => path.split(sep).join('/')),
     ['src/index.ts', 'src/route.ts', 'node_modules/consumer/index.js'],
   );
   assert.equal(existsSync(join(root, '.phinbel-check')), false);
-  assert.match(run(0, 'check'), /would replace.*fast-crc32c/);
+  assert.match(run(0, 'check'), /would replace.*fast-crc32c[\s\S]*Requires nodejs_compat/);
+});
+
+test('--no-node-compat overrides config for check and build without watch warnings', (t) => {
+  const { root, add, run } = project(t);
+  add('index.js', "import '@chainsafe/fast-crc32c'");
+  add('phinbel.json', '{"nodeCompat":true}');
+  for (const args of [['check'], ['build', 'index.js', '-o', 'out.mjs']]) {
+    const report = JSON.parse(run(1, ...args, '--strict', '--no-node-compat', '--json'));
+    assert.equal(report.findings[0].action, 'unsupported');
+    assert.match(report.findings[0].reason, /nodejs_compat/);
+    assert.deepEqual(report.warnings, []);
+  }
+  assert.equal(existsSync(join(root, 'out.mjs')), false);
+  run(2, 'add', '--no-node-compat', '--dry-run');
+});
+
+test('CLI groups duplicate advice while JSON retains every file and error', (t) => {
+  const { add, exec, run } = project(t);
+  add('index.js', "import Sftp from 'ssh2-sftp-client'; export default Sftp");
+  const check = ['check', '--strict'];
+  const success = JSON.parse(run(0, ...check, '--json'));
+  const edits = success.findings.filter((row) => row.source === 'ssh2');
+  assert.ok(edits.length > 1);
+  assert.ok(edits.every((row) => row.requiresNodeCompat && !row.replacement));
+  const plain = [...check, '--no-node-compat'];
+  const { stdout, stderr } = exec(1, ...plain);
+  assert.equal(stdout.match(/SSH needs/g)?.length, 1);
+  assert.match(stdout, /ssh2-sftp-client@/);
+  assert.match(stdout, /ssh2@.*findings/);
+  assert.match(stdout, /--json/);
+  assert.equal(stderr.match(/node:fs/g)?.length, 1);
+  assert.match(stderr, /enable nodejs_compat and set nodeCompat to true.*--no-node-compat/i);
+  const json = JSON.parse(run(1, ...plain, '--json'));
+  assert.equal(json.findings.filter((row) => row.source === 'ssh2').length, edits.length);
+  assert.ok(json.errors.filter((message) => message.includes('node:fs')).length > 1);
 });
 
 test('build applies replacements, workerd exports and CommonJS builtin imports', async (t) => {
