@@ -50,6 +50,8 @@ The root export still exposes `phinbel.vite()` and the other unplugin factories.
 
 Vite applies Phinbel to server builds. With the Cloudflare plugin on Vite 8, `pnpm exec vite dev` also applies the rules when Rolldown pre-bundles dependencies for a server environment with the `workerd` condition. Client bundles and dependencies excluded from pre-bundling stay under Vite's control. Use `environments` to limit Phinbel to specific server environments. Restart the dev server after editing Phinbel configuration.
 
+If Vite skips a linked workspace package, add its name to `environments.ssr.optimizeDeps.include` in the Vite config. Replace `ssr` with the Worker environment name if you changed it.
+
 To test the production bundle, run `pnpm exec vite build` followed by `pnpm exec vite preview` and request a route that uses the dependency.
 
 Configure the bundler to include dependencies and the `workerd` export condition. The [integration tests](test/bundlers.test.mjs) include complete build options for each host. A package already marked external cannot be inspected through its imports.

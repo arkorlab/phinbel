@@ -76,6 +76,7 @@ test('CLI groups duplicate advice while JSON retains every file and error', (t) 
   assert.match(stdout, /ssh2@.*findings/);
   assert.match(stdout, /--json/);
   assert.equal(stderr.match(/node:fs/g)?.length, 1);
+  assert.match(stderr, /enable nodejs_compat and set nodeCompat to true.*--no-node-compat/i);
   const json = JSON.parse(run(1, ...plain, '--json'));
   assert.equal(json.findings.filter((row) => row.source === 'ssh2').length, edits.length);
   assert.ok(json.errors.filter((message) => message.includes('node:fs')).length > 1);

@@ -53,8 +53,10 @@ function optimizerPlugins(options: Options): RolldownPlugin[] {
   return [
     {
       name: 'phinbel:entries:' + key,
-      async resolveId(id, importer) {
-        if (importer || !isAbsolute(id) || !/[/\\]node_modules[/\\]/.test(id)) return;
+      async resolveId(id, importer, { isEntry }) {
+        // Linked packages can resolve outside node_modules. resolveEntry checks
+        // the manifest and the selected file before applying a rule.
+        if (!isEntry || importer || !isAbsolute(id)) return;
         const original = await this.resolve(id, undefined, { skipSelf: true });
         if (!original || original.external || original.id !== id) return;
         return resolver.resolveEntry(id, 'import');

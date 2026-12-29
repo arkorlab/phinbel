@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
@@ -12,13 +12,20 @@ import { createBuilder, createServer, resolveConfig } from 'vite';
 
 import { config, request } from './workerd.mjs';
 
-test('Cloudflare Vite dev optimizes direct and transitive packages before the first request', async (t) => {
+test('Cloudflare Vite dev optimizes direct, linked and transitive packages before the first request', async (t) => {
   const root = await mkdtemp(join(import.meta.dirname, 'worker-dev-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const dir = join(root, 'node_modules/consumer');
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, 'package.json'), '{"name":"consumer","main":"index.cjs"}');
   await writeFile(join(dir, 'index.cjs'), "module.exports = require('@chainsafe/fast-crc32c')");
+  // Vite resolves workspace links to paths outside node_modules.
+  const linked = join(root, 'packages/fast-crc32c');
+  await cp(join(import.meta.dirname, '../node_modules/fast-crc32c'), linked, {
+    recursive: true,
+    dereference: true,
+  });
+  await symlink(linked, join(root, 'node_modules/fast-crc32c'), 'junction');
   await writeFile(
     join(root, 'cloudflare.config.ts'),
     'export default ' + JSON.stringify({ worker: { ...config, entrypoint: 'worker.js' } }),
@@ -27,11 +34,13 @@ test('Cloudflare Vite dev optimizes direct and transitive packages before the fi
     join(root, 'worker.js'),
     `
     import crc from 'consumer'
+    import linked from 'fast-crc32c'
     import {crc32} from 'crc-native'
     import {Client} from '@upstash/qstash'
     export default {fetch() {
       const bytes = Buffer.from('123456789')
-      return Response.json([crc.calculate(bytes).toString(16), crc32(bytes).toString(16),
+      return Response.json([crc.calculate(bytes).toString(16), linked.calculate(bytes).toString(16),
+        crc32(bytes).toString(16),
         typeof new Client({token:'fixture'}).publishJSON])
     }}
   `,
@@ -39,9 +48,11 @@ test('Cloudflare Vite dev optimizes direct and transitive packages before the fi
   const found = new Set();
   const server = await createServer({
     root,
+    cacheDir: join(root, '.vite'),
     configFile: false,
     logLevel: 'error',
     server: { host: '127.0.0.1', port: 0 },
+    environments: { ssr: { optimizeDeps: { include: ['fast-crc32c'] } } },
     plugins: [
       phinbel.vite({ onFinding: (row) => found.add(row.source) }),
       cloudflare({ inspectorPort: false, persistState: false, types: { generate: false } }),
@@ -51,8 +62,13 @@ test('Cloudflare Vite dev optimizes direct and transitive packages before the fi
   await server.listen();
   const response = await fetch(server.resolvedUrls.local[0]);
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), ['e3069283', 'cbf43926', 'function']);
-  assert.deepEqual([...found].sort(), ['@chainsafe/fast-crc32c', '@upstash/qstash', 'crc-native']);
+  assert.deepEqual(await response.json(), ['e3069283', 'e3069283', 'cbf43926', 'function']);
+  assert.deepEqual([...found].sort(), [
+    '@chainsafe/fast-crc32c',
+    '@upstash/qstash',
+    'crc-native',
+    'fast-crc32c',
+  ]);
 });
 
 test('Vite dev limits optimization to selected Worker servers and keys the cache by config', async () => {

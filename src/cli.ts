@@ -43,6 +43,9 @@ function defaultEntry() {
   throw new Error('No default entry found. Pass a file, e.g. phinbel check src/worker.ts');
 }
 
+const nodeCompatAdvice =
+  'Use browser shims or enable nodejs_compat and set nodeCompat to true (omit --no-node-compat).';
+
 // An external require() in an ES module becomes a dynamic require shim that
 // cannot run on Workers. Bridge static CommonJS calls with a real ESM import.
 const workerBuiltins = (nodeCompat = true): Plugin => ({
@@ -50,7 +53,7 @@ const workerBuiltins = (nodeCompat = true): Plugin => ({
   setup(ctx) {
     const probe = Symbol('phinbel-browser-resolution');
     const unavailable = (id: string) =>
-      `${id} is unavailable with nodeCompat: false. Enable nodejs_compat and set nodeCompat to true, or use a browser shim.`;
+      `${id} is unavailable with nodeCompat: false. ${nodeCompatAdvice}`;
     ctx.onResolve({ filter: /^[a-z_]/ }, async ({ path, pluginData, ...context }) => {
       if (pluginData === probe) return;
       let id = path;
@@ -152,7 +155,7 @@ function formatErrors(messages: Message[], json = false) {
   });
   if (messages.length - other.length < 2) return format(messages, 'error');
   return [
-    `Unavailable with nodeCompat: false — ${[...unavailable].sort().join(', ')}. Use browser shims or enable nodejs_compat. Run with --json for locations.`,
+    `Unavailable with nodeCompat: false — ${[...unavailable].sort().join(', ')}. ${nodeCompatAdvice} Run with --json for locations.`,
     ...format(other, 'error'),
   ];
 }

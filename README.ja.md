@@ -165,6 +165,8 @@ export default defineConfig({
 
 Vite ではサーバー向けのビルドに適用します。Vite 8 と Cloudflare プラグインの組み合わせでは、`pnpm exec vite dev` でも `workerd` 条件を持つサーバー環境で Rolldown が依存関係を事前にバンドルするときにルールを適用します。ブラウザー向けの処理と、事前バンドルから除外した依存関係の開発時の処理は Vite に委ねます。`environments` で対象のサーバー環境を絞れます。Phinbel の設定を変更したら開発サーバーを再起動してください。
 
+ワークスペースからリンクしたパッケージを Vite が事前バンドルしない場合は、Vite 設定の `environments.ssr.optimizeDeps.include` にパッケージ名を追加してください。Worker の環境名を変更している場合は、`ssr` をその名前に置き換えます。
+
 本番用のビルド結果を確認するには `pnpm exec vite build`、`pnpm exec vite preview` の順に実行し、対象の依存関係を使うルートにリクエストを送ってください。
 
 ## Next.js と Upwind
