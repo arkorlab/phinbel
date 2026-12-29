@@ -4,6 +4,7 @@ import { join, relative, sep } from 'node:path';
 import type { Compiler } from '@rspack/core';
 
 import { createResolver, type Options } from './core.js';
+import { getRegistry } from './registry.js';
 
 type Resolver = ReturnType<typeof createResolver>;
 type Category = 'esm' | 'commonjs';
@@ -14,20 +15,27 @@ const privateId = (source: string) => '\0phinbel/' + source + '/';
 // native resolver can distinguish two edges for the same (issuer, request).
 // Give it exact aliases for a private request, not for the public package name,
 // so probes, other plugins and unrelated subpaths still see the original.
-function installOverrides(
-  compiler: Compiler,
-  resolver: Resolver,
-  options: Options,
-  sources: Set<string>,
-) {
+export function applyRspack(compiler: Compiler, resolver: Resolver, options: Options) {
+  const { rules, unsupported } = getRegistry(options.registry);
+  const sources = new Set(
+    [
+      ...Object.keys(options.overrides ?? {}),
+      ...rules.map((rule) => rule.name),
+      ...Object.keys(unsupported),
+    ].filter(resolver.has),
+  );
+  if (!sources.size) return;
+
   const routes = new Map<string, Category | 'both'>();
   // The native alias table is frozen on the first build. Point it to
   // virtual package directories so each live lookup can select a new file
   // before Rspack applies its loader and parser rules.
   const virtual = new compiler.rspack.experiments.VirtualModulesPlugin({});
   const current = new Map<string, string>();
+  // Alias paths resolve from the issuer. A nested dependency can select a
+  // different installed copy of the same package for the same category.
   const directory = (category: Category, source: string) =>
-    join(compiler.context, '.phinbel', encodeURIComponent(source), category);
+    './.phinbel/' + encodeURIComponent(source) + '/' + category;
   if (options.mode !== 'audit') {
     virtual.apply(compiler);
     const byDependency = (compiler.options.resolve.byDependency ??= {});
@@ -97,7 +105,7 @@ function installOverrides(
       });
       if (original === false) return;
       const kind = dependencyType === 'commonjs' ? 'require' : 'import';
-      const dir = directory(dependencyType, request);
+      const dir = join(context, directory(dependencyType, request));
       const filename = join(dir, 'package.json');
       const paths = new Set<string>();
       inputs.set(filename, paths);
@@ -134,28 +142,6 @@ function installOverrides(
       const { issuer, issuerLayer } = data.contextInfo;
       const route = routes.get(key(issuer, issuerLayer, data.request));
       if (route) data.request = privateId(data.request) + route;
-    });
-  });
-}
-
-export function applyRspack(compiler: Compiler, resolver: Resolver, options: Options) {
-  const sources = new Set(Object.keys(options.overrides ?? {}).filter(resolver.has));
-  if (sources.size) installOverrides(compiler, resolver, options, sources);
-  compiler.hooks.normalModuleFactory.tap(name, (factory) => {
-    // Automatic rules switch only between sibling CommonJS files. Match the
-    // file Rspack actually selected, keeping per-category aliases intact.
-    factory.hooks.afterResolve.tap(name, ({ request, contextInfo, createData }) => {
-      const importer = contextInfo.issuer;
-      if (!importer || !createData || sources.has(request) || !resolver.has(request)) return;
-      const file = createData.resource.replaceAll('\u200b#', '#');
-      const target = resolver.resolve(request, importer, file);
-      if (!target) return;
-      const resource = target.replaceAll('#', '\u200b#');
-      // Retain any inline loader prefixes on both requests.
-      const redirect = (value: string) => value.slice(0, -createData.resource.length) + resource;
-      createData.request = redirect(createData.request);
-      createData.userRequest = redirect(createData.userRequest);
-      createData.resource = resource;
     });
   });
 }

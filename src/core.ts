@@ -1,11 +1,17 @@
 import fs, { readFileSync, statSync } from 'node:fs';
 import { createRequire, isBuiltin } from 'node:module';
-import { basename, dirname, isAbsolute, join, relative, resolve as absolute } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve as absolute, sep } from 'node:path';
 
 import enhancedResolve from 'enhanced-resolve';
 
+import { getRegistry, type CompatibilityRegistry } from './registry.js';
+
+export { rules, unsupported } from './registry.js';
+
 export interface Options {
   mode?: 'safe' | 'strict' | 'audit';
+  /** Replace all built-in compatibility checks, or disable them with false. */
+  registry?: CompatibilityRegistry | false;
   /** Resolve explicit replacement modules from here. Defaults to the working directory. */
   root?: string;
   /** Exact import specifiers that must remain untouched. */
@@ -30,39 +36,6 @@ export interface Finding {
   replacement?: string;
 }
 
-export const rules = [
-  {
-    name: 'fast-crc32c',
-    version: '2.0.0',
-    entry: 'loader.js',
-    replacement: 'impls/js_crc32c.js',
-    needsBuffer: true,
-    reason: 'Select the JS implementation before the loader computes a dynamic require.',
-  },
-  {
-    name: 'bufferutil',
-    version: '4.3.0',
-    entry: 'index.js',
-    replacement: 'fallback.js',
-    needsBuffer: false,
-    reason: 'Use the JS mask and unmask functions without loading a native addon.',
-  },
-  {
-    name: 'utf-8-validate',
-    version: '6.2.0',
-    entry: 'index.js',
-    replacement: 'fallback.js',
-    needsBuffer: false,
-    reason: 'Select the bundled JS UTF-8 validator instead of loading a native addon.',
-  },
-] as const;
-
-export const unsupported = new Map([
-  ['better-sqlite3', 'This SQLite driver loads a native Node.js addon.'],
-  ['bcrypt', 'Native bcrypt needs a Node.js addon. Review an explicit JS adapter.'],
-  ['sharp', 'Native sharp requires libvips. Review a Workers-specific image adapter.'],
-]);
-
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -73,6 +46,7 @@ function text(value: unknown): value is string {
 
 const keys = new Set([
   'mode',
+  'registry',
   'root',
   'exclude',
   'overrides',
@@ -80,7 +54,8 @@ const keys = new Set([
   'environments',
   'onFinding',
 ]);
-export function validateOptions(value: unknown): asserts value is Options {
+
+function validateAndGetRegistry(value: unknown) {
   if (!record(value)) throw new TypeError('Phinbel options must be an object');
   for (const key of Object.keys(value)) {
     if (!keys.has(key)) throw new TypeError('Unknown Phinbel option: ' + key);
@@ -110,6 +85,11 @@ export function validateOptions(value: unknown): asserts value is Options {
         throw new TypeError('Invalid overrides entry for ' + key);
     }
   }
+  return getRegistry(value.registry as Options['registry']);
+}
+
+export function validateOptions(value: unknown): asserts value is Options {
+  validateAndGetRegistry(value);
 }
 
 // Hosts may pass a virtual ID or append a query. A literal # or ? can also
@@ -275,7 +255,8 @@ function lookup(source: string, importer: string) {
 }
 
 export function createResolver(options: Options = {}) {
-  validateOptions(options);
+  const { rules, unsupported: reasons } = validateAndGetRegistry(options);
+  const unsupported = new Map(Object.entries(reasons));
   const root = absolute(options.root ?? process.cwd());
   const overrides = new Map(Object.entries(options.overrides ?? {}));
   const names = new Set([
@@ -341,9 +322,11 @@ export function createResolver(options: Options = {}) {
     if (!resolved || !pkg || source !== pkg.name) return;
     const reason = unsupported.get(source);
     if (reason) return report('unsupported', reason);
-    const rule = rules.find((rule) => rule.name === source && rule.version === version);
-    if (!rule) return report('skip', 'No verified rule for this version.');
-    if (relative(pkg.dir, resolved) !== rule.entry) return;
+    const candidates = rules.filter((rule) => rule.name === source && rule.version === version);
+    if (!candidates.length) return report('skip', 'No verified rule for this version.');
+    const entry = relative(pkg.dir, resolved).split(sep).join('/');
+    const rule = candidates.find((rule) => rule.entry === entry);
+    if (!rule) return;
     if (rule.needsBuffer && options.nodeCompat === false) {
       return report(
         'unsupported',
@@ -388,7 +371,7 @@ export function createResolver(options: Options = {}) {
     context: EntryContext,
   ): string | undefined | Promise<string | undefined>;
   function resolveEntry(file: string, kind?: EntryKind, context: EntryContext = {}) {
-    if (!fileId(file)) return;
+    if (!names.size || !fileId(file)) return;
     const pkg = packageAt(file, context.dependencies);
     if (!pkg || !has(pkg.source)) return;
     const select = () => {

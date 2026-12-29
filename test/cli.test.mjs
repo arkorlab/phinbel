@@ -168,6 +168,73 @@ test('config overrides work for nested imports and can be selected explicitly', 
   assert.equal((await import(pathToFileURL(join(root, 'out.mjs')))).default, 'new');
 });
 
+test('--registry selects a JSON registry for transitive check, build and add', async (t) => {
+  const { root, add, run } = project(t);
+  add('package.json', '{"name":"app"}');
+  add('index.js', "export {default} from 'consumer'");
+  add('node_modules/consumer/package.json', '{"name":"consumer","main":"index.cjs"}');
+  add('node_modules/consumer/index.cjs', "module.exports = require('legacy')");
+  add('node_modules/legacy/package.json', '{"name":"legacy","version":"1.0.0","main":"index.cjs"}');
+  add('node_modules/legacy/index.cjs', "module.exports = 'original'");
+  add('node_modules/legacy/dist/worker.cjs', "module.exports = 'worker'");
+  add('phinbel.json', '{"registry":{"unsupported":{"legacy":"Unsupported in this project"}}}');
+  add(
+    'rules/team.json',
+    JSON.stringify({
+      rules: [
+        {
+          name: 'legacy',
+          version: '1.0.0',
+          entry: 'index.cjs',
+          replacement: 'dist/worker.cjs',
+          reason: 'Use the Worker implementation',
+        },
+      ],
+    }),
+  );
+
+  const projectReport = JSON.parse(run(1, 'check', '--strict', '--json'));
+  assert.equal(projectReport.findings[0].reason, 'Unsupported in this project');
+  const flags = ['--registry', 'rules/team.json', '--json'];
+  const report = JSON.parse(run(0, 'check', '--strict', ...flags));
+  assert.equal(report.findings[0].action, 'replace');
+  assert.equal(report.findings[0].reason, 'Use the Worker implementation');
+  run(0, 'build', 'index.js', '-o', 'worker.mjs', '--strict', ...flags);
+  assert.equal((await import(pathToFileURL(join(root, 'worker.mjs')))).default, 'worker');
+  assert.deepEqual(JSON.parse(run(0, 'add', '--dry-run', ...flags)).packages, []);
+});
+
+test('--registry none disables built-ins and default re-enables them over project config', (t) => {
+  const { add, run } = project(t);
+  add('index.js', "import 'bcrypt'");
+  add('node_modules/bcrypt/package.json', '{"name":"bcrypt","version":"6.0.0","main":"index.cjs"}');
+  add('node_modules/bcrypt/index.cjs', 'module.exports = {}');
+  const args = ['check', '--strict', '--json'];
+  assert.deepEqual(JSON.parse(run(0, ...args, '--registry', 'none')).findings, []);
+  add('phinbel.json', '{"registry":false}');
+  assert.deepEqual(JSON.parse(run(0, ...args)).findings, []);
+  const report = JSON.parse(run(1, ...args, '--registry', 'default'));
+  assert.equal(report.findings[0].action, 'unsupported');
+});
+
+test('registry file errors identify the path in JSON and prevent commands from running', (t) => {
+  const { root, add, run } = project(t);
+  add('index.js', 'export default 1');
+  add('bad.json', '{');
+  add('flags.json', 'false');
+  add('rules.json', '{"rules":[{}]}');
+  for (const [args, file] of [
+    [['check'], 'missing.json'],
+    [['check'], 'flags.json'],
+    [['build', 'index.js', '-o', 'out.mjs'], 'rules.json'],
+    [['add'], 'bad.json'],
+  ]) {
+    const { errors } = JSON.parse(run(2, ...args, '--registry', file, '--json'));
+    assert.ok(errors[0].includes('Invalid registry ' + join(root, file)), errors[0]);
+  }
+  assert.equal(existsSync(join(root, 'out.mjs')), false);
+});
+
 test('CLI reports usage, config and build errors with distinct exit statuses', (t) => {
   const { add, run } = project(t);
   assert.match(run(0, '--help'), /phinbel check/);

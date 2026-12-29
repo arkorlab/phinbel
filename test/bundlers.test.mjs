@@ -272,11 +272,20 @@ test('bundler subpaths expose the same no-argument default and named factory', a
   }
 });
 
-test('no-argument factories load phinbel.config.ts from the host project', async (t) => {
+test('no-argument factories load overrides and a replacement registry from phinbel.config.ts', async (t) => {
   const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const entry = join(root, 'worker.mjs');
-  await writeFile(entry, "import value from 'legacy'; globalThis.result = value");
+  await writeFile(
+    entry,
+    `
+    import value from 'legacy'
+    import root from 'fast-crc32c'
+    import a from 'consumer-a'
+    import b from 'consumer-b'
+    globalThis.result = [value, root, a, b]
+  `,
+  );
   await install(
     root,
     'legacy',
@@ -284,9 +293,45 @@ test('no-argument factories load phinbel.config.ts from the host project', async
     { 'index.mjs': "export default 'original'" },
   );
   await writeFile(join(root, 'worker-impl.mjs'), "export default 'worker'");
+  // The custom registry replaces the built-in v2 rule. Each nested v3
+  // copy must load its own ESM fallback, including its relative imports.
+  await install(
+    root,
+    'fast-crc32c',
+    { version: '2.0.0', type: 'module', main: 'loader.js' },
+    { 'loader.js': "export default 'original v2'" },
+  );
+  for (const name of ['consumer-a', 'consumer-b']) {
+    const consumer = await install(
+      root,
+      name,
+      { main: 'index.mjs' },
+      { 'index.mjs': "export { default } from 'fast-crc32c'" },
+    );
+    await install(
+      consumer,
+      'fast-crc32c',
+      { version: '3.0.0', main: 'loader.cjs' },
+      {
+        'loader.cjs': "module.exports = 'original v3'",
+        'impls/worker.mjs': "export { default } from './checksum.mjs'",
+        'impls/checksum.mjs': `export default '${name} v3'`,
+      },
+    );
+  }
   await writeFile(
     join(root, 'phinbel.config.ts'),
-    "const target: string = './worker-impl.mjs'; export default { overrides: { legacy: target } }",
+    `
+    import { defineRegistry } from 'phinbel/registry'
+    const target: string = './worker-impl.mjs'
+    const registry = defineRegistry({
+      rules: [{
+        name: 'fast-crc32c', version: '3.0.0', entry: 'loader.cjs',
+        replacement: 'impls/worker.mjs', reason: 'Use the portable checksum',
+      }],
+    })
+    export default { overrides: { legacy: target }, registry }
+  `,
   );
   for (const [name, build] of Object.entries(builds)) {
     await t.test(name, async () => {
@@ -295,7 +340,12 @@ test('no-argument factories load phinbel.config.ts from the host project', async
         if (name === 'rollup' || name === 'rolldown') process.chdir(root);
         const context = {};
         runInNewContext(await build(entry), context);
-        assert.equal(context.result, 'worker');
+        assert.deepEqual(Array.from(context.result), [
+          'worker',
+          'original v2',
+          'consumer-a v3',
+          'consumer-b v3',
+        ]);
       } finally {
         process.chdir(cwd);
       }

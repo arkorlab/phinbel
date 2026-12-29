@@ -8,12 +8,13 @@ import { build, formatMessagesSync, type Message, type Metafile, type Plugin } f
 
 import { loadOptions } from './config.js';
 import type { Finding } from './core.js';
+import { defaultRegistry, defineRegistry } from './registry.js';
 
 const help = `Phinbel for Cloudflare Workers
 
-  phinbel check [entry] [--strict] [--json] [--config file]
-  phinbel build <entry> --outfile <file> [--strict] [--json] [--config file]
-  phinbel add [--dry-run] [--package-manager name] [--json] [--config file]
+  phinbel check [entry] [--strict] [options]
+  phinbel build <entry> --outfile <file> [--strict] [options]
+  phinbel add [--dry-run] [--package-manager name] [options]
 
 check   Trace reachable imports with esbuild without executing or writing the app.
         Defaults to src/index or index (.ts, .js, .mts, .mjs, .tsx, .jsx, .cts, .cjs).
@@ -22,6 +23,8 @@ add     Save packages needed by configured replacements in dependencies.
 
   -o, --outfile <file>   Output file for build
   -c, --config <file>    Config file (defaults to phinbel.config.ts or phinbel.json)
+      --registry <value> Override the compatibility registry for this command.
+                         Use a JSON file path, default (built-in) or none (disabled).
       --strict           Fail on known unsupported dependencies
       --dry-run          Preview add without running the package manager
       --package-manager  Override detection for add (pnpm, npm, yarn or bun)
@@ -137,6 +140,17 @@ function message(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
+function readRegistry(value: string) {
+  if (value === 'default') return defaultRegistry;
+  if (value === 'none') return false;
+  const path = resolve(value);
+  try {
+    return defineRegistry(JSON.parse(readFileSync(path, 'utf8')));
+  } catch (error) {
+    throw new Error('Invalid registry ' + path + ': ' + message(error));
+  }
+}
+
 function format(messages: Message[], kind: 'error' | 'warning') {
   return formatMessagesSync(messages, { kind, color: false }).map((text) => text.trim());
 }
@@ -146,6 +160,7 @@ async function main() {
     allowPositionals: true,
     options: {
       config: { type: 'string', short: 'c' },
+      registry: { type: 'string' },
       outfile: { type: 'string', short: 'o' },
       strict: { type: 'boolean' },
       'dry-run': { type: 'boolean' },
@@ -162,13 +177,18 @@ async function main() {
   if (values.help || process.argv.length === 2) return console.log(help);
 
   const [command, input] = positionals;
+  const options = () =>
+    loadOptions({
+      configFile: values.config,
+      ...(values.registry === undefined ? {} : { registry: readRegistry(values.registry) }),
+    });
   if (command === 'add') {
     if (input !== undefined || values.strict || values.outfile !== undefined) {
       throw new Error('add does not accept an entry, --strict or --outfile');
     }
     const { addReplacements } = await import('./add.js');
     const report = await addReplacements(
-      loadOptions({ configFile: values.config }),
+      options(),
       values['dry-run'] ?? false,
       values['package-manager'],
     );
@@ -195,7 +215,7 @@ async function main() {
   if (checking && outfile !== undefined) throw new Error('--outfile is only valid for build');
   if (!checking && (!input || !outfile)) throw new Error('build requires an entry and --outfile');
   const entry = input || defaultEntry();
-  const config = loadOptions({ configFile: values.config });
+  const config = options();
   const mode = values.strict ? 'strict' : (config.mode ?? 'safe');
   const findings: Finding[] = [];
   let parents: Parents = new Map();

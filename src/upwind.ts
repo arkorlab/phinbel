@@ -6,16 +6,25 @@ import type { UpwindPlugin } from '@stayingupwind/adapter';
 import { createWebpackPlugin } from 'unplugin';
 
 import { loadOptions } from './config.js';
-import { createResolver, rules, unsupported, validateOptions, type Options } from './core.js';
+import { createResolver, validateOptions, type Options } from './core.js';
 import { isClientEntry } from './next-boundary.js';
+import { getRegistry } from './registry.js';
 import { webpackHooks } from './webpack.js';
 
 type NextBuildConfig = Parameters<NonNullable<UpwindPlugin['modifyConfig']>>[0];
-export type UpwindOptions = Pick<Options, 'root' | 'mode' | 'nodeCompat' | 'exclude' | 'overrides'>;
+type ActiveRegistry = ReturnType<typeof getRegistry>;
+export type UpwindOptions = Pick<
+  Options,
+  'root' | 'mode' | 'nodeCompat' | 'exclude' | 'overrides' | 'registry'
+>;
 
 // Next externalizes some packages, including bcrypt and sharp, by default.
 // An external does not pass through either the loader or the webpack resolver.
-function bundleCandidates(config: NextBuildConfig, options: UpwindOptions) {
+function bundleCandidates(
+  config: NextBuildConfig,
+  options: UpwindOptions,
+  { rules }: ActiveRegistry,
+) {
   if (options.mode === 'audit') return;
   const external = new Set(config.serverExternalPackages);
   const targets = new Set(config.transpilePackages);
@@ -38,7 +47,11 @@ function bundleCandidates(config: NextBuildConfig, options: UpwindOptions) {
   config.transpilePackages = [...targets];
 }
 
-function installTurbopack(config: NextBuildConfig, options: UpwindOptions) {
+function installTurbopack(
+  config: NextBuildConfig,
+  options: UpwindOptions,
+  { rules, unsupported }: ActiveRegistry,
+) {
   // Turbopack cannot run unplugin's resolveId. Use the file it actually
   // selected, preserving package versions and conditional exports.
   const resolveExtensions = config.turbopack?.resolveExtensions;
@@ -52,7 +65,7 @@ function installTurbopack(config: NextBuildConfig, options: UpwindOptions) {
       },
     },
   ];
-  const packages = new Set([...unsupported.keys(), ...Object.keys(options.overrides ?? {})]);
+  const packages = new Set([...Object.keys(unsupported), ...Object.keys(options.overrides ?? {})]);
   const entries = new Set<string>();
   for (const name of packages) {
     if (options.exclude?.includes(name)) continue;
@@ -104,11 +117,27 @@ export function phinbel(options: UpwindOptions = {}): UpwindPlugin {
         nodeCompat,
         exclude,
         overrides,
+        registry,
       } = loadOptions(options, projectDir);
-      const settings = { root, mode, nodeCompat, exclude, overrides };
-      bundleCandidates(config, settings);
+      const active = getRegistry(registry);
+      if (
+        !active.rules.length &&
+        !Object.keys(active.unsupported).length &&
+        !Object.keys(overrides ?? {}).some((name) => !exclude?.includes(name))
+      )
+        return;
+      // Both compilers must use the same snapshot as the generated filters.
+      const settings: UpwindOptions = {
+        root,
+        mode,
+        nodeCompat,
+        exclude,
+        overrides,
+        registry: registry && active,
+      };
+      bundleCandidates(config, settings, active);
       if (process.env.TURBOPACK) {
-        installTurbopack(config, settings);
+        installTurbopack(config, settings, active);
       } else {
         const previous = config.webpack;
         config.webpack = function (base, ctx) {

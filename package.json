@@ -25,6 +25,7 @@
     ".": "./dist/index.js",
     "./config": "./dist/config.js",
     "./core": "./dist/core.js",
+    "./registry": "./dist/registry.js",
     "./esbuild": "./dist/bundlers/esbuild.js",
     "./rollup": "./dist/bundlers/rollup.js",
     "./rolldown": "./dist/bundlers/rolldown.js",

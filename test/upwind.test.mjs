@@ -7,6 +7,7 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
+import { defaultRegistry } from 'phinbel/registry';
 import phinbel, { phinbel as namedPlugin } from 'phinbel/upwind';
 
 import { createAdapter, upwindRoot } from './upwind-host.mjs';
@@ -121,6 +122,84 @@ const esmOverrides = {
   redis: './worker.mjs',
 };
 const turboGlob = (source) => `**/node_modules/${source}/**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx}`;
+
+const driverRule = {
+  name: 'custom-driver',
+  version: '1.0.0',
+  entry: 'native.cjs',
+  replacement: 'worker.cjs',
+  reason: 'Use the portable driver.',
+};
+
+async function driverFixture(root) {
+  const driver = join(root, 'node_modules/custom-driver');
+  await mkdir(driver, { recursive: true });
+  await writeFile(
+    join(driver, 'package.json'),
+    JSON.stringify({ name: 'custom-driver', version: '1.0.0', main: 'native.cjs' }),
+  );
+  await writeFile(join(driver, 'native.cjs'), "throw new Error('Native driver loaded')");
+  await writeFile(join(driver, 'worker.cjs'), "module.exports = 'portable'");
+  return join(driver, 'native.cjs');
+}
+
+test('Upwind uses the selected registry for transpilation, Turbopack rules and resolution', async (t) => {
+  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1', UPWIND_BUILD_TARGET: '' });
+  const projectDir = await mkdtemp(join(upwindRoot, 'app-'));
+  t.after(() => rm(projectDir, { recursive: true, force: true }));
+  const resourcePath = await driverFixture(projectDir);
+  const registry = { rules: [driverRule], unsupported: { 'custom-addon': 'Needs a shim.' } };
+  await writeFile(
+    join(projectDir, 'phinbel.config.ts'),
+    `export default ${JSON.stringify({ registry })}`,
+  );
+  const run = (options) =>
+    createAdapter({ plugins: [phinbel(options)] }).modifyConfig(
+      { experimental: {}, transpilePackages: ['project-dep'] },
+      { ...context, projectDir },
+    );
+  const selected = await run();
+  assert.deepEqual(selected.transpilePackages, ['project-dep', 'custom-driver']);
+  const entry = '**/node_modules/custom-driver/native.cjs';
+  const rules = selected.turbopack.rules;
+  assert.deepEqual(Object.keys(rules).sort(), [turboGlob('custom-addon'), entry]);
+  const transform = (rule) => {
+    const [loader] = rule.loaders;
+    return require(loader.loader).call(
+      { resourcePath, getOptions: () => loader.options },
+      'original',
+    );
+  };
+  assert.match(transform(rules[entry]), /require\("\.\/worker\.cjs"\)/);
+
+  const strict = await run({
+    mode: 'strict',
+    registry: { unsupported: { 'custom-driver': 'Needs a different driver.' } },
+  });
+  assert.throws(
+    () => transform(strict.turbopack.rules[turboGlob('custom-driver')]),
+    /Needs a different driver/,
+  );
+
+  const disabled = await run({ registry: false });
+  assert.deepEqual(disabled.transpilePackages, ['project-dep']);
+  assert.equal(disabled.turbopack?.rules, undefined);
+  const overrides = { 'custom-driver': './explicit.cjs' };
+  await writeFile(join(projectDir, 'explicit.cjs'), "module.exports = 'explicit'");
+  for (const options of [{ overrides }, { registry: false, overrides }]) {
+    const config = await run(options);
+    const rule = config.turbopack.rules[turboGlob('custom-driver')];
+    assert.match(transform(rule), /explicit\.cjs/);
+    assert.equal(config.turbopack.rules[entry], undefined);
+    if (options.registry === false) {
+      assert.equal(JSON.parse(rule.loaders[0].options.phinbel).registry, false);
+      assert.deepEqual(Object.keys(config.turbopack.rules), [turboGlob('custom-driver')]);
+    }
+  }
+  const excluded = await run({ overrides, exclude: ['custom-driver'] });
+  assert.deepEqual(excluded.transpilePackages, ['project-dep']);
+  assert.deepEqual(Object.keys(excluded.turbopack.rules), [turboGlob('custom-addon')]);
+});
 
 async function esmFixture(root) {
   const typed = join(root, 'node_modules/redis');
@@ -431,6 +510,7 @@ test('overrides undo default externalization and reject explicit conflicts', (t)
 
 test('Upwind and Phinbel preserve the project webpack hook and compose on the server', async (t) => {
   t.mock.property(process, 'env', { ...process.env, TURBOPACK: '', UPWIND_BUILD_TARGET: '' });
+  assert.deepEqual(configure({ registry: false }), {});
   const projectDir = await mkdtemp(join(upwindRoot, 'app-'));
   t.after(() => rm(projectDir, { recursive: true, force: true }));
   const first = {};
@@ -474,14 +554,14 @@ test('the plugin obeys the Upwind target and phase even when the environment dis
   assert.ok(configure().turbopack.rules[glob]);
 });
 
-async function buildNext(t, root, bundler, overrides, config = {}) {
+async function buildNext(t, root, bundler, options, config = {}) {
   const useConfig = bundler === 'turbopack';
   if (useConfig) {
     await writeFile(
       join(root, 'phinbel.config.ts'),
       `
-        const overrides: Record<string, string> = ${JSON.stringify(overrides)}
-        export default { overrides }
+        const options: Record<string, unknown> = ${JSON.stringify(options)}
+        export default options
       `,
     );
   }
@@ -490,7 +570,7 @@ async function buildNext(t, root, bundler, overrides, config = {}) {
     `
       import { createAdapter } from '@stayingupwind/adapter'
       import phinbel from 'phinbel/upwind'
-      export default createAdapter({ plugins: [phinbel(${useConfig ? '' : JSON.stringify({ overrides })})] })
+      export default createAdapter({ plugins: [phinbel(${useConfig ? '' : JSON.stringify(options)})] })
     `,
   );
   await writeFile(
@@ -663,10 +743,13 @@ test(
       root,
       'turbopack',
       {
-        ...clientOverrides,
-        'conditional-dep': 'worker-adapter',
-        'extension-dep': './extension.mjs',
-        'module-dep': './bundled.mjs',
+        registry: false,
+        overrides: {
+          ...clientOverrides,
+          'conditional-dep': 'worker-adapter',
+          'extension-dep': './extension.mjs',
+          'module-dep': './bundled.mjs',
+        },
       },
       {
         cacheComponents: true,
@@ -705,6 +788,7 @@ for (const bundler of ['turbopack', 'webpack']) {
       const root = await mkdtemp(join(upwindRoot, 'app-'));
       t.after(() => rm(root, { recursive: true, force: true }));
       await esmFixture(root);
+      await driverFixture(root);
       const consumer = join(root, 'node_modules/consumer');
       const dep = join(consumer, 'node_modules/fast-crc32c');
       await mkdir(join(dep, 'impls'), { recursive: true });
@@ -714,12 +798,12 @@ for (const bundler of ['turbopack', 'webpack']) {
           name: 'consumer',
           version: '1.0.0',
           main: 'index.js',
-          dependencies: { 'fast-crc32c': '2.0.0', bcrypt: '6.0.0' },
+          dependencies: { 'fast-crc32c': '2.0.0', bcrypt: '6.0.0', 'custom-driver': '1.0.0' },
         }),
       );
       await writeFile(
         join(consumer, 'index.js'),
-        "module.exports = [require('fast-crc32c'), require('bcrypt')]",
+        "module.exports = [require('fast-crc32c'), require('bcrypt'), require('custom-driver')]",
       );
       const external = join(root, 'node_modules/bcrypt');
       await mkdir(external);
@@ -803,7 +887,7 @@ for (const bundler of ['turbopack', 'webpack']) {
       await writeFile(
         join(root, 'app/checksum/route.js'),
         `
-      import pair from 'consumer'
+      import dependencies from 'consumer'
       import server from 'server-dep'
       import extra from 'server-dep/extra'
       import { value } from 'named-dep'
@@ -813,11 +897,15 @@ for (const bundler of ['turbopack', 'webpack']) {
       import { helper } from 'redis/helper'
       export const dynamic = 'force-static'
       export function GET() {
-        return new Response([pair[0].calculate('123456789').toString(16), pair[1], server, value, extra, client, helper, child, invoke()].join(':'))
+        const [crc, password, driver] = dependencies
+        return new Response([crc.calculate('123456789').toString(16), password, driver, server, value, extra, client, helper, child, invoke()].join(':'))
       }
     `,
       );
-      await buildNext(t, root, bundler, overrides);
+      await buildNext(t, root, bundler, {
+        overrides,
+        registry: { ...defaultRegistry, rules: [...defaultRegistry.rules, driverRule] },
+      });
       if (bundler === 'webpack') await checkClientPage(root);
       const server = join(root, '.next/server');
       const body = (await readdir(server, { recursive: true })).find((file) =>
@@ -826,7 +914,7 @@ for (const bundler of ['turbopack', 'webpack']) {
       assert.ok(body, 'Next.js generated the checksum route');
       assert.equal(
         await readFile(join(server, body), 'utf8'),
-        'e3069283:override:server:named:extra:worker:helper:child:invoked',
+        'e3069283:override:portable:server:named:extra:worker:helper:child:invoked',
       );
       const bundle = JSON.parse(await readFile(join(root, '.arkor/bundle.json'), 'utf8'));
       assert.ok(Object.keys(bundle.functions).length);

@@ -8,8 +8,16 @@ import { browserDisabled } from './esbuild-browser.js';
 import { applyRspack } from './rspack.js';
 import { webpackHooks } from './webpack.js';
 
-export { createResolver, rules, validateOptions, type Finding, type Options } from './core.js';
+export { createResolver, validateOptions, type Finding, type Options } from './core.js';
 export { defineConfig, type PluginOptions } from './config.js';
+export {
+  defaultRegistry,
+  defineRegistry,
+  rules,
+  unsupported,
+  type CompatibilityRegistry,
+  type CompatibilityRule,
+} from './registry.js';
 
 // Rollup-compatible hosts expose this.resolve; unplugin's common context does not.
 interface RollupContext {
