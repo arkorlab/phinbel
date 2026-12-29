@@ -8,6 +8,7 @@ import { build, formatMessagesSync, type Message, type Metafile, type Plugin } f
 
 import { loadOptions } from './config.js';
 import type { Finding } from './core.js';
+import { browserProbe } from './esbuild-browser.js';
 import { defaultRegistry, defineRegistry } from './registry.js';
 
 const help = `Phinbel for Cloudflare Workers
@@ -50,17 +51,16 @@ function defaultEntry() {
 const workerBuiltins = (nodeCompat = true): Plugin => ({
   name: 'phinbel-worker-builtins',
   setup(ctx) {
-    const probe = Symbol('phinbel-browser-resolution');
     const unavailable = (id: string) =>
       `${id} is unavailable with nodeCompat: false. Enable nodejs_compat and set nodeCompat to true, or use a browser shim.`;
     ctx.onResolve({ filter: /^[a-z_]/ }, async ({ path, pluginData, ...context }) => {
-      if (pluginData === probe) return;
+      if (pluginData === browserProbe) return;
       let id = path;
       if (!/^(node|cloudflare|workerd):/.test(path)) {
         if (!isBuiltin(path)) return;
         // Let esbuild retain installed shims and browser-field mappings,
         // including modules disabled with false. Only fall back on a miss.
-        const browser = await ctx.resolve(path, { ...context, pluginData: probe });
+        const browser = await ctx.resolve(path, { ...context, pluginData: browserProbe });
         if (!browser.errors.length) return;
         id = 'node:' + path;
       }

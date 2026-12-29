@@ -57,6 +57,26 @@ test('the default registry is serializable and keeps the legacy exports', () => 
   assert.deepEqual(getRegistry(false), { rules: [], unsupported: {} });
 });
 
+test('built-in integrations survive JSON round trips without allowing arbitrary adapter paths', () => {
+  const copy = JSON.parse(JSON.stringify(defaultRegistry));
+  const resolver = createResolver({ registry: copy });
+  assert.ok(resolver.has('ssh2'));
+  assert.ok(resolver.has('node-liblzma'));
+  assert.ok(resolver.has('@upstash/qstash'));
+  assert.equal(createResolver({ registry: false }).has('ssh2'), false);
+  assert.equal(createResolver({ registry: {} }).has('@upstash/qstash'), false);
+  const adapter = copy.rules.find((rule) => rule.strategy === 'adapter');
+  assert.throws(
+    () => defineRegistry({ rules: [{ ...adapter, replacement: 'other.js' }] }),
+    TypeError,
+  );
+  assert.throws(() => defineRegistry({ builtins: ['other'] }), TypeError);
+  assert.throws(
+    () => defineRegistry({ builtins: ['ssh2'], unsupported: { ssh2: 'disabled' } }),
+    TypeError,
+  );
+});
+
 test('a custom registry selects the actual nested entry and replaces all defaults', (t) => {
   const { importer, pkg, entry, target } = fixture(t);
   const registry = defineRegistry({ rules: [cjs, rule] });

@@ -4,8 +4,11 @@ import { basename, dirname, isAbsolute, join, relative, resolve as absolute, sep
 
 import enhancedResolve from 'enhanced-resolve';
 
-import { getRegistry, type CompatibilityRegistry } from './registry.js';
+import { getRegistry, getSourceRules, type CompatibilityRegistry } from './registry.js';
+import { zlibRule } from './rules.js';
+import { rewriteSource, sourceFilter } from './source-rules.js';
 
+export { sourceRules } from './rules.js';
 export { rules, unsupported } from './registry.js';
 
 export interface Options {
@@ -28,8 +31,9 @@ export interface Options {
 export interface Finding {
   source: string;
   importer: string;
-  /** Absent when only the explicit replacement resolves for this target. */
+  /** Absent for built-ins or when only the replacement resolves for this target. */
   resolved?: string;
+  /** Exact package version, 'unknown', or 'builtin' for runtime modules. */
   version: string;
   action: 'replace' | 'unsupported' | 'skip';
   reason: string;
@@ -255,17 +259,68 @@ function lookup(source: string, importer: string) {
 }
 
 export function createResolver(options: Options = {}) {
-  const { rules, unsupported: reasons } = validateAndGetRegistry(options);
+  const registry = validateAndGetRegistry(options);
+  const { rules, unsupported: reasons } = registry;
+  const sourceRules = getSourceRules(registry);
   const unsupported = new Map(Object.entries(reasons));
   const root = absolute(options.root ?? process.cwd());
   const overrides = new Map(Object.entries(options.overrides ?? {}));
+  const builtins =
+    options.nodeCompat !== true && registry.builtins?.includes(zlibRule.name)
+      ? zlibRule.sources
+      : [];
   const names = new Set([
+    ...builtins,
     ...rules.map((rule) => rule.name),
+    ...sourceRules.map((rule) => rule.name),
     ...unsupported.keys(),
     ...overrides.keys(),
   ]);
   for (const name of options.exclude ?? []) names.delete(name);
   const has = (source: string) => names.has(source);
+
+  function notify(finding: Finding) {
+    const { action, source, version, importer, reason } = finding;
+    options.onFinding?.(finding);
+    if (action === 'unsupported' && options.mode === 'strict') {
+      throw new Error('[phinbel] ' + source + '@' + version + ' from ' + importer + ': ' + reason);
+    }
+    if (!options.onFinding && (action === 'unsupported' || options.mode === 'audit')) {
+      console.warn(
+        '[phinbel] ' + action + ' ' + source + '@' + version + ' from ' + importer + ': ' + reason,
+      );
+    }
+    return options.mode !== 'audit';
+  }
+
+  // Transform only files already loaded by the host. The entry, package
+  // scope, relative imports and resolution of external modules stay intact.
+  function transform(file: string, code: string, dependencies?: enhancedResolve.ResolveContext) {
+    if (!sourceFilter.test(file) || !fileId(file)) return;
+    const pkg = packageAt(file, dependencies);
+    if (!pkg || pkg.name !== pkg.source || !has(pkg.source) || overrides.has(pkg.source)) return;
+    const { source, version } = pkg;
+    const entry = relative(pkg.dir, file).split(sep).join('/');
+    const rule = sourceRules.find(
+      (r) => r.name === source && r.versions.includes(version) && r.entries.includes(entry),
+    );
+    if (!rule) return;
+    const context = { source, version, importer: file, resolved: file };
+    if (rule.needsNode && options.nodeCompat === false) {
+      notify({
+        ...context,
+        action: 'unsupported',
+        reason:
+          source === 'node-liblzma'
+            ? 'The Node entry needs streams and Buffer. Enable nodejs_compat or use the browser entry.'
+            : 'SSH needs Node.js networking, streams and crypto. Enable nodejs_compat.',
+      });
+      return;
+    }
+    const result = rewriteSource(source, version, entry, file, code);
+    if (result === code) return;
+    if (notify({ ...context, action: 'replace', reason: rule.reason })) return result;
+  }
 
   function decide(
     source: string,
@@ -278,27 +333,7 @@ export function createResolver(options: Options = {}) {
     const version = pkg?.version ?? 'unknown';
     function report(action: Finding['action'], reason: string, replacement?: string) {
       const finding = { source, importer, resolved, version, action, reason, replacement };
-      options.onFinding?.(finding);
-      if (action === 'unsupported' && options.mode === 'strict') {
-        throw new Error(
-          '[phinbel] ' + source + '@' + version + ' from ' + importer + ': ' + reason,
-        );
-      }
-      if (!options.onFinding && (action === 'unsupported' || options.mode === 'audit')) {
-        console.warn(
-          '[phinbel] ' +
-            action +
-            ' ' +
-            source +
-            '@' +
-            version +
-            ' from ' +
-            importer +
-            ': ' +
-            reason,
-        );
-      }
-      return options.mode === 'audit' ? undefined : replacement;
+      return notify(finding) ? replacement : undefined;
     }
 
     const override = overrides.get(source);
@@ -323,17 +358,47 @@ export function createResolver(options: Options = {}) {
     const reason = unsupported.get(source);
     if (reason) return report('unsupported', reason);
     const candidates = rules.filter((rule) => rule.name === source && rule.version === version);
+    if (sourceRules.some((rule) => rule.name === source && rule.versions.includes(version))) return;
     if (!candidates.length) return report('skip', 'No verified rule for this version.');
+    // A release can ship separate CommonJS and ESM loaders. Match the host's
+    // selected file against the package-relative paths in the registry.
     const entry = relative(pkg.dir, resolved).split(sep).join('/');
-    const rule = candidates.find((rule) => rule.entry === entry);
+    const rule = candidates.find(
+      (rule) => rule.entry === entry || (rule.strategy === 'bundled' && rule.replacement === entry),
+    );
     if (!rule) return;
+    // A browser mapping can select the JS file directly (e.g. keccak).
+    // Its runtime requirements still apply, but it needs no redirect.
     if (rule.needsBuffer && options.nodeCompat === false) {
       return report(
         'unsupported',
         'The JS implementation needs global Buffer. Enable nodejs_compat.',
       );
     }
-    const target = join(pkg.dir, rule.replacement);
+    if (rule.needsStream && options.nodeCompat === false) {
+      return report(
+        'unsupported',
+        'The JS implementation needs node:stream. Enable nodejs_compat.',
+      );
+    }
+    if (rule.strategy === 'bundled' && entry === rule.replacement) return;
+    // Resolve a delegated API from the package using it. Two copies of
+    // the same entry can rely on different versions of that dependency.
+    let replacement = rule.replacement;
+    if (rule.variant) {
+      const { dependency, versions } = rule.variant;
+      const manifest = lookup(dependency + '/package.json', resolved);
+      const provider = manifest && packageAt(manifest, dependencies);
+      if (provider && provider.name === dependency && versions.includes(provider.version))
+        replacement = rule.variant.replacement;
+    }
+    // Built-in replacements travel with Phinbel. Never resolve these from an
+    // application root or install anything while traversing the module graph.
+    const target =
+      rule.strategy === 'package'
+        ? lookup(replacement, import.meta.filename)
+        : join(rule.strategy === 'adapter' ? import.meta.dirname : pkg.dir, replacement);
+    if (!target) return report('unsupported', 'Missing Phinbel dependency: ' + replacement);
     if (!statSync(target, { throwIfNoEntry: false })?.isFile()) {
       dependencies?.missingDependencies?.add(target);
       return report('unsupported', 'Expected fallback is missing: ' + rule.replacement);
@@ -343,7 +408,7 @@ export function createResolver(options: Options = {}) {
   }
 
   // null means the host failed to resolve this import under Worker conditions.
-  // Only a project mapping can redirect a request without a verified original.
+  // Built-ins and explicit overrides can resolve without a package on disk.
   function resolve(
     source: string,
     importer: string,
@@ -352,6 +417,24 @@ export function createResolver(options: Options = {}) {
     dependencies?: enhancedResolve.ResolveContext,
   ) {
     if (!has(source)) return;
+    if (builtins.includes(source)) {
+      // Respect shims, virtual modules and browser mappings selected by the host.
+      if (resolved != null && !builtins.includes(resolved)) return;
+      const replacement = join(import.meta.dirname, zlibRule.replacement);
+      dependencies?.fileDependencies?.add(replacement);
+      if (
+        notify({
+          source,
+          importer,
+          version: 'builtin',
+          action: 'replace',
+          reason: zlibRule.reason,
+          replacement,
+        })
+      )
+        return replacement;
+      return;
+    }
     const file =
       resolved === undefined && isAbsolute(importer) ? lookup(source, importer) : resolved;
     if (!file) {
@@ -373,7 +456,7 @@ export function createResolver(options: Options = {}) {
   function resolveEntry(file: string, kind?: EntryKind, context: EntryContext = {}) {
     if (!names.size || !fileId(file)) return;
     const pkg = packageAt(file, context.dependencies);
-    if (!pkg || !has(pkg.source)) return;
+    if (!pkg || !has(pkg.source) || builtins.includes(pkg.source)) return;
     const select = () => {
       if (context.skip?.()) return;
       return decide(pkg.source, file, file, pkg, kind, context.dependencies);
@@ -399,5 +482,5 @@ export function createResolver(options: Options = {}) {
     }
     return select();
   }
-  return { has, resolve, resolveEntry };
+  return { has, resolve, resolveEntry, transform };
 }

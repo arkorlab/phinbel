@@ -198,7 +198,7 @@ const builds = {
       root: dirname(entry),
       configFile: false,
       logLevel: 'error',
-      ssr: { noExternal: true, resolve: { conditions: ['workerd'] } },
+      ssr: { target: 'webworker', noExternal: true, resolve: { conditions: ['workerd'] } },
       build: {
         ssr: entry,
         write: false,
@@ -254,6 +254,87 @@ const builds = {
     return readFile(join(root, 'rsbuild/worker.js'), 'utf8');
   },
 };
+
+test('Worker builds can load node:zlib and bare zlib without a global Buffer', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const entry = join(root, 'worker.mjs');
+  await writeFile(
+    entry,
+    `
+    import zlib, { gzipSync } from 'node:zlib'
+    import { gunzipSync } from 'zlib'
+    globalThis.result = [gunzipSync(gzipSync('worker')).toString(), zlib.crc32('123456789'), typeof Buffer]
+  `,
+  );
+  for (const [name, build] of Object.entries(builds)) {
+    await t.test(name, async () => {
+      const findings = [];
+      const code = await build(entry, {
+        onFinding: (f) => findings.push(f.source),
+      });
+      assert.ok(
+        findings.includes('node:zlib') && findings.includes('zlib'),
+        JSON.stringify(findings),
+      );
+      const context = {
+        TextEncoder,
+        TextDecoder,
+        queueMicrotask,
+        setTimeout,
+        clearTimeout,
+        atob,
+        navigator,
+        AbortController,
+        AbortSignal,
+      };
+      runInNewContext(code, context);
+      assert.deepEqual([...context.result], ['worker', 0xcbf43926, 'undefined']);
+    });
+  }
+});
+
+test('Rollup, Rolldown and Vite preserve zlib externals chosen by the project and other plugins', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const input = join(root, 'worker.mjs');
+  await writeFile(input, "export {gzipSync} from 'node:zlib'");
+  for (const decision of [false, { id: 'node:zlib', external: true }, undefined]) {
+    const findings = [];
+    const options = { nodeCompat: false, onFinding: (f) => findings.push(f) };
+    const external = decision === undefined ? ['node:zlib'] : [];
+    const project = {
+      name: 'project',
+      enforce: 'pre',
+      resolveId(id) {
+        if (id === 'node:zlib') return decision;
+      },
+    };
+    for (const build of [rollup, rolldown]) {
+      const plugins =
+        build === rollup
+          ? [rollupPlugin(options), project, nodeResolve(), commonjs()]
+          : [rolldownPlugin(options), project];
+      const bundle = await build({ input, external, plugins });
+      try {
+        const { output } = await bundle.generate({ format: 'esm' });
+        assert.deepEqual(output[0].imports, ['node:zlib']);
+      } finally {
+        await bundle.close();
+      }
+    }
+    const { output } = await vite({
+      root,
+      configFile: false,
+      logLevel: 'error',
+      plugins: [vitePlugin(options), project],
+      ssr: { target: 'webworker', noExternal: true, resolve: { conditions: ['workerd'] } },
+      build: { ssr: input, write: false, rolldownOptions: { external } },
+    });
+    assert.deepEqual(output[0].imports, ['node:zlib']);
+    assert.deepEqual(findings, []);
+  }
+});
 
 test('bundler subpaths expose the same no-argument default and named factory', async () => {
   for (const name of Object.keys(builds)) {
@@ -353,6 +434,123 @@ test('no-argument factories load overrides and a replacement registry from phinb
   }
 });
 
+test('no-argument factories bundle package replacements and adapters through dependencies', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const consumer = await install(
+    root,
+    'consumer',
+    { main: 'index.cjs' },
+    {
+      'index.cjs': `
+      const {crc32} = require('crc-native')
+      const {crc32c} = require('@node-rs/crc32')
+      const {fromUtf8} = require('@aws-sdk/util-utf8-node')
+      const {customAlphabet} = require('nanoid')
+      const uuid = require('uuid')
+      module.exports = bytes => [
+        crc32(bytes), crc32c(bytes.subarray(3), crc32c(bytes.subarray(0, 3))),
+        fromUtf8('☕')[0], customAlphabet('x', 4)(2), uuid()[14], uuid.v1()[14]
+      ]
+    `,
+    },
+  );
+  await install(
+    consumer,
+    'nanoid',
+    { version: '3.1.19', browser: { './index.js': './index.browser.js' } },
+    {
+      'index.js': "throw new Error('old Node entry')",
+      'index.browser.js': "throw new Error('old browser entry')",
+    },
+  );
+  await install(
+    consumer,
+    'uuid',
+    { version: '3.4.0' },
+    { 'index.js': "throw new Error('Node crypto')" },
+  );
+  const entry = join(root, 'worker.mjs');
+  await writeFile(
+    entry,
+    `
+    import compute from 'consumer'
+    import {crc32} from '@node-rs/crc32'
+    import {toBase64} from '@smithy/util-base64'
+    import {toUtf8} from '@smithy/util-utf8'
+    globalThis.result = [
+      ...compute(new TextEncoder().encode('123456789')), crc32('☕'), toBase64('☕'),
+      toUtf8(Uint8Array.of(226, 152, 149))
+    ]
+  `,
+  );
+  for (const [name, build] of Object.entries(builds)) {
+    await t.test(name, async () => {
+      const context = { TextEncoder, TextDecoder, Uint8Array, crypto };
+      const code = await build(entry);
+      runInNewContext(code, context);
+      assert.deepEqual(Array.from(context.result), [
+        0xcbf43926,
+        0xe3069283,
+        226,
+        'xxxx',
+        '4',
+        '1',
+        1826273797,
+        '4piV',
+        '☕',
+      ]);
+    });
+  }
+});
+
+test('bundlers rewrite minified QStash imports and inline XZ modules before parsing dependencies', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const consumer = await install(
+    root,
+    'consumer',
+    { type: 'module', main: 'index.js' },
+    {
+      'index.js': `
+      export { local } from '@upstash/qstash'
+      export { xzAsync, unxzAsync, ensureInlineInit } from 'node-liblzma/inline'
+    `,
+    },
+  );
+  await install(
+    consumer,
+    '@upstash/qstash',
+    { version: '2.13.0', type: 'module', main: 'index.js' },
+    {
+      'index.js': 'var $=m=>"node:"+m;export const local=()=>import($("fs"))',
+    },
+  );
+  const entry = join(root, 'worker.mjs');
+  await writeFile(
+    entry,
+    `
+    import {local,xzAsync,unxzAsync,ensureInlineInit} from 'consumer'
+    globalThis.local=local
+    globalThis.roundTrip=async () => {
+      await ensureInlineInit()
+      return new TextDecoder().decode(await unxzAsync(await xzAsync('Worker')))
+    }
+  `,
+  );
+  for (const [name, build] of Object.entries(builds)) {
+    await t.test(name, async () => {
+      const found = new Set();
+      const code = await build(entry, { onFinding: ({ source }) => found.add(source) });
+      assert.deepEqual([...found].sort(), ['@upstash/qstash', 'node-liblzma']);
+      const context = { Uint8Array, TextEncoder, TextDecoder };
+      runInNewContext(code, context);
+      await assert.rejects(context.local(), /QStash/);
+      assert.equal(await context.roundTrip(), 'Worker');
+    });
+  }
+});
+
 test('bundlers replace transitive CommonJS dependencies and preserve other imports', async (t) => {
   const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -432,6 +630,35 @@ test('bundlers resolve automatic and explicit fallbacks under a directory contai
       const context = { Buffer };
       runInNewContext(code, context);
       assert.deepEqual(Array.from(context.result), [0xe3069283, 'explicit replacement']);
+    });
+  }
+});
+
+test('webpack and Rspack preserve both module formats of the same installed version', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(join(root, 'package.json'), '{}');
+  const entry = join(root, 'worker.js');
+  await writeFile(
+    entry,
+    `
+    import bigint, { toBigIntLE } from '@vekexasia/bigint-buffer2'
+    const { toBufferBE } = require('@vekexasia/bigint-buffer2')
+    globalThis.result = [bigint.getImplementation(), toBigIntLE(toBufferBE(0x1234n, 2))]
+  `,
+  );
+  for (const name of ['webpack', 'rspack']) {
+    await t.test(name, async () => {
+      const files = new Set();
+      const code = await builds[name](
+        entry,
+        { nodeCompat: false, onFinding: (row) => files.add(basename(row.replacement)) },
+        { conditionNames: ['node', '...'] },
+      );
+      assert.deepEqual(files, new Set(['bigint2.cjs', 'bigint2.js']));
+      const context = {};
+      runInNewContext(code, context);
+      assert.deepEqual(Array.from(context.result), ['js', 0x3412n]);
     });
   }
 });
@@ -753,5 +980,45 @@ test('Rspack watch follows moved import and require exports without restarting',
   } finally {
     await promisify(watching.close.bind(watching))();
     await promisify(compiler.close.bind(compiler))();
+  }
+});
+
+test('Rollup respects aliases and externals applied to the file selected by node-resolve', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const input = join(root, 'worker.mjs');
+  const alias = join(root, 'alias.mjs');
+  const original = fileURLToPath(import.meta.resolve('@node-rs/crc32'));
+  await writeFile(input, "import {crc32} from '@node-rs/crc32'; globalThis.result = crc32('abc')");
+  await writeFile(alias, "export const crc32 = () => 'explicit alias'");
+  for (const external of [false, true]) {
+    const findings = [];
+    const bundle = await rollup({
+      input,
+      external: (id, importer, resolved) => external && resolved && id === original,
+      plugins: [
+        rollupPlugin({ onFinding: (finding) => findings.push(finding) }),
+        {
+          name: 'alias',
+          resolveId(id) {
+            if (!external && id === original) return alias;
+          },
+        },
+        nodeResolve(),
+        commonjs(),
+      ],
+    });
+    try {
+      const { output } = await bundle.generate({ format: 'es' });
+      assert.deepEqual(findings, []);
+      if (external) assert.deepEqual(output[0].imports, ['@node-rs/crc32']);
+      else {
+        const context = {};
+        runInNewContext(output[0].code, context);
+        assert.equal(context.result, 'explicit alias');
+      }
+    } finally {
+      await bundle.close();
+    }
   }
 });

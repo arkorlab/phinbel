@@ -4,7 +4,9 @@ import { join, relative, sep } from 'node:path';
 import type { Compiler } from '@rspack/core';
 
 import { createResolver, type Options } from './core.js';
-import { getRegistry } from './registry.js';
+import { getRegistry, getSourceRules } from './registry.js';
+import { zlibRule } from './rules.js';
+import { sourceLoader } from './webpack.js';
 
 type Resolver = ReturnType<typeof createResolver>;
 type Category = 'esm' | 'commonjs';
@@ -16,9 +18,12 @@ const privateId = (source: string) => '\0phinbel/' + source + '/';
 // Give it exact aliases for a private request, not for the public package name,
 // so probes, other plugins and unrelated subpaths still see the original.
 export function applyRspack(compiler: Compiler, resolver: Resolver, options: Options) {
-  const { rules, unsupported } = getRegistry(options.registry);
+  const registry = getRegistry(options.registry);
+  const { rules, unsupported } = registry;
+  if (getSourceRules(registry).length) compiler.options.module.rules.unshift(sourceLoader(options));
   const sources = new Set(
     [
+      ...zlibRule.sources,
       ...Object.keys(options.overrides ?? {}),
       ...rules.map((rule) => rule.name),
       ...Object.keys(unsupported),

@@ -30,6 +30,12 @@ For a focused test, run `pnpm run build` first, then `node --test test/<name>.te
 Run `pnpm run format:write` to apply the formatter and `pnpm pack` to try a local build in
 another application.
 
+Run `pnpm run test:releases` when widening the version list. This optional test uses
+`npm pack --ignore-scripts` to download the registered releases from npm. It checks their published
+entry points and source files, then exercises representative APIs in workerd. Entries that need
+no Node APIs run without `nodejs_compat`. Keep the npm CLI available for this test. It uses the
+npm cache and needs registry access on a cold cache.
+
 The Next.js integration tests use the published `@stayingupwind/adapter@0.11.0`, the first
 version with config plugins. The adapter is an optional peer and a pinned development dependency.
 Keep the tests on the minimum supported version. CI typechecks a separate app against the packed
@@ -39,11 +45,19 @@ Phinbel plugin and the installed adapter's public types.
 
 1. Reproduce the failure with a pinned package version. Show where the package selects its native
    implementation and which JavaScript entry can provide the same API in a Worker.
-2. Add the rule to [the built-in registry](src/registry.ts). Identify the exact package,
-   version, entry and any runtime flags it needs. If callers need to change how they use the API,
-   document an explicit override instead.
+2. Register the exact package, releases, entry and runtime requirements in [src/rules.ts](src/rules.ts).
+   Prefer a bundled implementation. Pin compatible packages in `dependencies` and put adapters in
+   [src/adapters](src/adapters). Keep selection in [src/core.ts](src/core.ts). If callers need to
+   change how they use the API, document an explicit override.
+   When the public API can stay in place, register the affected files in `sourceRules` and
+   limit the edits in [src/source-rules.ts](src/source-rules.ts) to those files. Test the
+   published sources and all affected entry points in [the release suite](test/releases.mjs).
+   For runtime built-ins without a package version, test the adapter against Node in both
+   directions and verify that a plain Worker can load the bundle. The [zlib suite](test/zlib.test.mjs)
+   also checks native resolution, aliases, disabled imports and explicit externals.
 3. Exercise the replacement in [the local Worker](test/worker.test.mjs). Cover a transitive import
    and cases where the resolver must leave a different version, entry or excluded package alone.
+   Add a representative API check to [the release test](test/release-worker.mjs).
 4. Update the English and Japanese READMEs. Include the reproduction and tests in the pull request.
    Call out any changes to the CLI JSON format or resolution precedence.
 

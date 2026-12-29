@@ -112,6 +112,90 @@ test('Turbopack checks the resolved package entry only on production server buil
   assert.equal(call(require.resolve('fast-crc32c/impls/js_crc32c.js')), 'original');
 });
 
+test('Turbopack redirects only zlib imports in eligible graphs and preserves project aliases', async (t) => {
+  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
+  const rule = (options = {}, aliases = {}, serverExternalPackages = []) => {
+    const config = configure(options, {
+      serverExternalPackages,
+      turbopack: { resolveAlias: aliases },
+    });
+    return Object.values(config.turbopack.rules ?? {}).find(
+      (r) => r.loaders?.[0].options.builtinImports,
+    );
+  };
+  assert.equal(rule({ nodeCompat: true }), undefined);
+  assert.equal(rule({ registry: { rules: [] } }), undefined);
+  assert.equal(rule({ exclude: ['node:zlib', 'zlib'] }), undefined);
+  assert.equal(rule({}, {}, ['node:zlib', 'zlib']), undefined);
+  assert.ok(rule().condition.all.includes('edge-light'));
+  assert.ok(rule({ nodeCompat: false }).condition.all.some((item) => item.not === 'browser'));
+  const source = `
+    import zlib from 'node:zlib'
+    export { gzip } from 'zlib'
+    const a = require('node:zlib')
+    const b = import('zlib')
+    function local(require) { return require('node:zlib') }
+    const ignored = "node:zlib"
+    import type { Inflate } from 'node:zlib'
+  `;
+  const apply = (settings, input = source, resolve) => {
+    const { loader, options } = settings.loaders[0];
+    return require(loader).call(
+      {
+        resourcePath: join(import.meta.dirname, 'route.ts'),
+        rootContext: process.cwd(),
+        getOptions: () => options,
+        getResolve: resolve && (() => resolve),
+      },
+      input,
+    );
+  };
+  const result = await apply(rule());
+  assert.equal(result.match(/adapters\/zlib\/index\.js/g).length, 4);
+  assert.ok(result.includes("return require('node:zlib')"));
+  assert.ok(result.includes('const ignored = "node:zlib"'));
+  assert.ok(result.includes("import type { Inflate } from 'node:zlib'"));
+  assert.equal(await apply(rule(), "'use client';" + source), "'use client';" + source);
+  const mixed = await apply(
+    rule(),
+    "import def = require('zlib'); import(`node:zlib`); import type types = require('zlib')",
+  );
+  assert.equal(mixed.match(/adapters\/zlib\/index\.js/g).length, 2);
+  assert.ok(mixed.includes("import type types = require('zlib')"));
+  const alias = await apply(rule({}, { 'node:zlib': './shim.js' }));
+  assert.ok(alias.includes("from 'node:zlib'"));
+  assert.ok(!alias.includes("from 'zlib'"));
+  const client = async () => '/node_modules/server-only/index.js';
+  assert.equal(await apply(rule(), source, client), source);
+  const installed = async (_dir, name) =>
+    name === 'zlib' ? import.meta.filename : '/node_modules/server-only/empty.js';
+  const preserved = await apply(rule(), source, installed);
+  assert.ok(preserved.includes("from 'zlib'"));
+  assert.ok(!preserved.includes("import zlib from 'node:zlib'"));
+});
+
+test('Turbopack checks runtime requirements on browser-selected entries in Edge builds', async (t) => {
+  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
+  const mapped = '**/node_modules/keccak/js.js';
+  const options = { mode: 'strict', nodeCompat: false };
+  function rulesFor(extra = {}) {
+    return configure({ ...options, ...extra }).turbopack.rules;
+  }
+  const rules = rulesFor();
+  assert.deepEqual(rules[mapped].condition, { all: ['production', { not: 'browser' }] });
+  const [entry] = rules[mapped].loaders;
+  const loader = require(entry.loader);
+  const resourcePath = require.resolve('keccak/js.js');
+  const source = await readFile(resourcePath, 'utf8');
+  const load = (options) => loader.call({ resourcePath, getOptions: () => options }, source);
+  assert.throws(() => load(entry.options), /keccak.*global Buffer/);
+  assert.equal(load({ phinbel: '{}' }), source);
+  assert.equal(rulesFor({ exclude: ['keccak'] })[mapped], undefined);
+  const overridden = rulesFor({ overrides: { keccak: './replacement.cjs' } });
+  assert.equal(overridden[mapped], undefined);
+  assert.ok(overridden[turboGlob('keccak')]);
+});
+
 test('Turbopack skips excluded subpaths before validating active overrides', (t) => {
   t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
   const overrides = { '@scope/lib/sub': './adapter.cjs' };
@@ -792,12 +876,18 @@ for (const bundler of ['turbopack', 'webpack']) {
           name: 'consumer',
           version: '1.0.0',
           main: 'index.js',
-          dependencies: { 'fast-crc32c': '2.0.0', bcrypt: '6.0.0', 'custom-driver': '1.0.0' },
+          dependencies: {
+            'fast-crc32c': '2.0.0',
+            bcrypt: '6.0.0',
+            'crc-native': '1.1.9',
+            '@node-rs/crc32': '1.10.8',
+            'custom-driver': '1.0.0',
+          },
         }),
       );
       await writeFile(
         join(consumer, 'index.js'),
-        "module.exports = [require('fast-crc32c'), require('bcrypt'), require('custom-driver')]",
+        "module.exports = [require('fast-crc32c'), require('bcrypt'), require('crc-native'), require('@node-rs/crc32'), require('custom-driver')]",
       );
       const external = join(root, 'node_modules/bcrypt');
       await mkdir(external);
@@ -851,12 +941,18 @@ for (const bundler of ['turbopack', 'webpack']) {
         ...esmOverrides,
       };
       // Exercise both the App Router and Pages Router Edge compilers.
+      const edgeCompression = `
+        import { gzipSync } from 'node:zlib'
+        import { gunzipSync } from 'zlib'
+        if (gunzipSync(gzipSync('edge')).toString() !== 'edge') throw new Error('Edge compression failed')
+      `;
       if (bundler === 'turbopack') {
         await mkdir(join(root, 'app/edge'), { recursive: true });
         await writeFile(
           join(root, 'app/edge/route.js'),
           `
           import value from 'edge-dep'
+          ${edgeCompression}
           export const runtime = 'edge'
           export function GET() { return new Response(value) }
         `,
@@ -872,6 +968,7 @@ for (const bundler of ['turbopack', 'webpack']) {
           join(root, 'pages/api/edge.js'),
           `
           import value from 'edge-dep'
+          ${edgeCompression}
           export const config = { runtime: 'edge' }
           export default function handler() { return new Response(value) }
         `,
@@ -881,7 +978,11 @@ for (const bundler of ['turbopack', 'webpack']) {
       await writeFile(
         join(root, 'app/checksum/route.js'),
         `
-      import dependencies from 'consumer'
+      import pair from 'consumer'
+      import bigint, { toBigIntBE } from '@vekexasia/bigint-buffer2'
+      import { toBase64 } from '@smithy/util-base64'
+      import { toUtf8 } from '@smithy/util-utf8'
+      import { fromUtf8 } from '@aws-sdk/util-utf8-node'
       import server from 'server-dep'
       import extra from 'server-dep/extra'
       import { value } from 'named-dep'
@@ -889,10 +990,23 @@ for (const bundler of ['turbopack', 'webpack']) {
       import invoke from 'typed-cjs'
       import { client } from 'redis'
       import { helper } from 'redis/helper'
+      import { Client } from '@upstash/qstash'
+      import SftpClient from 'ssh2-sftp-client'
+      import { xzSync, unxzSync } from 'node-liblzma'
+      import { gzipSync, gunzipSync } from 'node:zlib'
       export const dynamic = 'force-static'
       export function GET() {
-        const [crc, password, driver] = dependencies
-        return new Response([crc.calculate('123456789').toString(16), password, driver, server, value, extra, client, helper, child, invoke()].join(':'))
+        const checksum = pair[0].calculate('123456789')
+        const bytes = bigint.toBufferBE(BigInt(checksum), 4)
+        const direct = pair[2].crc32(Buffer.from('123456789'))
+        const adapted = pair[3].crc32c('56789', pair[3].crc32c('1234'))
+        return new Response([
+          toBigIntBE(bytes).toString(16), bigint.getImplementation(), pair[1],pair[4],
+          direct.toString(16), adapted.toString(16), toBase64(toUtf8(fromUtf8('☕'))),
+          server, value, extra, client, helper, child, invoke(),
+          typeof new Client({ token: 'fixture' }).publishJSON, new SftpClient().version,
+          gunzipSync(gzipSync(unxzSync(xzSync('worker')))).toString()
+        ].join(':'))
       }
     `,
       );
@@ -908,7 +1022,7 @@ for (const bundler of ['turbopack', 'webpack']) {
       assert.ok(body, 'Next.js generated the checksum route');
       assert.equal(
         await readFile(join(server, body), 'utf8'),
-        'e3069283:override:portable:server:named:extra:worker:helper:child:invoked',
+        'e3069283:js:override:portable:cbf43926:e3069283:4piV:server:named:extra:worker:helper:child:invoked:function:13.0.1:worker',
       );
       const bundle = JSON.parse(await readFile(join(root, '.arkor/bundle.json'), 'utf8'));
       assert.ok(Object.keys(bundle.functions).length);

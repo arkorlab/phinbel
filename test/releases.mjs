@@ -1,0 +1,242 @@
+// Opt-in registry check. pnpm test uses the lockfile and stays offline.
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { createRequire, findPackageJSON } from 'node:module';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+import { promisify } from 'node:util';
+
+import { spawnSync } from 'cross-spawn';
+import { createResolver, rules, sourceRules } from 'phinbel/core';
+import { extract } from 'tar';
+
+import { request } from './workerd.mjs';
+
+const run = promisify(execFile);
+
+// pnpm pack builds a workspace package. Use npm's registry client to
+// download the requested published archives, even from a pnpm run script.
+function pack(root, name, versions) {
+  const result = spawnSync(
+    'npm',
+    ['pack', '--ignore-scripts', '--json', ...versions.map((version) => name + '@' + version)],
+    { cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
+  );
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout);
+}
+
+async function unpack(root, dir, name, { version, filename }) {
+  await mkdir(dir, { recursive: true });
+  await extract({
+    cwd: dir,
+    file: join(root, filename),
+    strip: 1,
+    filter: (path, entry) => entry.type === 'File' && /\.(?:[cm]?js|json)$/.test(path),
+  });
+  const manifest = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'));
+  assert.equal(manifest.name, name);
+  assert.equal(manifest.version, version);
+  return manifest;
+}
+
+// pnpm keeps dependencies private. Link the lockfile versions from their
+// actual consumers and unpack the dependencies used only by historical releases.
+async function dependencies(root, historical, installed) {
+  const modules = join(root, 'node_modules');
+  const require = createRequire(import.meta.url);
+  for (const [name, version] of Object.entries(historical)) {
+    const [archive] = pack(root, name, [version]);
+    await unpack(root, join(modules, name), name, archive);
+  }
+  for (const [consumer, names] of Object.entries(installed)) {
+    for (const name of names) {
+      const dir = dirname(findPackageJSON(name, require.resolve(consumer)));
+      await symlink(dir, join(modules, name), 'junction');
+    }
+  }
+}
+
+function entryFiles(pkg) {
+  function targets(value) {
+    if (typeof value === 'string') return [value];
+    return Object.values(value ?? {}).flatMap(targets);
+  }
+  const roots = [
+    pkg.main ?? 'index.js',
+    pkg.module,
+    ...targets(pkg.exports?.['.'] ?? pkg.exports),
+  ].filter(Boolean);
+  const files = [
+    ...roots,
+    // A browser mapping can target the ESM root independently of main.
+    ...roots.flatMap((file) => {
+      const path = file.replace(/^\.\//, '');
+      return [pkg.browser?.[path], pkg.browser?.['./' + path]];
+    }),
+    typeof pkg.browser === 'string' && pkg.browser,
+  ];
+  return files.filter(Boolean).flatMap((file) => {
+    const path = file.replace(/^\.\//, '');
+    return [path, path + '.js'];
+  });
+}
+
+test('every published version and entry has a working replacement', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'worker-releases-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const resolver = createResolver({ mode: 'strict' });
+  await dependencies(
+    root,
+    { inherits: '2.0.4', 'safe-buffer': '5.2.1' },
+    { keccak: ['readable-stream'] },
+  );
+  const calls = [];
+  const web = [];
+  for (const [name, rows] of Map.groupBy(rules, (rule) => rule.name)) {
+    const versions = Map.groupBy(rows, (rule) => rule.version);
+    const archives = pack(root, name, [...versions.keys()]);
+    assert.equal(archives.length, versions.size);
+    for (const { version, filename } of archives) {
+      const dir = join(root, version, 'node_modules', name);
+      const manifest = await unpack(root, dir, name, { version, filename });
+      // A file can exist even when the package's exports map is invalid.
+      // Resolve the real bare import before checking the other host conditions.
+      const main = createRequire(join(root, version, 'consumer.cjs')).resolve(name);
+      assert.ok(
+        versions.get(version).some((rule) => join(dir, rule.entry) === main),
+        main,
+      );
+      for (const rule of versions.get(version)) {
+        const file = join(dir, rule.entry);
+        const id = name + '@' + version + '/' + rule.entry;
+        assert.ok(entryFiles(manifest).includes(rule.entry), id);
+        assert.ok((await stat(file)).isFile(), id);
+        const target = resolver.resolveEntry(file);
+        assert.ok(target, id);
+        // Pass the selected files through the real CLI, including format
+        // variants that one set of bundler conditions cannot select together.
+        const info = JSON.stringify({ name, version, entry: rule.entry });
+        const call = '[' + info + ', require(' + JSON.stringify(target) + ')]';
+        calls.push(call);
+        if (!rule.needsBuffer && !rule.needsStream) web.push(call);
+      }
+    }
+    t.diagnostic(name + ' — ' + versions.size + (versions.size === 1 ? ' release' : ' releases'));
+  }
+  assert.equal(calls.length, rules.length);
+  await verify(root, calls, true);
+  await verify(root, web, false);
+  t.diagnostic(calls.length + ' entries with nodejs_compat, ' + web.length + ' without');
+});
+
+async function verify(root, calls, nodeCompat) {
+  await writeFile(join(root, 'phinbel.json'), JSON.stringify({ nodeCompat }));
+  await writeFile(
+    join(root, 'worker.mjs'),
+    "import {worker} from '../release-worker.mjs'\nexport default worker([\n" +
+      calls.join(',\n') +
+      '\n])',
+  );
+  await run(
+    process.execPath,
+    [
+      join(import.meta.dirname, '../dist/cli.js'),
+      'build',
+      'worker.mjs',
+      '-o',
+      'out.mjs',
+      '--strict',
+    ],
+    { cwd: root },
+  );
+  const result = await request(
+    await readFile(join(root, 'out.mjs'), 'utf8'),
+    nodeCompat ? ['nodejs_compat'] : [],
+  );
+  assert.deepEqual(result, { status: 200, body: String(calls.length) });
+}
+
+test('the published SSH, XZ and QStash files can be bundled and used in workerd', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'worker-source-releases-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const resolver = createResolver({ mode: 'strict' });
+  await dependencies(
+    root,
+    {
+      jsbn: '1.1.0',
+      semver: '5.7.2',
+      'readable-stream': '1.0.27-1',
+      string_decoder: '0.10.31',
+      isarray: '0.0.1',
+      inherits: '2.0.4',
+      'core-util-is': '1.0.3',
+      'crypto-js': '4.2.0',
+    },
+    {
+      'ssh2-streams': ['asn1', 'bcrypt-pbkdf', 'streamsearch'],
+      'ssh2-sftp-client': ['concat-stream'],
+      '@upstash/qstash': ['jose', 'neverthrow', 'uncrypto'],
+    },
+  );
+  const node = [];
+  const web = [];
+  let files = 0;
+  for (const [name, rows] of Map.groupBy(sourceRules, (rule) => rule.name)) {
+    const versions = new Set(rows.flatMap((rule) => rule.versions));
+    const archives = pack(root, name, [...versions]);
+    assert.equal(archives.length, versions.size);
+    for (const archive of archives) {
+      const { version } = archive;
+      assert.ok(versions.has(version));
+      // ssh2 0.4 through 0.8 each use a different ssh2-streams minor.
+      // Nest each fixture under the corresponding published stream package.
+      const streams = ['0.0.23', '0.1.20', '0.2.1', '0.3.3', '0.4.10'];
+      const dep =
+        name === 'ssh2' && version.startsWith('0.') && streams[Number(version.split('.')[1]) - 4];
+      const parent = dep ? join(root, 'ssh2-streams@' + dep) : root;
+      const dir = join(parent, name + '@' + version, 'node_modules', name);
+      const manifest = await unpack(root, dir, name, archive);
+      for (const row of rows.filter((rule) => rule.versions.includes(version))) {
+        for (const entry of row.entries) {
+          const file = join(dir, entry);
+          const result = resolver.transform(file, await readFile(file, 'utf8'));
+          assert.ok(result, file);
+          assert.equal(resolver.transform(file, result), undefined, file);
+          assert.doesNotMatch(
+            result,
+            /node-gyp-build|sshcrypto\.node|cpu-features'|\.node['"]|child_process'|new Function\(|\bimport\(|\bWebAssembly\b|__dirname|fs\.readFileSync\(fileURLToPath/,
+            file,
+          );
+          if (name === '@upstash/qstash')
+            assert.equal(result.match(/QStash needs/g)?.length, 5, file);
+          files++;
+        }
+        const entries =
+          name === 'node-liblzma' && !row.needsNode
+            ? ['lib/lzma.browser.js', 'lib/lzma.inline.js', 'lib/wasm/index.js']
+            : name === '@upstash/qstash'
+              ? [manifest.main, manifest.module]
+              : [manifest.main];
+        if (name === 'ssh2' && row.entries.includes('lib/protocol/zlib.js'))
+          entries.push('lib/protocol/zlib.js');
+        for (const entry of entries) {
+          const info = JSON.stringify({ name, version, entry });
+          const id = JSON.stringify(join(dir, entry));
+          (row.needsNode ? node : web).push('[' + info + ',require(' + id + ')]');
+        }
+      }
+    }
+    t.diagnostic(name + ' — ' + versions.size + (versions.size === 1 ? ' release' : ' releases'));
+  }
+  // Bound the number of entire copies of ssh2 or the SDK in any one Worker.
+  for (const group of [node, web]) {
+    for (let i = 0; i < group.length; i += 12)
+      await verify(root, group.slice(i, i + 12), group === node);
+  }
+  t.diagnostic(
+    files + ' files, ' + node.length + ' entries with nodejs_compat, ' + web.length + ' without',
+  );
+});

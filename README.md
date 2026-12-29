@@ -2,7 +2,7 @@
 
 Build npm dependencies for Cloudflare Workers, including the ones imported by other packages.
 
-Some libraries choose between a native addon and JavaScript at runtime. When a bundler cannot follow that choice, a Worker may build successfully and fail on its first request. Phinbel selects a tested implementation during module resolution. It leaves the installed files untouched.
+Some libraries choose between a native addon and JavaScript at runtime. When a bundler cannot follow that choice, a Worker may build successfully and fail on its first request. Phinbel selects a tested implementation when the bundler resolves or loads a module. It leaves the installed files untouched.
 
 **Phin** comes from Oddphin, Arkor’s mascot. **Phinbel** combines Phin and Babel.
 
@@ -52,17 +52,88 @@ Configure the bundler to include dependencies and the `workerd` export condition
 
 ## Built-in rules
 
-The resolver checks the import, the installed package name, the exact version and the entry selected by the bundler. A nested dependency may use a different version than your application. Each gets its own decision.
+Use `phinbel()` or `phinbel build` with the original imports. No configuration file, overrides or `phinbel add` step is needed. Phinbel can select a file **bundled** with the original package, switch to a compatible **package** installed with Phinbel, or use a shipped **adapter** to preserve the caller’s API. For example, the `@node-rs/crc32` adapter converts signed results from `crc-32` to unsigned checksums and accepts the previous checksum as a seed.
 
-| Package                | Entry       | Same-package JS implementation |
-| ---------------------- | ----------- | ------------------------------ |
-| `fast-crc32c@2.0.0`    | `loader.js` | `impls/js_crc32c.js`           |
-| `bufferutil@4.3.0`     | `index.js`  | `fallback.js`                  |
-| `utf-8-validate@6.2.0` | `index.js`  | `fallback.js`                  |
+The tables show the first and last verified releases. Phinbel matches each importer’s actual package name, **exact version** and selected file against [the registry](src/rules.ts). It leaves unlisted versions, unrelated subpaths and already selected fallbacks alone. To inspect the individual entries for a library, run
 
-The first rule needs global `Buffer`. The test Worker uses `nodejs_compat` with a compatibility date of 2025-10-01. Set `nodeCompat: false` if your target lacks it. This option describes the runtime and does not configure Cloudflare.
+```sh
+node --input-type=module -e "import { rules } from 'phinbel/core'; console.table(rules.filter(r => r.name === 'nanoid'))"
+```
 
-Phinbel flags `bcrypt`, `better-sqlite3` and `sharp` for review. Their APIs and runtime requirements need an application-specific decision. Unknown packages pass through. Unverified versions of registered packages are skipped. This is a finite rule set, so successful builds alone cannot establish runtime compatibility.
+| Package                       | Tested releases         | Strategy | Target or API                    |
+| ----------------------------- | ----------------------- | -------- | -------------------------------- |
+| `crc-native`                  | 1.0.0–1.1.9             | Package  | `crc-universal/fallback.js`      |
+| `@node-rs/crc32`              | 0.1.1–1.10.8            | Adapter  | `crc32, crc32c`                  |
+| `sse4_crc32`                  | 1.0.0–7.0.0             | Adapter  | `calculate, CRC32 / fromStream`  |
+| `utf-8-validate`              | 1.0.0–1.2.2             | Adapter  | `Validation.isValidUTF8`         |
+| `@aws-sdk/util-utf8-node`     | 0.1.0-preview.1–3.259.0 | Adapter  | `UTF-8`                          |
+| `@aws-sdk/util-base64-node`   | 0.1.0-preview.1–3.209.0 | Adapter  | `Base64`                         |
+| `@aws-sdk/util-utf8`          | 3.215.0–3.374.0         | Adapter  | `UTF-8`                          |
+| `@aws-sdk/util-base64`        | 3.202.0–3.374.0         | Adapter  | `Base64`                         |
+| `@smithy/util-utf8`           | 1.0.0–4.5.2             | Adapter  | `UTF-8`                          |
+| `@smithy/util-base64`         | 1.0.0–4.6.2             | Adapter  | `Base64`                         |
+| `fast-crc32c`                 | 0.1.0–2.0.0             | Bundled  | `crc32c.js / impls/js_crc32c.js` |
+| `@chainsafe/fast-crc32c`      | 3.0.0–4.2.0             | Bundled  | `impls/js_crc32c.js`             |
+| `@owncoral/fast-crc32c`       | 2.0.0                   | Bundled  | `impls/js_crc32c.js`             |
+| `bufferutil`                  | 1.0.0–4.3.0             | Bundled  | `fallback.js`                    |
+| `@audc/bufferutil`            | 4.1.0-ac.1–4.1.0-ac.2   | Bundled  | `fallback.js`                    |
+| `utf-8-validate`              | 2.0.0–6.2.0             | Bundled  | `fallback.js`                    |
+| `crc-universal`               | 1.0.0–1.0.5             | Bundled  | `browser.js / fallback.js`       |
+| `crc32-universal`             | 1.0.1                   | Bundled  | `crc32.js`                       |
+| `keccak`                      | 1.0.0–3.0.4             | Bundled  | `js.js`                          |
+| `bigint-buffer`               | 0.1.0–1.1.5             | Adapter  | `Buffer`                         |
+| `@trufflesuite/bigint-buffer` | 1.1.6–1.1.10            | Adapter  | `Buffer`                         |
+| `@vekexasia/bigint-buffer2`   | 1.0.0–1.1.1             | Adapter  | `Uint8Array`                     |
+| `uuid`                        | 1.4.0–3.4.0             | Adapter  | `uuid()`, `v1`, `v4`             |
+| `uuid`                        | 7.0.0-beta.0–14.0.3     | Bundled  | `Web Crypto`                     |
+| `@lukeed/csprng`              | 1.0.0–1.1.0             | Adapter  | `random(size)` → `Buffer`        |
+| `get-random-values`           | 1.0.0–5.0.1             | Adapter  | `crypto.getRandomValues`         |
+| `nanoid`                      | 0.1.0–2.1.11            | Adapter  | `nanoid(size)`                   |
+| `nanoid`                      | 3.0.0–3.3.0             | Adapter  | Legacy generators                |
+| `nanoid`                      | 3.1.17–6.0.2            | Bundled  | `Web Crypto`                     |
+
+- The Node entries of `@lukeed/csprng`, plus `bigint-buffer` and its Truffle fork, return a `Buffer`. Phinbel uses the runtime’s `Buffer` when present and a local shim otherwise. It leaves the browser entry of `@lukeed/csprng` unchanged.
+- `uuid` 1–3 keeps the callable root, `uuid('binary')`, output arrays and offsets. Versions 1–2 also expose `parse` and `unparse`. Direct subpaths such as `uuid/v4` remain outside the rule.
+- Fixed-width BigInt conversions keep the low bytes. `bigint-buffer` and its Truffle fork use the magnitude and `@vekexasia/bigint-buffer2` uses two’s complement.
+- `sse4_crc32` runs in software. Versions 1–5 expose the incremental `CRC32` class and 6–7 provide `fromStream`.
+- AWS SDK and Smithy adapters preserve each version’s Base64 padding checks and string input support. The browser UTF-8 decoder strips a leading byte order mark (BOM). The Node.js decoder preserves it. The bundler’s browser mappings and export conditions select the decoder. For Smithy 4.3+, `toUint8Array` preserves the input byte array starting with `@smithy/core` 3.27.0.
+- `nanoid` 0–2 keeps its callable CommonJS API, default lengths and version-specific URL alphabet. For 3.0.0–3.3.0, Phinbel prefers the bundled production ESM file where available. Other entries use adapters that preserve the exported alphabet and the fixed generator size before 3.3. The invalid exports map in 3.1.14 prevents resolution, so that release is excluded. Web Crypto limits each `getRandomValues` call to 65,536 bytes.
+- Enable `nodejs_compat` to provide global `Buffer` for the three `fast-crc32c` packages, `bufferutil` 1–2, `utf-8-validate` 2–3 and `keccak`. `keccak` also needs Node built-ins used by `readable-stream` and `sse4_crc32` 6–7 needs `node:stream`. We test with compatibility date 2025-10-01. Set `nodeCompat: false` to report unmet requirements on other targets. Phinbel leaves Cloudflare settings unchanged.
+
+Phinbel flags `bcrypt`, `better-sqlite3` and `sharp` for application-specific review. Unknown packages pass through. Check the APIs your Worker uses on a real request.
+
+### Compression with `node:zlib`
+
+Keep your existing imports. The CLI and Worker bundlers can supply a JavaScript adapter for `node:zlib` and `zlib` without `nodejs_compat`, a global `Buffer` or an extra installation. Static imports, literal dynamic imports and CommonJS calls work in dependencies too.
+
+```ts
+import { gzipSync, gunzipSync } from 'node:zlib';
+
+const message = gunzipSync(gzipSync('hello'), { maxOutputLength: 1024 }).toString();
+```
+
+- The adapter provides gzip, zlib-wrapped and raw DEFLATE, automatic `unzip`, Brotli and Zstandard through synchronous functions, callbacks and Transform streams. It also exports `crc32`, `crc32c`, `codes` and `constants`. Prefer named imports so bundlers can drop unused codecs. The adapter targets the Node 24 compression API plus CRC-32C. Node 26’s experimental ZIP archive APIs and the separate `node:zlib/iter` module are outside this rule.
+- The CLI selects this adapter by default. Cloudflare Vite keeps the runtime module when the environment provides it. With Upwind, Edge routes can use the adapter and ordinary Node routes keep their native imports by default. Set `nodeCompat: true` to leave compression to the host or `nodeCompat: false` for a target without Node built-ins. Explicit externals, existing shims and project aliases take priority. To exclude both spellings use `exclude: ['node:zlib', 'zlib']`.
+- JavaScript compression runs on the Worker thread. Brotli and Zstandard decoders buffer their input until completion. Zstandard compression buffers until the end of the stream. Explicit flushes use uncompressed blocks in a single frame and retain earlier input only when a content checksum is requested. Bound input sizes and use `maxOutputLength` with convenience methods. Compressed bytes can differ from Node's output. For advanced tuning, native flush behavior or mid-stream `params()` changes, use the runtime's public API with `nodejs_compat` and `nodeCompat: true`. Private Node handles are unavailable on Workers even with that flag.
+- This is a runtime module. The CLI and `onFinding` report `version: 'builtin'` with a `replacement` path and no package entry in `resolved`. A custom registry can enable just this adapter with `{ builtins: ['node:zlib'] }`.
+
+### SSH, XZ and QStash
+
+These rules run with the same `phinbel()` or CLI defaults. Phinbel changes only the listed packages’ verified files in memory. Other uses of `fs`, `child_process`, `cpu-features` and `node-gyp-build` keep their original resolution.
+
+| Package            | Tested releases | What changes                                                                                                                 |
+| ------------------ | --------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `ssh2`             | 0.2.1–2.0.0     | Skip native CPU detection and the optional addon. Use the JS protocol implementation and an adapter for the Poly1305 module. |
+| `ssh2-streams`     | 0.0.1–0.4.10    | Use public file constants and static helpers in place of runtime code generation.                                            |
+| `ssh2-sftp-client` | 13.0.1          | Read the client version from the package manifest at build time.                                                             |
+| `node-liblzma`     | 0.4.1-rc4–5.2.0 | Keep the installed JS API and use a bundled XZ codec in place of the native or WebAssembly binding.                          |
+| `@upstash/qstash`  | 2.11.0–2.13.0   | Remove computed Node imports such as `import($("fs"))` in the local dev server code, including the shared ESM chunk.         |
+
+- **SSH** needs `nodejs_compat`. The same changes apply when `node-ssh` loads `ssh2`. For `ssh2` 1.0.0–2.0.0, Phinbel adapts the private zlib binding that handles compressed packets. The local Worker test opens SFTP sessions with both `zlib` and delayed `zlib@openssh.com` compression over in-memory streams. The server uses `node:timers` to refresh its keepalive interval after authentication. Worker TCP and crypto support still determine which connections work. Windows agent executables cannot run in a Worker.
+- **XZ** supports XZ/LZMA2 buffers, callbacks and streams. The Node entry requires `nodejs_compat` for `Buffer` and Node streams. From 3.0.0, browser, `/inline` and `/wasm` entries support promises and Web Streams without that flag. Browser sync methods still throw. The codec collects the input in memory and emits output on completion. Use it for bounded inputs. A decoder `memlimit` caps both the dictionary and output size. Native threading, custom filter chains, raw WASM pointers and custom WASM loaders are unavailable.
+- **QStash** keeps its publishing, verification and Worker dev server health check. For local development, run the QStash server separately. The Worker cannot launch a binary.
+
+`phinbel/core` and `phinbel` export `sourceRules` for these files alongside `rules` for entry replacements. Custom integrations call `createResolver().transform(absoluteFile, code)` on the loaded file. It returns the rewritten source or `undefined` to keep the input. A CLI or `onFinding` report for an in-memory change has `action: "replace"`, the same filename for `importer` and `resolved`, and no `replacement` path. Use the package name in `exclude` to disable its file changes.
 
 ## Compatibility registry
 
@@ -89,9 +160,10 @@ export default defineConfig({
 });
 ```
 
-A custom registry replaces both built-in sections. Omitted sections are empty. To extend the defaults, import `defaultRegistry` from `phinbel/registry` and use `defineRegistry({ ...defaultRegistry, rules: [...defaultRegistry.rules, myRule] })`. You can also import a registry object from a shared package or provide the same data in JSON. `defineRegistry` validates and freezes a copy. The public types are `CompatibilityRule` and `CompatibilityRegistry`.
+A custom registry replaces the entire default registry. Omitted sections are empty. To extend the defaults, import `defaultRegistry` from `phinbel/registry` and use `defineRegistry({ ...defaultRegistry, rules: [...defaultRegistry.rules, myRule] })`. You can also import a registry object from a shared package or provide the same data in JSON. `defineRegistry` validates and freezes a copy. The public types are `CompatibilityRule` and `CompatibilityRegistry`.
 
 - Use exact package names, versions and entry paths. Both paths use `/` relative to the same installed package. Paths must be literal, without `./`, `..`, globs or queries. Add `needsBuffer: true` if the implementation requires global `Buffer`. Test custom rules in your Worker.
+- `builtins` selects source transformations and runtime adapters by name, for example `["ssh2", "@upstash/qstash", "node:zlib"]`. To keep all shipped integrations, include `...defaultRegistry` as shown above. Shipped package and adapter rules can be copied unchanged, including through JSON.
 - `unsupported` maps a package name to a reason for all versions. Duplicate rules for the same name, version and entry, chained replacements within a version, or marking a package both supported and unsupported, fail validation.
 - Set `registry: false` to disable automatic replacements and unsupported-package checks. `exclude` and `overrides` still apply, in that order. Use `overrides` for a different package and `phinbel add` to install it. Registry rules only select files already installed.
 
@@ -112,7 +184,7 @@ pnpm exec phinbel build src/worker.ts -o dist/worker.mjs --strict
 ```
 
 - `check` builds the reachable graph in memory, following replacements, without executing the application. Omit the entry to look for `src/index` or `index` in JS or TS. The JSON report includes findings, one importer trail per finding, warnings and errors. If a build fails without a dependency graph, the CLI can make a second pass in memory to recover the trails. The reported diagnostics come from the original build.
-- `build` uses esbuild to write an ES module. By default it leaves Worker APIs and explicit `node:` imports for the runtime. For bare built-in names such as `events`, it first checks installed shims and browser mappings. It does not deploy, inject Wrangler polyfills or change your compatibility flags.
+- `build` uses esbuild to write an ES module. By default it leaves Worker APIs and explicit `node:` imports other than `node:zlib` for the runtime. For bare built-in names such as `events`, it first checks installed shims and browser mappings. It does not deploy, inject Wrangler polyfills or change your compatibility flags.
 - Both accept `--config path/to/file.ts`, `--json` and `--strict`. The flag `--strict` takes precedence over the configured mode for both commands. Exit codes are 0 for success, 1 for a failed check, build or installation and 2 for invalid arguments or configuration.
 
 Set `nodeCompat: false` for a Worker without Node.js compatibility. The CLI rejects static ES imports of unavailable Node built-ins. A CommonJS `require()` or dynamic `import()` fails only when called, so a dependency can catch the error and load a JavaScript fallback. An unconditional call still fails at runtime.
@@ -132,7 +204,7 @@ pnpm exec phinbel add --dry-run --json
 pnpm exec phinbel add
 ```
 
-`add` scans all configured overrides except those in `exclude`, even in audit mode. It needs no app entry. It collects package roots such as `@scope/shim` from `@scope/shim/worker` and follows static imports through local JS and TS adapters without running them. For a local directory, it scans the Worker entries for both `import` and `require`. Computed imports are outside this scan. The built-in rules use files already in the original package.
+`add` scans all configured overrides except those in `exclude`, even in audit mode. It needs no app entry. It collects package roots such as `@scope/shim` from `@scope/shim/worker` and follows static imports through local JS and TS adapters without running them. For a local directory, it scans the Worker entries for both `import` and `require`. Computed imports are outside this scan. Built-in replacements come with the source package or Phinbel and require no installation step.
 
 Review the package names with `--dry-run` first. The JSON report lists planned `packages`, actual `added` packages, `skipped` names and `errors`. Only `add` without `--dry-run` runs a package manager. It saves new packages in `dependencies` under `root` (defaulting to the working directory) and updates the lockfile. A dev-only dependency moves with its existing specifier. Existing runtime, optional and peer declarations are left alone.
 
@@ -210,7 +282,7 @@ pnpm run test
 pnpm run test:upwind
 ```
 
-The suite exercises seven bundler integrations and runs real CLI and Cloudflare Vite bundles in local workerd through Miniflare. The additional Upwind suite runs production Next.js builds with Turbopack and webpack. CI enables both. No Cloudflare credentials or deployment are required.
+The suite builds with seven bundlers and runs real CLI and Cloudflare Vite bundles in local workerd through Miniflare. The additional Upwind suite runs production Next.js builds with Turbopack and webpack. CI enables both. No Cloudflare credentials or deployment are required. Run `pnpm run test:releases` separately to test the registered npm archives in workerd.
 
 See [Contributing](CONTRIBUTING.md) for rule tests, workflow SHA pins and [releases](CONTRIBUTING.md#releasing-phinbel). Report vulnerabilities
 privately as described in the [security policy](SECURITY.md).

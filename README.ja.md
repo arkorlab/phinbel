@@ -20,7 +20,7 @@ pnpm exec phinbel check src/worker.ts --json
 pnpm exec phinbel build src/worker.ts -o dist/worker.mjs --strict
 ```
 
-`check` はアプリを実行せずに、置換後の依存関係をメモリー上で解析します。`build` は ES モジュールを生成します。どちらも作業ディレクトリーの設定を自動で読み込みます。`--strict` を指定すると設定ファイルのモードより優先されます。CLI は `events` などの組み込みモジュール名について、インストール済みの互換パッケージと `browser` 設定を先に確認します。既定では明示的な `node:` の読み込みを実行環境に委ねます。デプロイは行いません。
+`check` はアプリを実行せずに、置換後の依存関係をメモリー上で解析します。`build` は ES モジュールを生成します。どちらも作業ディレクトリーの設定を自動で読み込みます。`--strict` を指定すると設定ファイルのモードより優先されます。CLI は `events` などの組み込みモジュール名について、インストール済みの互換パッケージと `browser` 設定を先に確認します。既定では `node:zlib` を除き、明示的な `node:` の読み込みを実行環境に委ねます。デプロイは行いません。
 
 Node.js 互換性のない Worker には `nodeCompat: false` を指定します。使えない Node.js 組み込みモジュールの静的な ES インポートは CLI がビルド時にエラーにします。`require()` や動的な `import()` は呼び出したときに失敗するため、依存ライブラリーがエラーを捕捉して JavaScript 実装に切り替えられます。
 
@@ -41,7 +41,7 @@ pnpm exec phinbel add --dry-run --json
 pnpm exec phinbel add
 ```
 
-`add` はエントリーファイルを必要とせず、`audit` モードでも `exclude` を除くすべての `overrides` を調べます。`@scope/shim/worker` からは `@scope/shim` を抽出します。ローカルの JS・TS アダプターは実行せず、静的に特定できるインポートをたどります。ディレクトリーを指定した場合は、Workers 向けの `import` と `require` の両方のエントリーを調べます。実行時に名前が決まる依存関係は対象外です。組み込みルールは元のパッケージに同梱された実装を使うため、追加は不要です。
+`add` はエントリーファイルを必要とせず、`audit` モードでも `exclude` を除くすべての `overrides` を調べます。`@scope/shim/worker` からは `@scope/shim` を抽出します。ローカルの JS・TS アダプターは実行せず、静的に特定できるインポートをたどります。ディレクトリーを指定した場合は、Workers 向けの `import` と `require` の両方のエントリーを調べます。実行時に名前が決まる依存関係は対象外です。組み込みルールの置換先は元のパッケージまたは Phinbel に含まれるため、追加は不要です。
 
 まず `--dry-run` でパッケージ名を確認してください。`--json` では追加予定の `packages`、実際に追加した `added`、追加を省いた `skipped`、エラーの `errors` を確認できます。`--dry-run` なしの `add` だけがパッケージマネージャーを呼び出し、`root`（既定は作業ディレクトリー）の `package.json` の `dependencies` とロックファイルを更新します。`devDependencies` にだけある場合はバージョン指定を保って移動し、既存の通常依存、任意依存、ピア依存は維持します。
 
@@ -49,15 +49,88 @@ pnpm exec phinbel add
 
 ## 置換の範囲
 
-| 対象                 | 選択する実装              |
-| -------------------- | ------------------------- |
-| fast-crc32c@2.0.0    | 同梱の impls/js_crc32c.js |
-| bufferutil@4.3.0     | 同梱の fallback.js        |
-| utf-8-validate@6.2.0 | 同梱の fallback.js        |
+アプリのインポートはそのままに、`phinbel()` または `phinbel build` を使えます。設定ファイル、`overrides`、`phinbel add` は不要です。元のパッケージに**同梱**された実装、Phinbel の依存としてインストールされる**互換パッケージ**、API の差異を吸収する**アダプター**から自動で選びます。たとえば `@node-rs/crc32` のアダプターは `crc-32` の符号付きの値を符号なしのチェックサムに変換し、前回の結果を初期値として受け取れます。
 
-バンドラーが実際に解決したパッケージの名前、バージョン、エントリーを照合します。同じ名前の異なるバージョンが混在しても個別に判定します。fast-crc32c にはグローバルの Buffer が必要です。`nodeCompat` は実行環境の互換設定を伝えるための値です。Workers 側の設定は変更しません。
+表は動作を確認した最初と最後のバージョンを示します。読み込み元ごとに、実際に解決されたパッケージ名、**正確なバージョン**、対象ファイルを[登録内容](src/rules.ts)と照合します。未登録の版、無関係なサブパス、バンドラーがすでに選んだ置換先はそのまま使います。個別のバージョンとエントリーは次のコマンドで確認できます。
 
-`bcrypt`、`better-sqlite3`、`sharp` は要確認として報告します。未登録のパッケージはそのまま通します。
+```sh
+node --input-type=module -e "import { rules } from 'phinbel/core'; console.table(rules.filter(r => r.name === 'nanoid'))"
+```
+
+| パッケージ                    | 確認した版の範囲        | 方式           | 置換先または API                 |
+| ----------------------------- | ----------------------- | -------------- | -------------------------------- |
+| `crc-native`                  | 1.0.0–1.1.9             | 互換パッケージ | `crc-universal/fallback.js`      |
+| `@node-rs/crc32`              | 0.1.1–1.10.8            | アダプター     | `crc32, crc32c`                  |
+| `sse4_crc32`                  | 1.0.0–7.0.0             | アダプター     | `calculate, CRC32 / fromStream`  |
+| `utf-8-validate`              | 1.0.0–1.2.2             | アダプター     | `Validation.isValidUTF8`         |
+| `@aws-sdk/util-utf8-node`     | 0.1.0-preview.1–3.259.0 | アダプター     | `UTF-8`                          |
+| `@aws-sdk/util-base64-node`   | 0.1.0-preview.1–3.209.0 | アダプター     | `Base64`                         |
+| `@aws-sdk/util-utf8`          | 3.215.0–3.374.0         | アダプター     | `UTF-8`                          |
+| `@aws-sdk/util-base64`        | 3.202.0–3.374.0         | アダプター     | `Base64`                         |
+| `@smithy/util-utf8`           | 1.0.0–4.5.2             | アダプター     | `UTF-8`                          |
+| `@smithy/util-base64`         | 1.0.0–4.6.2             | アダプター     | `Base64`                         |
+| `fast-crc32c`                 | 0.1.0–2.0.0             | 同梱           | `crc32c.js / impls/js_crc32c.js` |
+| `@chainsafe/fast-crc32c`      | 3.0.0–4.2.0             | 同梱           | `impls/js_crc32c.js`             |
+| `@owncoral/fast-crc32c`       | 2.0.0                   | 同梱           | `impls/js_crc32c.js`             |
+| `bufferutil`                  | 1.0.0–4.3.0             | 同梱           | `fallback.js`                    |
+| `@audc/bufferutil`            | 4.1.0-ac.1–4.1.0-ac.2   | 同梱           | `fallback.js`                    |
+| `utf-8-validate`              | 2.0.0–6.2.0             | 同梱           | `fallback.js`                    |
+| `crc-universal`               | 1.0.0–1.0.5             | 同梱           | `browser.js / fallback.js`       |
+| `crc32-universal`             | 1.0.1                   | 同梱           | `crc32.js`                       |
+| `keccak`                      | 1.0.0–3.0.4             | 同梱           | `js.js`                          |
+| `bigint-buffer`               | 0.1.0–1.1.5             | アダプター     | `Buffer`                         |
+| `@trufflesuite/bigint-buffer` | 1.1.6–1.1.10            | アダプター     | `Buffer`                         |
+| `@vekexasia/bigint-buffer2`   | 1.0.0–1.1.1             | アダプター     | `Uint8Array`                     |
+| `uuid`                        | 1.4.0–3.4.0             | アダプター     | `uuid()`, `v1`, `v4`             |
+| `uuid`                        | 7.0.0-beta.0–14.0.3     | 同梱           | `Web Crypto`                     |
+| `@lukeed/csprng`              | 1.0.0–1.1.0             | アダプター     | `random(size)` → `Buffer`        |
+| `get-random-values`           | 1.0.0–5.0.1             | アダプター     | `crypto.getRandomValues`         |
+| `nanoid`                      | 0.1.0–2.1.11            | アダプター     | `nanoid(size)`                   |
+| `nanoid`                      | 3.0.0–3.3.0             | アダプター     | 旧版の生成関数                   |
+| `nanoid`                      | 3.1.17–6.0.2            | 同梱           | `Web Crypto`                     |
+
+- `@lukeed/csprng` の Node.js 向けエントリーと `bigint-buffer` および Truffle 版は、実行環境に `Buffer` がなければアダプター内の互換実装を使って `Buffer` を返します。`@lukeed/csprng` のブラウザー向けエントリーはそのまま使います。
+- `uuid` 1〜3 系では `uuid()`、`uuid('binary')`、出力先の配列と書き込み位置の指定に対応します。1〜2 系では `parse` と `unparse` も使えます。`uuid/v4` などのサブパスは置換の対象外です。
+- 固定幅の BigInt 変換では下位バイトを残します。`bigint-buffer` と Truffle 版は絶対値、`@vekexasia/bigint-buffer2` は2の補数を使います。
+- `sse4_crc32` はソフトウェアで計算します。1〜5 系は逐次更新用の `CRC32` クラス、6〜7 系は `fromStream` に対応します。
+- AWS SDK と Smithy のアダプターは Base64 のパディング検査や文字列入力の扱いをバージョンに合わせます。UTF-8 の先頭の BOM はブラウザー向けでは取り除き、Node.js 向けでは残します。どちらを使うかはバンドラーの `browser` マッピングとエクスポート条件に従います。Smithy 4.3 以降では、依存先の `@smithy/core` が 3.27.0 以上なら `toUint8Array` は入力の `Uint8Array` をそのまま返します。
+- `nanoid` 0〜2 系では関数を直接呼び出す CommonJS API、既定の長さ、ID に使う記号を維持します。3.0.0〜3.3.0 では同梱の本番用 ESM ファイルが使える場合は優先します。その他のエントリーではアダプターが各版の `urlAlphabet` と、3.3 未満で生成関数の作成時に長さを固定する挙動を維持します。3.1.14 は公開版の `exports` が不正で解決できないため対象外です。Web Crypto の `getRandomValues` は1回につき 65,536 バイトまでです。
+- `fast-crc32c` の3パッケージ、`bufferutil` 1〜2 系、`utf-8-validate` 2〜3 系、`keccak` はグローバルの `Buffer` を使うため、`nodejs_compat` を有効にしてください。`keccak` は `readable-stream` が使う Node.js 組み込みモジュール、`sse4_crc32` 6〜7 系は `node:stream` も必要です。互換性日付を 2025-10-01 として検証しています。互換機能がない環境では `nodeCompat: false` で要件を満たさない場合に報告します。Workers 側の設定は変更しません。
+
+`bcrypt`、`better-sqlite3`、`sharp` は要確認として報告します。未登録のパッケージはそのまま通します。実際に Worker にリクエストを送り、利用する API の動作を確認してください。
+
+### `node:zlib` による圧縮と展開
+
+既存の `node:zlib` と `zlib` の読み込みをそのまま使えます。CLI と Worker 向けバンドラーでは、`nodejs_compat` やグローバルの `Buffer` がなくても、同梱の JavaScript アダプターが動きます。依存パッケージ内の静的な `import`、文字列リテラルによる動的な `import()`、CommonJS の `require()` も対象です。
+
+```ts
+import { gzipSync, gunzipSync } from 'node:zlib';
+
+const message = gunzipSync(gzipSync('hello'), { maxOutputLength: 1024 }).toString();
+```
+
+- gzip、DEFLATE（zlib 形式と raw 形式）、形式を自動判別する `unzip`、Brotli、Zstandard で同期 API、コールバック、Transform ストリームを使えます。`crc32`、`crc32c`、`codes`、`constants` も提供します。名前付きインポートを使うと、バンドラーが使わないコーデックを除外できます。対象は Node.js 24 の圧縮 API と CRC-32C です。Node.js 26 の実験的な ZIP アーカイブ API と別モジュールの `node:zlib/iter` は対象外です。
+- CLI は既定でアダプターを使います。Cloudflare Vite は実行環境に組み込み実装があればそれを使います。Upwind では既定で Edge ルートにアダプターを適用し、通常の Node.js ルートでは組み込み実装を維持します。実行環境に任せる場合は `nodeCompat: true`、Node.js 組み込みモジュールを使えない場合は `nodeCompat: false` を指定できます。明示的な外部化、既存の互換実装、プロジェクトのエイリアスを優先します。両方の名前を対象外にするには `exclude: ['node:zlib', 'zlib']` を指定します。
+- JavaScript 版は Worker のスレッド上で処理します。Brotli と Zstandard の展開、Zstandard の圧縮では入力全体をメモリーに保持します。Zstandard の圧縮で明示的にフラッシュすると、単一フレーム内に非圧縮ブロックを書き出します。このとき、出力済みの入力を保持するのはチェックサムを指定した場合だけです。入力サイズを制限し、一括処理では `maxOutputLength` を指定してください。圧縮後のバイト列は Node.js と異なる場合があります。高度な圧縮パラメーター、ネイティブのフラッシュ動作、処理途中の `params()` による変更が必要な場合は `nodejs_compat` と `nodeCompat: true` を指定して実行環境の公開 API を使います。この場合も Workers では Node.js 内部のハンドルを利用できません。
+- 組み込みモジュールのため、CLI と `onFinding` は `version: 'builtin'` と置換先の `replacement` を返し、`resolved` は省略します。独自レジストリーでは `{ builtins: ['node:zlib'] }` でこのアダプターだけを有効にできます。
+
+### SSH、XZ、QStash
+
+`phinbel()` または CLI を使えば、次のパッケージにも追加設定なしで対応します。バンドラーが読み込んだ検証済みのファイルだけをメモリー上で書き換えます。インストール済みのファイルや、他のパッケージからの `fs`、`child_process`、`cpu-features`、`node-gyp-build` の読み込みには影響しません。
+
+| パッケージ         | 検証したバージョン | 処理内容                                                                                                 |
+| ------------------ | ------------------ | -------------------------------------------------------------------------------------------------------- |
+| `ssh2`             | 0.2.1〜2.0.0       | CPU 検出と任意のネイティブアドオンを省き、JavaScript 実装と Poly1305 のアダプターを使います。            |
+| `ssh2-streams`     | 0.0.1〜0.4.10      | ファイル操作の定数を公開 API から取得し、実行時のコード生成を避けます。                                  |
+| `ssh2-sftp-client` | 13.0.1             | ビルド時にパッケージのバージョンを読み取ります。                                                         |
+| `node-liblzma`     | 0.4.1-rc4〜5.2.0   | 各版の JavaScript API を維持し、ネイティブ実装や WebAssembly を同梱の XZ コーデックに置き換えます。      |
+| `@upstash/qstash`  | 2.11.0〜2.13.0     | 共有 ESM チャンクを含め、ローカル開発サーバー用の `import($("fs"))` などの動的な読み込みを取り除きます。 |
+
+- **SSH** には `nodejs_compat` が必要です。`node-ssh` が内部で使う `ssh2` にも適用します。`ssh2` 1.0.0〜2.0.0 が圧縮パケットを処理するときに呼び出す zlib の内部 API も置換します。ローカルの Worker でメモリー上のストリームを使い、即時圧縮の `zlib` と認証後に圧縮を始める `zlib@openssh.com` の両方で SFTP 接続を検証しています。認証後のキープアライブには `node:timers` を使います。実際に利用できる接続先と暗号方式は Workers の TCP と暗号 API によります。Windows のエージェント用の実行ファイルは起動できません。
+- **XZ** は XZ/LZMA2 のバッファー処理、コールバック、ストリームに対応します。Node.js 向けは `Buffer` と Node.js のストリームを使うため `nodejs_compat` が必要です。3.0.0 以降のブラウザー向け、`/inline`、`/wasm` では互換フラグなしで Promise と Web Streams が使えます。ブラウザー向けの同期 API は元の仕様どおり例外になります。入力全体をメモリーに保持し、処理の終了時に出力するため、データ量を制限してください。展開時の `memlimit` は辞書と出力サイズの両方に適用します。ネイティブの並列処理、独自のフィルター列、WASM のポインターや独自ローダーは使えません。
+- **QStash** はメッセージの送信、検証、Worker からの開発サーバーの疎通確認を維持します。開発サーバーのバイナリーは Worker から起動できないため、別途起動してください。
+
+`phinbel/core` と `phinbel` は、エントリー置換用の `rules` とファイル変換用の `sourceRules` を公開します。独自に組み込む場合は、読み込んだファイルを `createResolver().transform(absoluteFile, code)` に渡します。変更があるときは変換後のソース、ないときは `undefined` を返します。ファイル変換時の CLI と `onFinding` の報告は `action: "replace"` で、`importer` と `resolved` は同じファイルになり、`replacement` は付きません。変換を無効にするにはパッケージ名を `exclude` に指定します。登録済みの npm 公開版は `pnpm run test:releases` で検証できます。
 
 ## 設定ファイルを使う場合
 
@@ -105,9 +178,10 @@ export default defineConfig({
 });
 ```
 
-独自のレジストリーを指定すると、組み込みの `rules` と `unsupported` の両方が入れ替わり、省略した項目は空になります。組み込みルールを残して追加する場合は `phinbel/registry` から `defaultRegistry` をインポートし、`defineRegistry({ ...defaultRegistry, rules: [...defaultRegistry.rules, myRule] })` と書きます。共有パッケージからオブジェクトを読み込む方法や、同じ構造の JSON も使えます。`defineRegistry` はデータを検証し、変更できないコピーを返します。型は `CompatibilityRegistry` と `CompatibilityRule` を公開しています。
+独自のレジストリーを指定すると、組み込みのレジストリー全体が入れ替わり、省略した項目は空になります。組み込みルールを残して追加する場合は `phinbel/registry` から `defaultRegistry` をインポートし、`defineRegistry({ ...defaultRegistry, rules: [...defaultRegistry.rules, myRule] })` と書きます。共有パッケージからオブジェクトを読み込む方法や、同じ構造の JSON も使えます。`defineRegistry` はデータを検証し、変更できないコピーを返します。型は `CompatibilityRegistry` と `CompatibilityRule` を公開しています。
 
 - パッケージ名、バージョン、エントリーは完全一致で指定します。両方のパスは同じパッケージ内の相対パスで、区切りは `/` です。`./`、`..`、glob、クエリは使えません。グローバルの `Buffer` が必要な場合は `needsBuffer: true` を指定します。独自のルールは対象の Worker で動作を確認してください。
+- `builtins` では `["ssh2", "@upstash/qstash", "node:zlib"]` のように名前でソース変換や組み込みモジュールのアダプターを選べます。すべて残す場合は上の例のように `...defaultRegistry` を指定します。同梱の互換パッケージやアダプターのルールは、内容を変えずに JSON で受け渡すこともできます。
 - `unsupported` には、すべてのバージョンを非対応とするパッケージ名と理由を指定します。名前・バージョン・エントリーが同じルールの重複や、同じバージョンで置換を連鎖させるルール、同一パッケージを `rules` と `unsupported` の両方に登録するとエラーになります。
 - `registry: false` で自動置換と非対応パッケージの検出を無効化できます。`exclude` と `overrides` は引き続き有効です。別のパッケージを使う場合は `overrides` を指定して `phinbel add` で追加します。レジストリーが選ぶのはインストール済みのファイルだけです。
 

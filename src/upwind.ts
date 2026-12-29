@@ -6,9 +6,10 @@ import type { UpwindPlugin } from '@stayingupwind/adapter';
 import { createWebpackPlugin } from 'unplugin';
 
 import { loadOptions } from './config.js';
-import { createResolver, validateOptions, type Options } from './core.js';
+import { validateOptions, type Options } from './core.js';
 import { isClientEntry } from './next-boundary.js';
-import { getRegistry } from './registry.js';
+import { getRegistry, getSourceRules } from './registry.js';
+import { zlibRule } from './rules.js';
 import { webpackHooks } from './webpack.js';
 
 type NextBuildConfig = Parameters<NonNullable<UpwindPlugin['modifyConfig']>>[0];
@@ -23,12 +24,12 @@ export type UpwindOptions = Pick<
 function bundleCandidates(
   config: NextBuildConfig,
   options: UpwindOptions,
-  { rules }: ActiveRegistry,
+  registry: ActiveRegistry,
 ) {
   if (options.mode === 'audit') return;
   const external = new Set(config.serverExternalPackages);
   const targets = new Set(config.transpilePackages);
-  for (const { name } of rules) {
+  for (const { name } of [...registry.rules, ...getSourceRules(registry)]) {
     if (!external.has(name) && !options.exclude?.includes(name)) targets.add(name);
   }
   for (const source of Object.keys(options.overrides ?? {})) {
@@ -50,8 +51,9 @@ function bundleCandidates(
 function installTurbopack(
   config: NextBuildConfig,
   options: UpwindOptions,
-  { rules, unsupported }: ActiveRegistry,
+  registry: ActiveRegistry,
 ) {
+  const { rules, unsupported } = registry;
   // Turbopack cannot run unplugin's resolveId. Use the file it actually
   // selected, preserving package versions and conditional exports.
   const resolveExtensions = config.turbopack?.resolveExtensions;
@@ -75,14 +77,59 @@ function installTurbopack(
     // The loader verifies this is the actual entry before replacing it.
     entries.add(`${name}/**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx}`);
   }
-  for (const { name, entry } of rules) {
-    if (!packages.has(name) && !options.exclude?.includes(name)) entries.add(`${name}/${entry}`);
+  for (const { name, entry, strategy, replacement, needsBuffer, needsStream } of rules) {
+    if (packages.has(name) || options.exclude?.includes(name)) continue;
+    entries.add(`${name}/${entry}`);
+    // Edge resolution can reach the bundled file directly via a browser
+    // mapping. Let core check its runtime requirements on that path too.
+    if (options.nodeCompat === false && strategy === 'bundled' && (needsBuffer || needsStream)) {
+      entries.add(`${name}/${replacement}`);
+    }
+  }
+  for (const rule of getSourceRules(registry)) {
+    if (packages.has(rule.name) || options.exclude?.includes(rule.name)) continue;
+    for (const entry of rule.entries) entries.add(rule.name + '/' + entry);
   }
   const merged = { ...config.turbopack?.rules };
   for (const entry of entries) {
     const glob = `**/node_modules/${entry}`;
     // Leave an existing rule for exactly this file in charge.
     merged[glob] ??= { condition: { all: ['production', { not: 'browser' }] }, loaders };
+  }
+  // Built-ins have no on-disk entry to load. Inspect only candidate importers
+  // in Edge routes, and Node routes explicitly targeting a non-Node Worker.
+  if (registry.builtins?.includes(zlibRule.name) && options.nodeCompat !== true) {
+    const exclude = zlibRule.sources.filter(
+      (id) =>
+        options.exclude?.includes(id) ||
+        config.serverExternalPackages?.includes(id) ||
+        config.turbopack?.resolveAlias?.[id] !== undefined,
+    );
+    if (exclude.length < zlibRule.sources.length) {
+      const target =
+        options.nodeCompat === false ? { not: 'browser' as const } : ('edge-light' as const);
+      const settings: Options = {
+        mode: options.mode,
+        exclude,
+        registry: { builtins: [zlibRule.name] },
+      };
+      merged['*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}'] ??= {
+        condition: {
+          all: [
+            'production',
+            target,
+            { not: { path: '**/node_modules/next/**' } },
+            { content: /["'`](?:node:)?zlib["'`]/ },
+          ],
+        },
+        loaders: [
+          {
+            loader: loaders[0].loader,
+            options: { phinbel: JSON.stringify(settings), builtinImports: true },
+          },
+        ],
+      };
+    }
   }
   config.turbopack = { ...config.turbopack, rules: merged };
 }
@@ -91,7 +138,7 @@ function installTurbopack(
 // modules in place so Next can generate its client references.
 const nextWebpack = createWebpackPlugin<UpwindOptions, false>((options) =>
   webpackHooks(
-    createResolver(options),
+    options,
     (file) =>
       isAbsolute(file) &&
       /\.[cm]?[jt]sx?$/.test(file) &&
@@ -122,6 +169,7 @@ export function phinbel(options: UpwindOptions = {}): UpwindPlugin {
       const active = getRegistry(registry);
       if (
         !active.rules.length &&
+        !active.builtins?.length &&
         !Object.keys(active.unsupported).length &&
         !Object.keys(overrides ?? {}).some((name) => !exclude?.includes(name))
       )

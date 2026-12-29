@@ -1,27 +1,167 @@
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
+import { realpathSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createRequire, findPackageJSON } from 'node:module';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
-import { createResolver, rules, validateOptions } from 'phinbel/core';
+import { createResolver, resolveWorker, rules, validateOptions } from 'phinbel/core';
 
 const require = createRequire(import.meta.url);
 const importer = import.meta.filename;
 const crc = 'fast-crc32c';
 
-test('registry entries refer to files inside the selected package', () => {
+function replacement(dir, rule) {
+  if (rule.strategy === 'package') return require.resolve(rule.replacement);
+  if (rule.strategy === 'adapter') return require.resolve('../dist/' + rule.replacement);
+  return join(dir, rule.replacement);
+}
+
+test('pinned package roots resolve to the registered implementations', () => {
   const resolver = createResolver();
-  for (const rule of rules) {
-    const entry = require.resolve(rule.name);
-    const target = join(dirname(entry), rule.replacement);
-    assert.equal(resolver.resolve(rule.name, importer, entry), target);
-    assert.equal(resolver.resolveEntry(entry), target);
-    assert.equal(resolver.resolveEntry(target), undefined);
-    assert.equal(resolver.resolve(rule.name + '/' + rule.entry, importer, entry), undefined);
-    assert.equal(resolver.resolve(rule.name, importer, entry + '?raw'), undefined);
+  const { dependencies, devDependencies } = require('../package.json');
+  for (const name of new Set(rules.map((rule) => rule.name))) {
+    const version = dependencies[name] ?? devDependencies[name];
+    // Keep the legacy native bigint-buffer addon out of the development install.
+    if (name === 'bigint-buffer') continue;
+    // Node resolves pnpm links for a module, but findPackageJSON keeps the link.
+    const dir = dirname(realpathSync(findPackageJSON(name, import.meta.url)));
+    const roots = new Set([
+      require.resolve(name),
+      fileURLToPath(import.meta.resolve(name)),
+      resolveWorker(import.meta.dirname, name, 'import'),
+      resolveWorker(import.meta.dirname, name, 'require'),
+    ]);
+    const matches = rules.filter((rule) => rule.name === name && rule.version === version);
+    assert.ok(matches.length, name);
+    for (const rule of matches) {
+      const entry = join(dir, rule.entry);
+      const target = replacement(dir, rule);
+      assert.ok(roots.has(entry), entry);
+      assert.equal(resolver.resolve(name, importer, entry), target);
+      assert.equal(resolver.resolveEntry(entry), target);
+      assert.equal(resolver.resolve(name, importer, target), undefined);
+      assert.equal(resolver.resolveEntry(target), undefined);
+      assert.equal(resolver.resolve(name + '/' + rule.entry, importer, entry), undefined);
+      assert.equal(resolver.resolve(name, importer, entry + '?raw'), undefined);
+      const excluded = createResolver({ exclude: [name] });
+      assert.equal(excluded.resolve(name, importer, entry), undefined);
+      assert.equal(excluded.resolveEntry(entry), undefined);
+    }
   }
   assert.equal(resolver.resolve(crc, importer, require.resolve('bufferutil')), undefined);
   assert.equal(resolver.resolve(crc, importer, '\0virtual'), undefined);
+});
+
+test('each nested version selects only its own entries and respects runtime requirements', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'phinbel-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const consumer = join(root, 'node_modules', 'consumer');
+  const entrypoint = join(consumer, 'index.js');
+  const events = [];
+  const resolver = createResolver({ mode: 'strict', onFinding: (event) => events.push(event) });
+  const web = createResolver({ mode: 'strict', nodeCompat: false });
+  const keys = new Set();
+  for (const rule of rules) {
+    const { name, version, entry, strategy } = rule;
+    const key = name + '@' + version + '/' + entry;
+    assert.ok(!keys.has(key), key);
+    keys.add(key);
+    const dir = join(consumer, 'node_modules', name);
+    const file = join(dir, entry);
+    const target = replacement(dir, rule);
+    const manifest = join(dir, 'package.json');
+    for (const path of strategy === 'bundled' ? [file, target] : [file]) {
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, '');
+    }
+    await writeFile(manifest, JSON.stringify({ name, version, main: entry }));
+    assert.equal(resolver.resolve(name, entrypoint, file), target, key);
+    assert.equal(events.pop()?.version, version);
+    assert.equal(resolver.resolveEntry(file), target, key);
+    assert.equal(resolver.resolve(name, entrypoint, join(dir, 'other.js')), undefined, key);
+    if (rule.needsBuffer || rule.needsStream) {
+      assert.throws(() => web.resolve(name, entrypoint, file), /nodejs_compat/, key);
+    } else {
+      assert.equal(web.resolve(name, entrypoint, file), target, key);
+    }
+    await writeFile(manifest, JSON.stringify({ name, version: version + '-untested' }));
+    assert.equal(resolver.resolve(name, entrypoint, file), undefined, key);
+    assert.equal(events.pop()?.action, 'skip', key);
+  }
+});
+
+test('Smithy uses the serde version installed beside each copy of util-utf8', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'phinbel-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const resolver = createResolver({ root });
+  const name = '@smithy/util-utf8';
+  const rows = rules.filter((r) => r.name === name && r.version === '4.3.0');
+  assert.equal(rows.length, 2);
+  for (const version of ['3.24.0', '3.26.0', '3.27.0', '3.44.0']) {
+    const modules = join(root, version, 'node_modules');
+    const pkg = join(modules, name);
+    const core = join(modules, '@smithy/core');
+    await mkdir(pkg, { recursive: true });
+    await mkdir(core);
+    await writeFile(join(pkg, 'package.json'), JSON.stringify({ name, version: '4.3.0' }));
+    const manifest = join(core, 'package.json');
+    await writeFile(manifest, JSON.stringify({ name: '@smithy/core', version }));
+    for (const row of rows) {
+      const file = join(pkg, row.entry);
+      const dependencies = { fileDependencies: new Set() };
+      const target = resolver.resolve(name, importer, file, undefined, dependencies);
+      assert.ok(dependencies.fileDependencies.has(manifest));
+      assert.equal(resolver.resolveEntry(file), target);
+      const { toUint8Array } = require(target);
+      const preserves = version === '3.27.0' || version === '3.44.0';
+      for (const input of [Uint8Array.of(1, 2, 3, 4), Buffer.of(1, 2, 3, 4)]) {
+        const bytes = input.subarray(1, 3);
+        const view = toUint8Array(bytes);
+        assert.equal(view === bytes, preserves);
+        assert.equal(Buffer.isBuffer(view), preserves && Buffer.isBuffer(bytes));
+        assert.equal(view.buffer, bytes.buffer);
+        assert.equal(view.byteOffset, bytes.byteOffset);
+        assert.deepEqual([...view], [2, 3]);
+      }
+    }
+  }
+});
+
+test('built-in dependencies and adapters are independent of the application root', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'phinbel-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const shadow = join(root, 'node_modules', 'crc-universal');
+  await mkdir(shadow, { recursive: true });
+  await writeFile(join(shadow, 'fallback.js'), 'throw new Error("wrong package")');
+  await writeFile(join(root, 'override.cjs'), '');
+  const events = [];
+  for (const [name, target] of [
+    ['crc-native', require.resolve('crc-universal/fallback.js')],
+    ['@node-rs/crc32', require.resolve('../dist/adapters/crc.cjs')],
+  ]) {
+    const audit = createResolver({ root, mode: 'audit', onFinding: (event) => events.push(event) });
+    assert.equal(audit.resolve(name, importer), undefined);
+    assert.equal(events.pop()?.replacement, target);
+    const overrides = { [name]: './override.cjs' };
+    assert.equal(
+      createResolver({ root, overrides }).resolve(name, importer),
+      join(root, 'override.cjs'),
+    );
+    assert.equal(
+      createResolver({ root, overrides, exclude: [name] }).resolve(name, importer),
+      undefined,
+    );
+  }
+});
+
+test('strict mode rejects fallback loaders that need a global Buffer', () => {
+  const resolver = createResolver({ mode: 'strict', nodeCompat: false });
+  for (const name of ['fast-crc32c', '@chainsafe/fast-crc32c', 'keccak']) {
+    assert.throws(() => resolver.resolve(name, importer), /Buffer/);
+  }
 });
 
 test('exclude takes priority, audit reports without redirecting, strict rejects incompatible settings', () => {
@@ -38,10 +178,6 @@ test('exclude takes priority, audit reports without redirecting, strict rejects 
   assert.equal(events[0].replacement, require.resolve(crc + '/impls/js_crc32c.js'));
   assert.equal(createResolver({ nodeCompat: false, onFinding }).resolve(crc, importer), undefined);
   assert.equal(events[1].action, 'unsupported');
-  assert.throws(
-    () => createResolver({ nodeCompat: false, mode: 'strict' }).resolve(crc, importer),
-    /Buffer/,
-  );
   assert.throws(
     () => createResolver({ overrides: { [crc]: './missing.js' } }).resolve(crc, importer),
     /missing/,

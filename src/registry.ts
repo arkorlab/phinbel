@@ -1,12 +1,19 @@
 import { isBuiltin } from 'node:module';
+import { isDeepStrictEqual } from 'node:util';
 
-/** Both paths are relative to the installed package, with forward slashes. */
+import { rules as shipped, sourceRules, zlibRule } from './rules.js';
+
+/** Custom rule paths are relative to the installed package, with forward slashes. */
 export interface CompatibilityRule {
   readonly name: string;
   readonly version: string;
   readonly entry: string;
   readonly replacement: string;
   readonly needsBuffer?: boolean;
+  /** Reserved for the shipped rules. Custom registries can retain these unchanged. */
+  readonly strategy?: (typeof shipped)[number]['strategy'];
+  readonly needsStream?: boolean;
+  readonly variant?: (typeof shipped)[number]['variant'];
   readonly reason: string;
 }
 
@@ -14,6 +21,27 @@ export interface CompatibilityRule {
 export interface CompatibilityRegistry {
   readonly rules?: readonly CompatibilityRule[];
   readonly unsupported?: Readonly<Record<string, string>>;
+  /** Additional built-in integrations, selected by name. */
+  readonly builtins?: readonly string[];
+}
+
+type Registry = Required<Pick<CompatibilityRegistry, 'rules' | 'unsupported'>> &
+  Pick<CompatibilityRegistry, 'builtins'>;
+
+const builtinNames = new Set([...sourceRules.map((r) => r.name), zlibRule.name]);
+const keyOf = ({ name, version, entry }: CompatibilityRule) => name + '@' + version + '/' + entry;
+const shippedRules = new Map(
+  shipped.map((rule) => {
+    if (rule.variant) {
+      Object.freeze(rule.variant.versions);
+      Object.freeze(rule.variant);
+    }
+    return [keyOf(rule), Object.freeze(rule)];
+  }),
+);
+
+export function getSourceRules(registry: Registry): typeof sourceRules {
+  return sourceRules.filter((rule) => registry.builtins?.includes(rule.name));
 }
 
 function checkObject(value: unknown, fields?: string[]) {
@@ -72,20 +100,28 @@ function checkReason(reason: string) {
 }
 
 /** Validate and snapshot data so subsequent edits cannot change an active resolver. */
-export function defineRegistry(registry: CompatibilityRegistry): Required<CompatibilityRegistry> {
-  checkObject(registry, ['rules', 'unsupported']);
-  const { rules = [], unsupported = {} } = registry;
+export function defineRegistry(registry: CompatibilityRegistry): Registry {
+  checkObject(registry, ['rules', 'unsupported', 'builtins']);
+  const { rules = [], unsupported = {}, builtins = [] } = registry;
+  if (
+    !Array.isArray(builtins) ||
+    builtins.some((name) => !builtinNames.has(name)) ||
+    new Set(builtins).size !== builtins.length
+  )
+    throw new TypeError('Expected unique built-in integration names in the compatibility registry');
   if (!Array.isArray(rules)) throw new TypeError('Registry rules must be an array');
   checkObject(unsupported);
   const reasons = Object.entries(unsupported);
   for (const [name, reason] of reasons) {
     checkPackage(name);
     checkReason(reason);
+    if (builtins.includes(name))
+      throw new TypeError('Built-in conflicts with unsupported package ' + name);
   }
 
   const entries = new Set<string>();
   const checked = Array.from(rules, (rule: CompatibilityRule) => {
-    checkObject(rule, ['name', 'version', 'entry', 'replacement', 'needsBuffer', 'reason']);
+    checkObject(rule);
     const { name, version, entry, replacement, needsBuffer = false, reason } = rule;
     checkPackage(name);
     if (!exactVersion(version))
@@ -101,9 +137,18 @@ export function defineRegistry(registry: CompatibilityRegistry): Required<Compat
       throw new TypeError('Registry replacement must differ from the entry for ' + name);
     if (Object.hasOwn(unsupported, name))
       throw new TypeError('Registry rule conflicts with unsupported package ' + name);
-    const key = name + '@' + version + '/' + entry;
+    const key = keyOf(rule);
     if (entries.has(key)) throw new TypeError('Duplicate registry rule for ' + key);
     entries.add(key);
+    // JSON can round-trip shipped adapters, but cannot redirect to arbitrary
+    // files under Phinbel or select another installed dependency.
+    if (rule.strategy !== undefined) {
+      const known = shippedRules.get(key);
+      if (!known || !isDeepStrictEqual(rule, known))
+        throw new TypeError('Expected a verified built-in rule for ' + key);
+      return known;
+    }
+    checkObject(rule, ['name', 'version', 'entry', 'replacement', 'needsBuffer', 'reason']);
     return Object.freeze({ name, version, entry, replacement, needsBuffer, reason });
   });
   // Turbopack loads replacements as modules. Reject chains (including cycles)
@@ -114,38 +159,15 @@ export function defineRegistry(registry: CompatibilityRegistry): Required<Compat
       throw new TypeError('Registry replacement is also an entry: ' + target);
   }
   return Object.freeze({
+    ...(builtins.length ? { builtins: Object.freeze([...builtins]) } : {}),
     rules: Object.freeze(checked),
     unsupported: Object.freeze(Object.fromEntries(reasons)),
   });
 }
 
 export const defaultRegistry = defineRegistry({
-  rules: [
-    {
-      name: 'fast-crc32c',
-      version: '2.0.0',
-      entry: 'loader.js',
-      replacement: 'impls/js_crc32c.js',
-      needsBuffer: true,
-      reason: 'Select the JS implementation before the loader computes a dynamic require.',
-    },
-    {
-      name: 'bufferutil',
-      version: '4.3.0',
-      entry: 'index.js',
-      replacement: 'fallback.js',
-      needsBuffer: false,
-      reason: 'Use the JS mask and unmask functions without loading a native addon.',
-    },
-    {
-      name: 'utf-8-validate',
-      version: '6.2.0',
-      entry: 'index.js',
-      replacement: 'fallback.js',
-      needsBuffer: false,
-      reason: 'Select the bundled JS UTF-8 validator instead of loading a native addon.',
-    },
-  ],
+  rules: shipped,
+  builtins: [...builtinNames],
   unsupported: {
     'better-sqlite3': 'This SQLite driver loads a native Node.js addon.',
     bcrypt: 'Native bcrypt needs a Node.js addon. Review an explicit JS adapter.',
@@ -157,9 +179,7 @@ export const rules = defaultRegistry.rules;
 export const unsupported = new Map(Object.entries(defaultRegistry.unsupported));
 const emptyRegistry = defineRegistry({});
 
-export function getRegistry(
-  registry?: CompatibilityRegistry | false,
-): Required<CompatibilityRegistry> {
+export function getRegistry(registry?: CompatibilityRegistry | false): Registry {
   if (registry === undefined || registry === defaultRegistry) return defaultRegistry;
   return registry === false ? emptyRegistry : defineRegistry(registry);
 }

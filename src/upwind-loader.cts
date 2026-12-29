@@ -6,6 +6,7 @@ import lexer = require('es-module-lexer/js');
 import esbuild = require('esbuild');
 import core = require('./core.js');
 import boundary = require('./next-boundary.js');
+import sources = require('./source-rules.js');
 
 interface LoaderContext {
   resourcePath: string;
@@ -13,7 +14,12 @@ interface LoaderContext {
   addDependency?(file: string): void;
   addMissingDependency?(file: string): void;
   getResolve?(options: object): (dir: string, name: string) => Promise<string | false>;
-  getOptions(): { phinbel: string; cacheComponents?: boolean; resolveExtensions?: string[] };
+  getOptions(): {
+    phinbel: string;
+    builtinImports?: boolean;
+    cacheComponents?: boolean;
+    resolveExtensions?: string[];
+  };
 }
 
 type Entry = { kind: 'require' } | { kind: 'import'; names: string[]; all: boolean };
@@ -63,7 +69,7 @@ function rewrite(
   contents: string,
   resolveRoot: ReturnType<NonNullable<LoaderContext['getResolve']>> | undefined,
 ) {
-  const { phinbel, cacheComponents, resolveExtensions } = this.getOptions();
+  const { phinbel, cacheComponents, resolveExtensions, builtinImports } = this.getOptions();
   const options: unknown = JSON.parse(phinbel);
   core.validateOptions(options);
   // Only analyze selected package roots. The glob also covers subpaths.
@@ -71,16 +77,27 @@ function rewrite(
   const inspect = () => (entry ??= analyze(this.resourcePath, contents));
   const files = new Set<string>();
   const missing = new Set<string>();
-  const replacement = core
-    .createResolver(options)
-    .resolveEntry(this.resourcePath, () => inspect().kind, {
-      dependencies: { fileDependencies: files, missingDependencies: missing },
-      cacheComponents,
-      resolveExtensions,
-      resolveRoot,
-      skip: () => boundary.isClientEntry(this.resourcePath, contents),
-    });
+  const resolver = core.createResolver(options);
+  const dependencies = { fileDependencies: files, missingDependencies: missing };
+  let client: boolean | undefined;
+  const skip = () => (client ??= boundary.isClientEntry(this.resourcePath, contents));
+  if (builtinImports) {
+    if (skip()) return contents;
+    const replace = require('./upwind-imports.cjs') as typeof import('./upwind-imports.cjs');
+    return replace(this.resourcePath, contents, resolver, resolveRoot);
+  }
+  const replacement = resolver.resolveEntry(this.resourcePath, () => inspect().kind, {
+    dependencies,
+    cacheComponents,
+    resolveExtensions,
+    resolveRoot,
+    skip,
+  });
   const forward = (target: string | undefined) => {
+    const rewritten =
+      !target && sources.sourceFilter.test(this.resourcePath) && !skip()
+        ? resolver.transform(this.resourcePath, contents, dependencies)
+        : undefined;
     // A relative forwarder hides package exports from Turbopack. Register the
     // actual resolver inputs, including higher-priority candidates that may
     // appear later. enhanced-resolve also reports ancestor directories as files.
@@ -90,7 +107,7 @@ function rewrite(
     for (const file of missing) {
       if (!fs.existsSync(file)) this.addMissingDependency?.(file);
     }
-    if (!target) return contents;
+    if (!target) return rewritten ?? contents;
 
     // Absolute paths in JS source are server-root URLs in Turbopack. A static
     // relative request also lets Next trace, bundle and watch the replacement.
