@@ -152,24 +152,22 @@ export const zlibWriter: Writer = (format, options, chunkSize, dictionary) => {
 function buffered(
   format: Format,
   options: Options,
-  convert: (input: Uint8Array) => Uint8Array,
+  convert: (input: Uint8Array, end: boolean) => Uint8Array,
 ): Write {
   const chunks: Buffer[] = [];
   const finish = format === 'BrotliDecompress' ? C.BROTLI_OPERATION_FINISH : C.ZSTD_e_end;
-  let emitted = false;
+  let completed = false;
   return (data, flush, emit) => {
-    // A sequence of complete Zstandard frames is a valid stream, so an
-    // explicit flush can emit a decodable prefix without ending the encoder.
     if (flush !== finish && !(format === 'ZstdCompress' && flush === C.ZSTD_e_flush)) {
       if (data.length) chunks.push(Bytes.from(data));
       return data.length;
     }
-    if (!chunks.length && !data.length && emitted) return 0;
+    if (!chunks.length && !data.length && completed) return 0;
     const input = chunks.length ? Bytes.concat([...chunks, data]) : data;
     chunks.length = 0;
     let result: Uint8Array;
     try {
-      result = convert(input);
+      result = convert(input, flush === finish);
     } catch (error) {
       const message = (error as Error).message;
       if (options.maxOutputLength && /exceeds (?:limit|maxSize)/.test(message))
@@ -191,7 +189,7 @@ function buffered(
       // strict requests, check whether the last byte was actually needed.
       let complete = false;
       try {
-        convert(input.subarray(0, -1));
+        convert(input.subarray(0, -1), true);
         complete = true;
       } catch {
         // An incomplete prefix is expected for a single frame.
@@ -199,7 +197,7 @@ function buffered(
       if (complete) throw trailing();
     }
     emit(result);
-    emitted = true;
+    completed = flush === finish;
     return data.length;
   };
 }
@@ -231,6 +229,39 @@ export const brotliWriter: Writer = (format, options, _chunkSize, dictionary) =>
   };
 };
 
+// Node 24.10 decodes only the first frame of a concatenated stream.
+// When a caller requires output before the final size is known, emit raw
+// blocks inside one open Zstandard frame (RFC 8878, sections 3.1.1.1–2).
+function openZstdFrame(checksum: boolean) {
+  const history = checksum ? ([] as Buffer[]) : undefined;
+  let first = true;
+  return (input: Uint8Array, end: boolean) => {
+    const blocks: Uint8Array[] = [];
+    if (first) {
+      // Magic, no content size, optional checksum, 128 KiB window.
+      blocks.push(Uint8Array.of(0x28, 0xb5, 0x2f, 0xfd, checksum ? 4 : 0, 0x38));
+      first = false;
+    }
+    if (input.length) history?.push(Bytes.from(input));
+    for (let pos = 0; pos < input.length; pos += 131072) {
+      const block = input.subarray(pos, pos + 131072);
+      const header = block.length << 3;
+      blocks.push(Uint8Array.of(header, header >>> 8, header >>> 16), block);
+    }
+    if (end) {
+      blocks.push(Uint8Array.of(1, 0, 0)); // Empty final block.
+      // Only checksummed streaming needs to retain the flushed input.
+      // Use the codec's frame checksum, which covers the uncompressed bytes.
+      if (history) {
+        const frame = compress(Bytes.concat(history), { level: 0, checksum: true });
+        blocks.push(frame.subarray(-4));
+        history.length = 0;
+      }
+    }
+    return Bytes.concat(blocks);
+  };
+}
+
 export const zstdWriter: Writer = (format, options, _chunkSize, dictionary) => {
   if (format === 'ZstdDecompress')
     return buffered(format, options, (input) =>
@@ -243,7 +274,10 @@ export const zstdWriter: Writer = (format, options, _chunkSize, dictionary) => {
     noDictId: params[C.ZSTD_c_dictIDFlag] != null && !params[C.ZSTD_c_dictIDFlag],
     dictionary,
   };
-  return buffered(format, options, (input) => {
+  let frame: ReturnType<typeof openZstdFrame> | undefined;
+  return buffered(format, options, (input, end) => {
+    if (!end) frame ??= openZstdFrame(settings.checksum);
+    if (frame) return frame(input, end);
     try {
       return compress(input, settings);
     } catch (error) {

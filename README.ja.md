@@ -111,7 +111,7 @@ const message = gunzipSync(gzipSync('hello'), { maxOutputLength: 1024 }).toStrin
 
 - gzip、DEFLATE（zlib 形式と raw 形式）、形式を自動判別する `unzip`、Brotli、Zstandard で同期 API、コールバック、Transform ストリームを使えます。`crc32`、`codes`、`constants` も提供します。名前付きインポートを使うと、バンドラーが使わないコーデックを除外できます。
 - CLI は既定でアダプターを使います。Cloudflare Vite は実行環境に組み込み実装があればそれを使います。Upwind では既定で Edge ルートにアダプターを適用し、通常の Node.js ルートでは組み込み実装を維持します。実行環境に任せる場合は `nodeCompat: true`、Node.js 組み込みモジュールを使えない場合は `nodeCompat: false` を指定できます。明示的な外部化、既存の互換実装、プロジェクトのエイリアスを優先します。両方の名前を対象外にするには `exclude: ['node:zlib', 'zlib']` を指定します。
-- JavaScript 版は Worker のスレッド上で処理します。Brotli と Zstandard の展開では入力全体を、Zstandard の圧縮では明示的なフラッシュまたはストリームの終了までの入力をメモリーに保持します。入力サイズを制限し、一括処理では `maxOutputLength` を指定してください。圧縮後のバイト列は Node.js と異なる場合があります。高度な圧縮パラメーター、ネイティブのフラッシュ動作、処理途中の `params()` による変更が必要な場合は `nodejs_compat` と `nodeCompat: true` を指定して実行環境の公開 API を使います。この場合も Workers では Node.js 内部のハンドルを利用できません。
+- JavaScript 版は Worker のスレッド上で処理します。Brotli と Zstandard の展開、Zstandard の圧縮では入力全体をメモリーに保持します。Zstandard の圧縮で明示的にフラッシュすると、単一フレーム内に非圧縮ブロックを書き出します。このとき、出力済みの入力を保持するのはチェックサムを指定した場合だけです。入力サイズを制限し、一括処理では `maxOutputLength` を指定してください。圧縮後のバイト列は Node.js と異なる場合があります。高度な圧縮パラメーター、ネイティブのフラッシュ動作、処理途中の `params()` による変更が必要な場合は `nodejs_compat` と `nodeCompat: true` を指定して実行環境の公開 API を使います。この場合も Workers では Node.js 内部のハンドルを利用できません。
 - 組み込みモジュールのため、CLI と `onFinding` は `version: 'builtin'` と置換先の `replacement` を返し、`resolved` は省略します。独自レジストリーでは `{ builtins: ['node:zlib'] }` でこのアダプターだけを有効にできます。
 
 ### SSH、XZ、QStash

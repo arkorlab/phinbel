@@ -204,20 +204,37 @@ test('strict decompression rejects trailing bytes, while ordinary inflate report
   assert.equal(engine.bytesWritten, frame.length);
 });
 
-test('Zstandard explicit flushes emit interoperable frames and buffered streams own their input', async () => {
-  const encoder = zlib.createZstdCompress();
-  const frames = [];
-  encoder.on('data', (chunk) => frames.push(chunk));
-  const data = Buffer.from('begin');
-  await promisify(encoder.write.bind(encoder))(data);
-  data.fill(0);
-  await promisify(encoder.flush.bind(encoder))();
-  assert.equal(native.zstdDecompressSync(Buffer.concat(frames)).toString(), 'begin');
-  await promisify(encoder.end.bind(encoder))('end');
-  const payload = Buffer.concat(frames);
-  assert.equal(native.zstdDecompressSync(payload).toString(), 'beginend');
-  assert.equal(zlib.zstdDecompressSync(payload, { finishFlush: 1 }).toString(), 'beginend');
-  assert.throws(() => zlib.brotliCompressSync(data, { params: { 1: 'low' } }), {
+test('Zstandard flushes keep a single frame across writes and own buffered input', async () => {
+  for (const checksum of [0, 1]) {
+    const encoder = zlib.createZstdCompress({
+      params: { [native.constants.ZSTD_c_checksumFlag]: checksum },
+    });
+    const frames = [];
+    encoder.on('data', (chunk) => frames.push(chunk));
+    const data = Buffer.from('begin');
+    const write = promisify(encoder.write.bind(encoder));
+    const flush = promisify(encoder.flush.bind(encoder));
+    await write(data);
+    data.fill(0);
+    await flush();
+    const options = { finishFlush: native.constants.ZSTD_e_flush };
+    assert.equal(native.zstdDecompressSync(Buffer.concat(frames), options).toString(), 'begin');
+    const large = Buffer.alloc(131073, 7);
+    await write(large);
+    await flush();
+    await promisify(encoder.end.bind(encoder))('end');
+    const payload = Buffer.concat(frames);
+    const expected = Buffer.concat([Buffer.from('begin'), large, Buffer.from('end')]);
+    assert.deepEqual(native.zstdDecompressSync(payload), expected);
+    assert.deepEqual(zlib.zstdDecompressSync(payload, options), expected);
+    if (checksum) {
+      payload[payload.length - 1] ^= 1;
+      assert.throws(() => native.zstdDecompressSync(payload), {
+        code: 'ZSTD_error_checksum_wrong',
+      });
+    }
+  }
+  assert.throws(() => zlib.brotliCompressSync('test', { params: { 1: 'low' } }), {
     code: 'ERR_INVALID_ARG_TYPE',
   });
 });
