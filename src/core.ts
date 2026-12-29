@@ -140,8 +140,6 @@ interface EntryContext {
   cacheComponents?: boolean;
   resolveExtensions?: string[];
   skip?: () => boolean;
-  /** An optimizer that can identify the root under its own active conditions. */
-  isPackageRoot?: (source: string) => Promise<boolean>;
   resolveRoot?: (dir: string, name: string) => Promise<string | false>;
 }
 
@@ -443,13 +441,6 @@ export function createResolver(options: Options = {}) {
       return decide(pkg.source, file, file, pkg, kind, context.dependencies);
     };
     if (overrides.has(pkg.source) || unsupported.has(pkg.source)) {
-      if (context.isPackageRoot) {
-        // A valid subpath need not have a resolvable package root.
-        return context.isPackageRoot(pkg.source).then(
-          (matches) => (matches ? select() : undefined),
-          () => undefined,
-        );
-      }
       const { ordinary, cached } = serverEntries(context.resolveExtensions);
       const entries = context.cacheComponents ? cached : ordinary;
       const isEntry = entries.some((resolve) => {

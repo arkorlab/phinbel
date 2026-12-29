@@ -90,8 +90,11 @@ test('Cloudflare Vite dev optimizes direct, linked and transitive packages befor
 
 test('Vite dev follows Worker export conditions for overrides and preserves subpaths', async (t) => {
   const root = await devProject(t);
-  for (const condition of ['workerd', 'worker']) {
-    const name = condition + '-only';
+  for (const [name, condition] of [
+    ['workerd-only', 'workerd'],
+    ['worker-only', 'worker'],
+    ['child-only', 'workerd'],
+  ]) {
     const dir = join(root, 'node_modules', name);
     await mkdir(dir, { recursive: true });
     await writeFile(
@@ -101,6 +104,7 @@ test('Vite dev follows Worker export conditions for overrides and preserves subp
         exports: {
           '.': { [condition]: './selected.mjs', default: './fallback.mjs' },
           './child': './fallback.mjs',
+          './shared': './selected.mjs',
         },
       }),
     );
@@ -122,17 +126,102 @@ test('Vite dev follows Worker export conditions for overrides and preserves subp
     import second from 'worker-only'
     import child from 'workerd-only/child'
     import only from 'subpaths/only'
-    export default {fetch() { return Response.json([first, second, child, only]) }}
+    import shared from 'workerd-only/shared'
+    import alone from 'child-only/shared'
+    export default {fetch() { return Response.json([first, second, child, only, shared, alone]) }}
   `,
   );
   const values = await devRequest(root, {
+    exclude: ['workerd-only/shared'],
     overrides: {
       'workerd-only': './adapter.mjs',
       'worker-only': './adapter.mjs',
+      'child-only': './adapter.mjs',
       subpaths: './adapter.mjs',
     },
   });
-  assert.deepEqual(values, ['adapter', 'adapter', 'child', 'only']);
+  assert.deepEqual(values, ['adapter', 'adapter', 'child', 'only', 'original', 'original']);
+});
+
+test('Vite dev applies overrides to the copy selected by a nested optimizer include', async (t) => {
+  const root = await devProject(t);
+  const consumer = join(root, 'node_modules/consumer');
+  await mkdir(consumer, { recursive: true });
+  await writeFile(join(consumer, 'package.json'), '{"name":"consumer","main":"index.mjs"}');
+  await writeFile(join(consumer, 'index.mjs'), "export {default} from 'driver'");
+  for (const [parent, version] of [
+    [root, '1.0.0'],
+    [consumer, '2.0.0'],
+  ]) {
+    const dir = join(parent, 'node_modules/driver');
+    await mkdir(dir, { recursive: true });
+    await writeFile(
+      join(dir, 'package.json'),
+      JSON.stringify({ name: 'driver', version, exports: { workerd: './worker.mjs' } }),
+    );
+    await writeFile(join(dir, 'worker.mjs'), "export default 'original'");
+  }
+  await writeFile(join(root, 'adapter.mjs'), "export default 'adapter'");
+  await writeFile(
+    join(root, 'worker.js'),
+    `import value from 'consumer'
+     export default {fetch() { return Response.json(value) }}`,
+  );
+  const versions = new Set();
+  const value = await devRequest(
+    root,
+    { overrides: { driver: './adapter.mjs' }, onFinding: (row) => versions.add(row.version) },
+    { ssr: { optimizeDeps: { include: ['consumer > driver'], exclude: ['consumer'] } } },
+  );
+  assert.equal(value, 'adapter');
+  assert.deepEqual([...versions], ['2.0.0']);
+});
+
+test('Vite explicit optimization keeps scoped roots distinct from their subpaths', async (t) => {
+  const root = await devProject(t);
+  const name = '@fixture/driver_v1.0';
+  for (const source of [name, 'sharp']) {
+    const dir = join(root, 'node_modules', source);
+    await mkdir(dir, { recursive: true });
+    await writeFile(
+      join(dir, 'package.json'),
+      JSON.stringify({
+        name: source,
+        exports: { '.': { workerd: './worker.mjs' }, './child': './worker.mjs' },
+      }),
+    );
+    await writeFile(join(dir, 'worker.mjs'), "export default 'original'");
+  }
+  await writeFile(join(root, 'adapter.mjs'), "export default 'adapter'");
+  const found = [];
+  const server = await createServer({
+    root,
+    cacheDir: join(root, '.vite'),
+    configFile: false,
+    logLevel: 'error',
+    server: { host: '127.0.0.1', port: 0 },
+    environments: {
+      ssr: {
+        resolve: { conditions: ['workerd'] },
+        optimizeDeps: {
+          noDiscovery: true,
+          include: [name, name + '/child', 'sharp', 'sharp/child'],
+        },
+      },
+    },
+    plugins: [
+      phinbel.vite({
+        overrides: { [name]: './adapter.mjs' },
+        onFinding: (row) => found.push([row.source, row.action]),
+      }),
+    ],
+  });
+  t.after(() => server.close());
+  await server.listen();
+  assert.deepEqual(found.sort(), [
+    [name, 'replace'],
+    ['sharp', 'unsupported'],
+  ]);
 });
 
 test('Vite dev refreshes a local override for a transitive require on restart', async (t) => {
