@@ -248,6 +248,65 @@ test('embedded ZIPs, ZIP64 offsets and CP437 names', () => {
   assert.deepEqual(new ZipBuffer(legacy).get('é').contentSync(), payload);
 });
 
+test('unflagged valid UTF-8 names and comments follow Node before CP437 fallback', () => {
+  const input = sync([ZipEntry.createSync('Ç', payload, { comment: 'Ç' })], 'Ç');
+  const directory = input.readUInt32LE(input.length - 8);
+  input.writeUInt16LE(0, 6);
+  input.writeUInt16LE(0, directory + 8);
+  assert.deepEqual([...input.subarray(30, 32)], [0xc3, 0x87]);
+  for (const Reader of new Set([ZipBuffer, native.ZipBuffer].filter(Boolean))) {
+    const archive = new Reader(input);
+    assert.equal(archive.comment, 'Ç');
+    assert.equal(archive.get('Ç').comment, 'Ç');
+    assert.deepEqual(archive.get('Ç').contentSync(), payload);
+  }
+});
+
+test('DOS file attributes survive ZIP edits and compaction without introducing a Unix mode', async (t) => {
+  const input = sync([
+    ZipEntry.createSync('data', payload),
+    ZipEntry.createSync('dir/', Buffer.alloc(0)),
+  ]);
+  const offset = (buf) => buf.readUInt32LE(buf.length - 6);
+  const records = [
+    [0, 0x21],
+    [50, 0x10],
+  ];
+  for (const [relative, attributes] of records) {
+    const pos = offset(input) + relative;
+    assert.equal(input.readUInt32LE(pos), 0x02014b50);
+    input.writeUInt16LE(20, pos + 4);
+    input.writeUInt32LE(attributes, pos + 38);
+  }
+  function check(buf) {
+    for (const [relative, attributes] of records) {
+      const pos = offset(buf) + relative;
+      assert.equal(buf.readUInt16LE(pos + 4), 20);
+      assert.equal(buf.readUInt32LE(pos + 38), attributes);
+    }
+    assert.deepEqual(new ZipBuffer(buf).get('data').contentSync(), payload);
+  }
+  const memory = new ZipBuffer(input);
+  assert.equal(memory.get('data').mode, 0);
+  memory.addSync('new', payload);
+  check(memory.toBufferSync());
+  check(await memory.toBuffer());
+  const dir = await mkdtemp(join(tmpdir(), 'phinbel-zip-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'dos.zip');
+  await writeFile(path, input);
+  const file = ZipFile.openSync(path, { writable: true });
+  try {
+    file.addSync('new', payload);
+    check(await readFile(path));
+    file.deleteSync('new');
+    check(file.compactSync());
+    check(await readFile(path));
+  } finally {
+    file.closeSync();
+  }
+});
+
 test('checks sizes before allocation and CRC after decoding, with per-read and global ceilings', async () => {
   const tooLarge = { code: 'ERR_ZIP_ENTRY_TOO_LARGE' };
   const corrupt = { code: 'ERR_ZIP_ENTRY_CORRUPT' };

@@ -19,6 +19,8 @@ const cp437 =
   '└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u00a0';
 
 export function decode(bytes: Buffer, utf8 = false) {
+  // Node accepts valid UTF-8 even when the language flag is clear,
+  // including in the archive comment (which has no encoding flag).
   if (utf8) return bytes.toString('utf8');
   try {
     return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
@@ -186,6 +188,7 @@ function member(source: Source, data: Buffer, base: number, boundary: number): M
     comment: label(commentBuffer, flags, extras.get(0x6375)),
     nameBuffer,
     commentBuffer,
+    originalAttributes: { madeBy: data.readUInt16LE(4), external: data.readUInt32LE(38) },
     mode: attributes & 0o7777,
     symlink: (attributes & 0o170000) === 0o120000,
     modified: timestamp(extras) ?? timestamp(localFields) ?? dosDate(data.readUInt32LE(12)),

@@ -34,10 +34,15 @@ function header(h: Header, offset?: number) {
   if (directory) {
     const dir = h.name.endsWith('/');
     const type = h.symlink ? 0o120000 : dir ? 0o040000 : 0o100000;
-    buf.writeUInt16LE(0x300 | version, 4); // Unix
+    // Host and attributes are a pair. A DOS entry with no Unix mode
+    // would become an inaccessible mode-000 file if relabeled as Unix.
+    buf.writeUInt16LE(h.originalAttributes?.madeBy ?? 0x300 | version, 4);
     buf.writeUInt16LE(h.commentBuffer.length, 32);
-    buf.writeUInt16LE(dir ? 0x10 : 0, 38);
-    buf.writeUInt16LE(type | h.mode, 40);
+    if (h.originalAttributes) buf.writeUInt32LE(h.originalAttributes.external, 38);
+    else {
+      buf.writeUInt16LE(dir ? 0x10 : 0, 38);
+      buf.writeUInt16LE(type | h.mode, 40);
+    }
     buf.writeUInt32LE(largeOffset ? max32 : offset, 42);
   }
   const pos = directory ? 6 : 4;
