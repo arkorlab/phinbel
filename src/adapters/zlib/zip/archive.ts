@@ -1,6 +1,6 @@
 import { Readable } from 'node:stream';
 
-import { fromMember, header, ZipEntry } from './entry.js';
+import { fromMember, header, serializeEntry, ZipEntry } from './entry.js';
 import { decode, directoryOf } from './read.js';
 import {
   type ArchiveOptions,
@@ -53,7 +53,7 @@ export function* serializeSync(
     // A synchronous container can own pending streams after a failed entry.
     if (!next.done) {
       next.value?.[Symbol.dispose]?.();
-      if (Array.isArray(entries)) {
+      if (Array.isArray(entries) || entries instanceof Set) {
         for (let item = iterator.next(); !item.done; item = iterator.next())
           item.value?.[Symbol.dispose]?.();
       } else iterator.return?.();
@@ -70,13 +70,15 @@ export function serializeArchive(
   { comment, baseOffset }: ReturnType<typeof settings>,
 ) {
   const index: IndexEntry[] = [];
+  const controller = new AbortController();
   async function* serialize() {
     let offset = baseOffset;
     for await (const entry of entries) {
       checked(entry);
       index.push({ header: entry[header], offset });
       try {
-        for await (const chunk of entry) {
+        controller.signal.throwIfAborted();
+        for await (const chunk of entry[serializeEntry](controller.signal)) {
           offset += chunk.length;
           yield chunk;
         }
@@ -86,14 +88,27 @@ export function serializeArchive(
     }
     yield* directory(index, offset, comment);
   }
-  const output = Readable.from(serialize(), { objectMode: false });
-  // A stream can be destroyed before its generator is ever advanced.
-  if (Array.isArray(entries)) {
-    output.once('close', () => {
-      for (const entry of entries) entry?.[Symbol.dispose]?.();
-    });
-  }
-  return output;
+  // Async generators queue return() behind an outstanding next(). Interrupt
+  // the source first so a stalled file or socket cannot hold up destruction.
+  // Never advance a lazy iterable during cleanup (zipFiles opens on demand).
+  const iterator = serialize();
+  return Readable.from(
+    {
+      [Symbol.asyncIterator]() {
+        return {
+          next: () => iterator.next(),
+          return() {
+            controller.abort();
+            if (Array.isArray(entries) || entries instanceof Set) {
+              for (const entry of entries) entry?.[Symbol.dispose]?.();
+            }
+            return iterator.return(undefined);
+          },
+        };
+      },
+    },
+    { objectMode: false },
+  );
 }
 
 export class ZipIndex {

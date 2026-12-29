@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -189,6 +190,41 @@ test('a streaming entry has one owner, propagates failures and releases unused s
   await assert.rejects(collect(stream), /read failed/);
   assert.ok(third.destroyed);
 });
+
+test(
+  'destroying a ZIP interrupts a pending read and releases queued streams',
+  { timeout: 5000 },
+  async () => {
+    for (const method of ['store', 'deflate']) {
+      const started = Promise.withResolvers();
+      const stalled = new Readable({
+        read() {
+          started.resolve();
+        },
+      });
+      const queued = Readable.from([payload]);
+      const output = createZipArchive(
+        new Set([
+          ZipEntry.createStream('first', stalled, { method }),
+          ZipEntry.createStream('next', queued),
+        ]),
+      );
+      const closed = once(output, 'close');
+      output.resume();
+      await started.promise;
+      output.destroy();
+      await closed;
+      assert.ok(stalled.destroyed);
+      assert.ok(queued.destroyed);
+    }
+    const unopened = Readable.from([payload]);
+    const archive = createZipArchive([ZipEntry.createStream('unused', unopened)]);
+    const closed = once(archive, 'close');
+    archive.destroy();
+    await closed;
+    assert.ok(unopened.destroyed);
+  },
+);
 
 test('embedded ZIPs, ZIP64 offsets and CP437 names', () => {
   const prefix = Buffer.from('preamble');

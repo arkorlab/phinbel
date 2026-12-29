@@ -80,6 +80,7 @@ function state(message: string) {
 
 export const header = Symbol('header');
 export const promote = Symbol('promote');
+export const serializeEntry = Symbol('serializeEntry');
 export const fromMember = Symbol('fromMember');
 export const location = Symbol('location');
 
@@ -314,7 +315,11 @@ export class ZipEntry {
     }
   }
 
-  async *[Symbol.asyncIterator](): AsyncGenerator<Buffer> {
+  [Symbol.asyncIterator]() {
+    return this[serializeEntry]();
+  }
+
+  async *[serializeEntry](signal?: AbortSignal): AsyncGenerator<Buffer> {
     if (this.#source) {
       yield* this[Symbol.iterator]();
       return;
@@ -325,6 +330,8 @@ export class ZipEntry {
     const source = this.#stream;
     this.#stream = undefined;
     const h = this[header];
+    const abort = () => release(source);
+    signal?.addEventListener('abort', abort, { once: true });
     try {
       yield localHeader(h);
       const input = this.#consume(source);
@@ -341,7 +348,8 @@ export class ZipEntry {
       this.#pending = false;
       yield descriptor(h);
     } finally {
-      if (this.#pending) release(source);
+      signal?.removeEventListener('abort', abort);
+      if (this.#pending && !signal?.aborted) release(source);
     }
   }
 
