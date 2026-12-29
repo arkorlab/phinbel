@@ -114,13 +114,16 @@ test('Smithy uses the serde version installed beside each copy of util-utf8', as
       assert.ok(dependencies.fileDependencies.has(manifest));
       assert.equal(resolver.resolveEntry(file), target);
       const { toUint8Array } = require(target);
-      const bytes = Buffer.of(1, 2, 3, 4).subarray(1, 3);
-      const view = toUint8Array(bytes);
       const preserves = version === '3.27.0' || version === '3.44.0';
-      assert.equal(view === bytes, preserves);
-      assert.equal(Buffer.isBuffer(view), preserves);
-      assert.equal(view.buffer, bytes.buffer);
-      assert.deepEqual([...view], [2, 3]);
+      for (const input of [Uint8Array.of(1, 2, 3, 4), Buffer.of(1, 2, 3, 4)]) {
+        const bytes = input.subarray(1, 3);
+        const view = toUint8Array(bytes);
+        assert.equal(view === bytes, preserves);
+        assert.equal(Buffer.isBuffer(view), preserves && Buffer.isBuffer(bytes));
+        assert.equal(view.buffer, bytes.buffer);
+        assert.equal(view.byteOffset, bytes.byteOffset);
+        assert.deepEqual([...view], [2, 3]);
+      }
     }
   }
 });

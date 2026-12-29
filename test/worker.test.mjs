@@ -430,15 +430,21 @@ test('Node entries retain Buffer methods in Workers with and without nodejs_comp
         const {toBufferBE} = require('@trufflesuite/bigint-buffer')
         import {toUint8Array} from '@smithy/util-utf8'
         export default {fetch() {
-          const bytes = random(16)
+          const samples = [random, commonjs].map(generate => {
+            const bytes = generate(16)
+            return {
+              length: bytes.byteLength,
+              hex: /^[0-9a-f]{32}$/.test(bytes.toString('hex')),
+              native: globalThis.Buffer?.isBuffer(bytes) ?? null,
+            }
+          })
           const id = toBufferBE(0x1234n, 3)
-          return Response.json([
-            /^[0-9a-f]{32}$/.test(bytes.toString('hex')),
-            commonjs(65537).length, id.toString('hex'),
-            toUint8Array(id) === id,
-            globalThis.Buffer?.isBuffer(bytes) ?? null,
-            globalThis.Buffer?.isBuffer(id) ?? null,
-          ])
+          const converted = toUint8Array(id)
+          return Response.json({
+            samples, large: commonjs(65537).length,
+            same: converted === id, hex: converted.toString('hex'),
+            native: globalThis.Buffer?.isBuffer(converted) ?? null,
+          })
         }}
       `,
     },
@@ -451,9 +457,16 @@ test('Node entries retain Buffer methods in Workers with and without nodejs_comp
     plugins: [phinbel.esbuild()],
   });
   for (const native of [true, null]) {
+    const sample = { length: 16, hex: true, native };
     assert.deepEqual(await request(result.outputFiles[0].text, native ? undefined : []), {
       status: 200,
-      body: JSON.stringify([true, 65537, '001234', true, native, native]),
+      body: JSON.stringify({
+        samples: [sample, sample],
+        large: 65537,
+        same: true,
+        hex: '001234',
+        native,
+      }),
     });
   }
 });
