@@ -3,6 +3,8 @@ import { LZMAError } from './errors.js';
 
 export { versionString, checkIsSupported } from './core.js';
 
+const defaultMemlimit = 256 * 1024 * 1024;
+
 // The high-level Web API can run immediately. Raw WASM pointers and custom
 // Emscripten loaders have no equivalent in the JS implementation.
 function unavailable(): never {
@@ -51,7 +53,7 @@ export function bindings(createError: (errno: number, message?: string) => Error
     easyBufferEncode(input: Uint8Array, preset: number, check?: number) {
       return run(() => compress(input, { preset, check }));
     },
-    streamBufferDecode(input: Uint8Array, memlimit?: number | bigint) {
+    streamBufferDecode(input: Uint8Array, memlimit: number | bigint = defaultMemlimit) {
       return run(() => decompress(input, { memlimit }));
     },
     validateMemlimit(limit: number | bigint) {
@@ -61,7 +63,7 @@ export function bindings(createError: (errno: number, message?: string) => Error
       return stream(compress, options);
     },
     createUnxz(options?: Options) {
-      return stream(decompress, options);
+      return stream(decompress, { memlimit: options?.memlimit ?? defaultMemlimit });
     },
   };
 }

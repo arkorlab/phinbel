@@ -6,6 +6,7 @@ import lexer = require('es-module-lexer/js');
 import esbuild = require('esbuild');
 import core = require('./core.js');
 import boundary = require('./next-boundary.js');
+import sources = require('./source-rules.js');
 
 interface LoaderContext {
   resourcePath: string;
@@ -73,16 +74,18 @@ function rewrite(
   const missing = new Set<string>();
   const resolver = core.createResolver(options);
   const dependencies = { fileDependencies: files, missingDependencies: missing };
+  let client: boolean | undefined;
+  const skip = () => (client ??= boundary.isClientEntry(this.resourcePath, contents));
   const replacement = resolver.resolveEntry(this.resourcePath, () => inspect().kind, {
     dependencies,
     cacheComponents,
     resolveExtensions,
     resolveRoot,
-    skip: () => boundary.isClientEntry(this.resourcePath, contents),
+    skip,
   });
   const forward = (target: string | undefined) => {
     const rewritten =
-      !target && !boundary.isClientEntry(this.resourcePath, contents)
+      !target && sources.sourceFilter.test(this.resourcePath) && !skip()
         ? resolver.transform(this.resourcePath, contents, dependencies)
         : undefined;
     // A relative forwarder hides package exports from Turbopack. Register the

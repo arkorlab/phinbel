@@ -296,7 +296,10 @@ export function createResolver(options: Options = {}) {
       notify({
         ...context,
         action: 'unsupported',
-        reason: 'SSH needs Node.js networking, streams and crypto. Enable nodejs_compat.',
+        reason:
+          source === 'node-liblzma'
+            ? 'The Node entry needs streams and Buffer. Enable nodejs_compat or use the browser entry.'
+            : 'SSH needs Node.js networking, streams and crypto. Enable nodejs_compat.',
       });
       return;
     }

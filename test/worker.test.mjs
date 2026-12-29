@@ -503,3 +503,48 @@ test('SDK UTF-8 adapters match the host decoder for BOM-prefixed JSON', async ()
     });
   }
 });
+
+test('Cloudflare Vite handles SSH, XZ and QStash with phinbel() and no package settings', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'worker-vite-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(
+    join(root, 'cloudflare.config.ts'),
+    'export default ' +
+      JSON.stringify({
+        worker: { ...config, entrypoint: 'worker.js' },
+      }),
+  );
+  await writeFile(
+    join(root, 'worker.js'),
+    `
+    import ssh from '../ssh-worker.mjs'
+    import {xzAsync, unxzAsync} from 'node-liblzma'
+    import {Client} from '@upstash/qstash'
+    export default {async fetch(){
+      const client = new Client({token:'fixture'})
+      const data = await unxzAsync(await xzAsync('abc'))
+      return Response.json([(await (await ssh.fetch()).json())[0],
+        new TextDecoder().decode(data),typeof client.publishJSON])
+    }}
+  `,
+  );
+  const builder = await createBuilder({
+    root,
+    configFile: false,
+    logLevel: 'error',
+    plugins: [phinbel.vite(), cloudflare({ types: { generate: false } })],
+  });
+  await builder.buildApp();
+  const bundle = await readFile(
+    join(root, '.cloudflare/output/v1/workers/default/bundle/index.js'),
+    'utf8',
+  );
+  assert.doesNotMatch(
+    bundle,
+    /sshcrypto\.node|cpufeatures\.node|WebAssembly\.instantiate|\bimport\s*\(/,
+  );
+  assert.deepEqual(await request(bundle), {
+    status: 200,
+    body: JSON.stringify(['13.0.1', 'abc', 'function']),
+  });
+});

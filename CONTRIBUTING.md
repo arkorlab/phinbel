@@ -48,6 +48,9 @@ temporary workspace setup and dev dependencies used only by that fixture.
    Prefer a bundled implementation. Pin compatible packages in `dependencies` and put adapters in
    [src/adapters](src/adapters). Keep selection in [src/core.ts](src/core.ts). If callers need to
    change how they use the API, document an explicit override.
+   When the public API can stay in place, register the affected files in `sourceRules` and
+   limit the edits in [src/source-rules.ts](src/source-rules.ts) to those files. Test the
+   published sources and all affected entry points in [the release suite](test/releases.mjs).
 3. Exercise the replacement in [the local Worker](test/worker.test.mjs). Cover a transitive import
    and cases where the resolver must leave a different version, entry or excluded package alone.
    Add a representative API check to [the release test](test/release-worker.mjs).

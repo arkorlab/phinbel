@@ -20,6 +20,36 @@ const encoder = new TextEncoder();
 async function exercise(name, version, entry, api) {
   const data = Bytes.from(encoder.encode('123456789'));
   switch (name) {
+    case 'ssh2': {
+      const Client = api.Client ?? api;
+      equal(typeof new Client().connect, 'function');
+      break;
+    }
+    case 'ssh2-streams':
+      equal(typeof api.SFTPStream, 'function');
+      break;
+    case 'ssh2-sftp-client':
+      equal(new api.default().version, version);
+      break;
+    case '@upstash/qstash':
+      equal(typeof new api.Client({ token: 'test' }).publish, 'function');
+      break;
+    case 'node-liblzma': {
+      await api.ensureInlineInit?.();
+      if (entry.endsWith('lzma.js') || entry.endsWith('XzStream.js')) {
+        equal(api.hasThreads(), false);
+        const compressed = api.xzSync('abc');
+        equal(Buffer.isBuffer(compressed), true);
+        equal(compressed[7], 0);
+        equal(api.unxzSync(compressed).toString(), 'abc');
+      }
+      if (api.xzAsync) {
+        const compressed = await api.xzAsync('abc', { check: 4 });
+        equal(compressed[7], 4);
+        equal(new TextDecoder().decode(await api.unxzAsync(compressed)), 'abc');
+      }
+      break;
+    }
     case 'fast-crc32c':
     case '@chainsafe/fast-crc32c':
     case '@owncoral/fast-crc32c':

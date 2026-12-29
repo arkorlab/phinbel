@@ -34,13 +34,9 @@ function qstash(code: string) {
     const call = code.slice(item.start, item.end);
     const match = /^([\w$]+)\(\s*['"](fs|http|https|os|child_process)['"]\s*\)$/.exec(call);
     if (!match || match[1] !== helper[1]) continue;
-    const message =
-      'QStash needs a separately running dev server on Workers (node:' + match[2] + ').';
     code =
       code.slice(0, item.importStart) +
-      'Promise.reject(new Error(' +
-      JSON.stringify(message) +
-      '))' +
+      'Promise.reject(new Error("QStash needs a separately running dev server on Workers."))' +
       code.slice(item.importEnd);
   }
   return code;
@@ -92,13 +88,26 @@ function keyParser(code: string) {
     );
 }
 
+// The ESM releases share this complete preamble. Check the sequence before
+// removing any imports so a customized loader cannot be partially rewritten.
+const xzLoader = [
+  'const __filename = fileURLToPath(import.meta.url);',
+  'const __dirname = path.dirname(__filename);',
+  'const require = createRequire(import.meta.url);',
+  "const bindingPath = path.resolve(path.join(__dirname, '..'));",
+  "const liblzma = require('node-gyp-build')(bindingPath);",
+].join('\n');
+
 function xz(entry: string, file: string, code: string) {
   switch (entry) {
     case 'lib/lzma.inline.js':
+      if (!code.includes("from './wasm/liblzma.inline.js'")) return code;
       return "export * from './lzma.browser.js'\nexport { initModule as ensureInlineInit } from './wasm/bindings.js'\n";
     case 'lib/wasm/stream.js':
+      if (!code.includes('export function createXz(') || !code.includes('encoderInit')) return code;
       return "export { createXz, createUnxz } from './bindings.js'\n";
     case 'lib/wasm/bindings.js': {
+      if (!code.includes("import('./liblzma.js')")) return code;
       const browser = adapterRequest(file, 'xz/browser.js');
       return [
         "import { createLZMAError } from '../errors.js'",
@@ -107,22 +116,24 @@ function xz(entry: string, file: string, code: string) {
         'export const { easyBufferEncode, streamBufferDecode, validateMemlimit, createXz, createUnxz } = bindings(createLZMAError)',
       ].join('\n');
     }
-    default: {
-      const binding = adapterRequest(file, 'xz/binding.js');
-      return code
-        .replace(/^import .* from 'node:(?:os|path|url|module)';\r?$/gm, '')
-        .replace(
-          /const __filename = fileURLToPath\(import\.meta\.url\);\s*const __dirname = path\.dirname\(__filename\);\s*const require = createRequire\(import\.meta\.url\);\s*const bindingPath = path\.resolve\(path\.join\(__dirname, '\.\.'\)\);\s*const liblzma = require\('node-gyp-build'\)\(bindingPath\);/,
-          () => 'import * as liblzma from ' + binding + ';',
-        )
-        .replace("binding_path = path.resolve(path.join(__dirname, '..'));", '')
-        .replace(
-          /require\(['"]\.\.\/build\/Release\/(?:node-liblzma|node_libxz)\.node['"]\)|require\('node-gyp-build'\)\(binding_path\)/,
-          () => 'require(' + binding + ')',
-        )
-        .replace('os.cpus().length', '1');
-    }
   }
+  const binding = adapterRequest(file, 'xz/binding.js');
+  const normalized = code.replaceAll('\r\n', '\n');
+  if (normalized.includes(xzLoader)) {
+    return normalized
+      .replace(xzLoader, () => 'import * as liblzma from ' + binding + ';')
+      .replace(/^import .* from 'node:(?:os|path|url|module)';$/gm, '')
+      .replace('os.cpus().length', '1');
+  }
+
+  // The older CoffeeScript builds loaded the addon directly or via node-gyp-build.
+  const addon =
+    /require\(['"]\.\.\/build\/Release\/(?:node-liblzma|node_libxz)\.node['"]\)|require\('node-gyp-build'\)\(binding_path\)/;
+  if (!addon.test(code)) return code;
+  return code
+    .replace("binding_path = path.resolve(path.join(__dirname, '..'));", '')
+    .replace(addon, () => 'require(' + binding + ')')
+    .replace('os.cpus().length', '1');
 }
 
 export function rewriteSource(

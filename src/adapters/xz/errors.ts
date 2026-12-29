@@ -10,11 +10,6 @@ export class LZMAError extends Error {
   }
 }
 
-export class LZMAMemoryError extends LZMAError {
-  constructor() {
-    super('Cannot allocate memory', 5);
-  }
-}
 export class LZMAMemoryLimitError extends LZMAError {
   constructor() {
     super('Memory usage limit was reached', 6);
@@ -38,10 +33,5 @@ export class LZMADataError extends LZMAError {
 export class LZMABufferError extends LZMAError {
   constructor() {
     super('No progress is possible', 10);
-  }
-}
-export class LZMAProgrammingError extends LZMAError {
-  constructor() {
-    super('Programming error', 11);
   }
 }

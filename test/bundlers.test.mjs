@@ -373,6 +373,53 @@ test('no-argument factories bundle package replacements and adapters through dep
   }
 });
 
+test('bundlers rewrite minified QStash imports and inline XZ modules before parsing dependencies', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const consumer = await install(
+    root,
+    'consumer',
+    { type: 'module', main: 'index.js' },
+    {
+      'index.js': `
+      export { local } from '@upstash/qstash'
+      export { xzAsync, unxzAsync, ensureInlineInit } from 'node-liblzma/inline'
+    `,
+    },
+  );
+  await install(
+    consumer,
+    '@upstash/qstash',
+    { version: '2.13.0', type: 'module', main: 'index.js' },
+    {
+      'index.js': 'var $=m=>"node:"+m;export const local=()=>import($("fs"))',
+    },
+  );
+  const entry = join(root, 'worker.mjs');
+  await writeFile(
+    entry,
+    `
+    import {local,xzAsync,unxzAsync,ensureInlineInit} from 'consumer'
+    globalThis.local=local
+    globalThis.roundTrip=async () => {
+      await ensureInlineInit()
+      return new TextDecoder().decode(await unxzAsync(await xzAsync('Worker')))
+    }
+  `,
+  );
+  for (const [name, build] of Object.entries(builds)) {
+    await t.test(name, async () => {
+      const found = new Set();
+      const code = await build(entry, { onFinding: ({ source }) => found.add(source) });
+      assert.deepEqual([...found].sort(), ['@upstash/qstash', 'node-liblzma']);
+      const context = { Uint8Array, TextEncoder, TextDecoder };
+      runInNewContext(code, context);
+      await assert.rejects(context.local(), /QStash/);
+      assert.equal(await context.roundTrip(), 'Worker');
+    });
+  }
+});
+
 test('bundlers replace transitive CommonJS dependencies and preserve other imports', async (t) => {
   const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
   t.after(() => rm(root, { recursive: true, force: true }));

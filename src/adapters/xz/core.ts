@@ -37,7 +37,7 @@ export function compress(input: Uint8Array, opts: Options) {
     preset > 0xffffffff ||
     level > 9 ||
     !method ||
-    opts.filters?.some((f) => f !== filter.LZMA2)
+    (opts.filters && (opts.filters.length > 1 || opts.filters.some((f) => f !== filter.LZMA2)))
   )
     throw new LZMAOptionsError();
   return encode(input, level, method);

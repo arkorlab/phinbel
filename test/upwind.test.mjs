@@ -839,6 +839,9 @@ for (const bundler of ['turbopack', 'webpack']) {
       import invoke from 'typed-cjs'
       import { client } from 'redis'
       import { helper } from 'redis/helper'
+      import { Client } from '@upstash/qstash'
+      import SftpClient from 'ssh2-sftp-client'
+      import { xzSync, unxzSync } from 'node-liblzma'
       export const dynamic = 'force-static'
       export function GET() {
         const checksum = pair[0].calculate('123456789')
@@ -848,7 +851,9 @@ for (const bundler of ['turbopack', 'webpack']) {
         return new Response([
           toBigIntBE(bytes).toString(16), bigint.getImplementation(), pair[1],
           direct.toString(16), adapted.toString(16), toBase64(toUtf8(fromUtf8('☕'))),
-          server, value, extra, client, helper, child, invoke()
+          server, value, extra, client, helper, child, invoke(),
+          typeof new Client({ token: 'fixture' }).publishJSON, new SftpClient().version,
+          unxzSync(xzSync('worker')).toString()
         ].join(':'))
       }
     `,
@@ -862,7 +867,7 @@ for (const bundler of ['turbopack', 'webpack']) {
       assert.ok(body, 'Next.js generated the checksum route');
       assert.equal(
         await readFile(join(server, body), 'utf8'),
-        'e3069283:js:override:cbf43926:e3069283:4piV:server:named:extra:worker:helper:child:invoked',
+        'e3069283:js:override:cbf43926:e3069283:4piV:server:named:extra:worker:helper:child:invoked:function:13.0.1:worker',
       );
       const bundle = JSON.parse(await readFile(join(root, '.arkor/bundle.json'), 'utf8'));
       assert.ok(Object.keys(bundle.functions).length);

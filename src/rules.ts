@@ -37,7 +37,7 @@ const qstashEntries = [
   'solidjs',
   'svelte',
   'workflow',
-].flatMap((stem) => [stem + '.js', stem + '.mjs']);
+].map((stem) => stem + '.js');
 
 const xz = {
   name: 'node-liblzma',

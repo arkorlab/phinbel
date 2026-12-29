@@ -8,8 +8,9 @@ export { isXZ, parseFileIndex } from './metadata.js';
 // Constants consumed by the published JS stream wrappers, not a global
 // substitution for node-gyp-build.
 export const STREAM_ENCODE = 1,
-  STREAM_DECODE = 2,
-  STREAM_ENCODE_MT = 0;
+  STREAM_DECODE = 2;
+// Legacy hasThreads() checks typeof STREAM_ENCODE_MT instead of HAS_THREADS_SUPPORT.
+export const STREAM_ENCODE_MT = undefined;
 export const HAS_THREADS_SUPPORT = false,
   BUFSIZ = 65536;
 export const LZMA_RUN = 0,
@@ -77,6 +78,7 @@ export class LZMA {
   ): Result {
     const capacity = out.length - start;
     if (this.closed) return [LZMA_PROG_ERROR, count, capacity];
+    if (capacity <= 0) return [LZMA_OPTIONS_ERROR, count, 0];
     if (!this.result) {
       if (count) this.input.write(chunk.subarray(offset, offset + count));
       if (action !== LZMA_FINISH) return [LZMA_OK, 0, capacity];

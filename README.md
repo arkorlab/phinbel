@@ -2,7 +2,7 @@
 
 Build npm dependencies for Cloudflare Workers, including the ones imported by other packages.
 
-Some libraries choose between a native addon and JavaScript at runtime. When a bundler cannot follow that choice, a Worker may build successfully and fail on its first request. Phinbel selects a tested implementation during module resolution. It leaves the installed files untouched.
+Some libraries choose between a native addon and JavaScript at runtime. When a bundler cannot follow that choice, a Worker may build successfully and fail on its first request. Phinbel selects a tested implementation when the bundler resolves or loads a module. It leaves the installed files untouched.
 
 **Phin** comes from Oddphin, Arkor’s mascot. **Phinbel** combines Phin and Babel.
 
@@ -54,7 +54,7 @@ Configure the bundler to include dependencies and the `workerd` export condition
 
 Use `phinbel()` or `phinbel build` with the original imports. No configuration file, overrides or `phinbel add` step is needed. Phinbel can select a file **bundled** with the original package, switch to a compatible **package** installed with Phinbel, or use a shipped **adapter** to preserve the caller’s API. For example, the `@node-rs/crc32` adapter converts signed results from `crc-32` to unsigned checksums and accepts the previous checksum as a seed.
 
-The table shows the first and last verified releases. Phinbel matches each importer’s actual package name, **exact version** and selected root entry against [the registry](src/rules.ts). It leaves unlisted versions, unrelated subpaths and already selected fallbacks alone. To inspect the individual entries for a library, run
+The tables show the first and last verified releases. Phinbel matches each importer’s actual package name, **exact version** and selected file against [the registry](src/rules.ts). It leaves unlisted versions, unrelated subpaths and already selected fallbacks alone. To inspect the individual entries for a library, run
 
 ```sh
 node --input-type=module -e "import { rules } from 'phinbel/core'; console.table(rules.filter(r => r.name === 'nanoid'))"
@@ -101,6 +101,24 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 - Enable `nodejs_compat` to provide global `Buffer` for the three `fast-crc32c` packages, `bufferutil` 1–2, `utf-8-validate` 2–3 and `keccak`. `keccak` also needs Node built-ins used by `readable-stream` and `sse4_crc32` 6–7 needs `node:stream`. We test with compatibility date 2025-10-01. Set `nodeCompat: false` to report unmet requirements on other targets. Phinbel leaves Cloudflare settings unchanged.
 
 Phinbel flags `bcrypt`, `better-sqlite3` and `sharp` for application-specific review. Unknown packages pass through. Check the APIs your Worker uses on a real request.
+
+### SSH, XZ and QStash
+
+These rules run with the same `phinbel()` or CLI defaults. Phinbel changes only the listed packages’ verified files in memory. Other uses of `fs`, `child_process`, `cpu-features` and `node-gyp-build` keep their original resolution.
+
+| Package            | Tested releases | What changes                                                                                                                 |
+| ------------------ | --------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `ssh2`             | 0.2.1–2.0.0     | Skip native CPU detection and the optional addon. Use the JS protocol implementation and an adapter for the Poly1305 module. |
+| `ssh2-streams`     | 0.0.1–0.4.10    | Use public file constants and static helpers in place of runtime code generation.                                            |
+| `ssh2-sftp-client` | 13.0.1          | Read the client version from the package manifest at build time.                                                             |
+| `node-liblzma`     | 0.4.1-rc4–5.2.0 | Keep the installed JS API and use a bundled XZ codec in place of the native or WebAssembly binding.                          |
+| `@upstash/qstash`  | 2.11.0–2.13.0   | Remove computed Node imports such as `import($("fs"))` in the local dev server code, including the shared ESM chunk.         |
+
+- **SSH** needs `nodejs_compat`. The same changes apply when `node-ssh` loads `ssh2`. The local Worker test negotiates an SSH session over two in-memory streams. Worker TCP and crypto support still determine which connections work. Windows agent executables cannot run in a Worker.
+- **XZ** supports XZ/LZMA2 buffers, callbacks and streams. The Node entry requires `nodejs_compat` for `Buffer` and Node streams. From 3.0.0, browser, `/inline` and `/wasm` entries support promises and Web Streams without that flag. Browser sync methods still throw. The codec collects the input in memory and emits output on completion. Use it for bounded inputs. A decoder `memlimit` caps both the dictionary and output size. Native threading, custom filter chains, raw WASM pointers and custom WASM loaders are unavailable.
+- **QStash** keeps its publishing, verification and Worker dev server health check. For local development, run the QStash server separately. The Worker cannot launch a binary.
+
+`phinbel/core` and `phinbel` export `sourceRules` for these files alongside `rules` for entry replacements. Custom integrations call `createResolver().transform(absoluteFile, code)` on the loaded file. It returns the rewritten source or `undefined` to keep the input. A CLI or `onFinding` report for an in-memory change has `action: "replace"`, the same filename for `importer` and `resolved`, and no `replacement` path. Use the package name in `exclude` to disable its file changes.
 
 ## CLI
 
@@ -205,7 +223,7 @@ npm test
 npm run test:upwind
 ```
 
-The suite builds six bundlers and runs real CLI and Cloudflare Vite bundles in local workerd through Miniflare. The additional Upwind suite runs production Next.js builds with Turbopack and webpack. CI enables both. No Cloudflare credentials or deployment are required.
+The suite builds with seven bundlers and runs real CLI and Cloudflare Vite bundles in local workerd through Miniflare. The additional Upwind suite runs production Next.js builds with Turbopack and webpack. CI enables both. No Cloudflare credentials or deployment are required. Run `npm run test:releases` separately to test the registered npm archives in workerd.
 
 See [Contributing](CONTRIBUTING.md) for rule tests and workflow SHA pins. Report vulnerabilities
 privately as described in the [security policy](SECURITY.md).
