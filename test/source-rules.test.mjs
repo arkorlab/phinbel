@@ -74,6 +74,46 @@ test('only the installed package, verified file and version can trigger source e
   assert.equal(resolver.transform(file, body), undefined);
 });
 
+test('Buffer and Web Crypto edits require a verified version, entry and original loader', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'worker-scope-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const resolver = createResolver({ nodeCompat: false, mode: 'strict' });
+  const cases = [
+    ['safer-buffer', '2.1.2', 'safer.js', "var buffer = require('buffer')"],
+    ['bcryptjs', '3.0.3', 'index.js', 'import nodeCrypto from "crypto";'],
+    ['bcryptjs', '3.0.3', 'umd/index.js', 'factory(exports, require("crypto"));'],
+    ['crypto-random-string', '5.0.0', 'index.js', "import {randomBytes} from 'node:crypto';"],
+    ['ulid', '2.4.0', 'dist/index.esm.js', 'const nodeCrypto = require("crypto");'],
+  ];
+  for (const [name, version, entry, loader] of cases) {
+    const dir = join(root, 'node_modules', name);
+    const file = join(dir, entry);
+    await mkdir(dirname(file), { recursive: true });
+    const original =
+      name === 'ulid'
+        ? loader + '\nconst read = () => nodeCrypto.randomBytes(1).readUInt8() / 0xff;'
+        : await readFile(join(import.meta.dirname, '..', 'node_modules', name, entry), 'utf8');
+    const manifest = (v) =>
+      writeFile(join(dir, 'package.json'), JSON.stringify({ name, version: v }));
+    await writeFile(file, original);
+    await manifest(version);
+    const code = resolver.transform(file, original);
+    assert.ok(code && !code.includes(loader), file);
+    assert.equal(resolver.transform(file, code), undefined);
+    assert.equal(resolver.transform(file, loader), undefined);
+    assert.equal(resolver.transform(file, original.replace(loader, '/* custom */')), undefined);
+    assert.equal(resolver.transform(join(dir, 'other.js'), original), undefined);
+    for (const options of [
+      { exclude: [name] },
+      { registry: false },
+      { overrides: { [name]: './custom.js' } },
+    ])
+      assert.equal(createResolver(options).transform(file, original), undefined);
+    await manifest(version + '-untested');
+    assert.equal(resolver.transform(file, original), undefined);
+  }
+});
+
 test('native and WASM rewrites leave customized loaders and unrelated imports alone', async () => {
   const resolver = createResolver();
   const native = require.resolve('node-liblzma');

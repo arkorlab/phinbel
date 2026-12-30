@@ -15,6 +15,7 @@ hoistPattern:
 # platform binaries from optional dependencies without postinstall scripts.
 allowBuilds:
   '@audc/bufferutil': false
+  '@mongodb-js/zstd': false
   '@trufflesuite/bigint-buffer': false
   bufferutil: false
   cpu-features: false

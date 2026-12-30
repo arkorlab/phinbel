@@ -3,12 +3,12 @@ import type { BrotliOptions, ZlibOptions, ZstdOptions } from 'node:zlib';
 
 import { brotliDecode, brotliEncode, BrotliEncoder } from 'brotli-lib';
 import * as pako from 'pako';
-import { compress, decompress } from 'zstdify';
 
 import { invalid, range } from './validation.js';
 export { invalid, range } from './validation.js';
 import { codes, constants as C } from './constants.js';
 import { Buffer as StreamBuffer } from './stream.js';
+import { compress, decompress } from './zstd.js';
 
 export const Bytes = globalThis.Buffer ?? StreamBuffer;
 
@@ -268,14 +268,7 @@ export const zstdWriter: Writer = (format, options, _chunkSize, dictionary) => {
   return buffered(format, options, (input, end) => {
     if (!end) frame ??= openZstdFrame(settings.checksum);
     if (frame) return frame(input, end);
-    try {
-      return compress(input, settings);
-    } catch (error) {
-      // zstdify 1.4 can reject its own entropy table when evaluating
-      // incompressible data. Store valid raw blocks in that case only.
-      if (!(error instanceof Error) || !error.message.startsWith('FSE readNCount:')) throw error;
-      return compress(input, { ...settings, level: 0 });
-    }
+    return compress(input, settings);
   });
 };
 

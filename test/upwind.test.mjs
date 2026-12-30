@@ -234,6 +234,34 @@ const driverRule = {
   reason: 'Use the portable driver.',
 };
 
+test('Turbopack sends each loader only the entry rules for its package', (t) => {
+  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
+  const registry = { ...defaultRegistry, rules: [...defaultRegistry.rules, driverRule] };
+  const config = configure({ registry, nodeCompat: false });
+  const selected = (entry) => {
+    const [loader] = config.turbopack.rules['**/node_modules/' + entry].loaders;
+    return JSON.parse(loader.options.phinbel).registry;
+  };
+  // A single package can have both source edits and conditional redirects.
+  const ulid = selected('ulid/dist/node/index.js');
+  assert.deepEqual(
+    ulid.rules,
+    defaultRegistry.rules.filter((rule) => rule.name === 'ulid'),
+  );
+  assert.ok(ulid.builtins.includes('ulid'));
+  assert.deepEqual(selected('ulid/lib/index.js'), ulid);
+  const driver = selected('custom-driver/native.cjs');
+  assert.deepEqual(driver.rules, [{ ...driverRule, needsBuffer: false }]);
+  const safer = selected('safer-buffer/safer.js');
+  assert.deepEqual(safer.rules, []);
+  assert.ok(safer.builtins.includes('safer-buffer'));
+  const crc = selected('fast-crc32c/impls/js_crc32c.js');
+  assert.deepEqual(
+    crc.rules,
+    defaultRegistry.rules.filter((rule) => rule.name === 'fast-crc32c'),
+  );
+});
+
 async function driverFixture(root) {
   const driver = join(root, 'node_modules/custom-driver');
   await mkdir(driver, { recursive: true });
@@ -1001,6 +1029,9 @@ for (const bundler of ['turbopack', 'webpack']) {
       import { toBase64 } from '@smithy/util-base64'
       import { toUtf8 } from '@smithy/util-utf8'
       import { fromUtf8 } from '@aws-sdk/util-utf8-node'
+      import { fromString } from '@smithy/util-buffer-from'
+      import { decodeStrict } from 'base64-url'
+      import crc from 'buffer-crc32'
       import server from 'server-dep'
       import extra from 'server-dep/extra'
       import { value } from 'named-dep'
@@ -1023,7 +1054,8 @@ for (const bundler of ['turbopack', 'webpack']) {
           direct.toString(16), adapted.toString(16), toBase64(toUtf8(fromUtf8('☕'))),
           server, value, extra, client, helper, child, invoke(),
           typeof new Client({ token: 'fixture' }).publishJSON, new SftpClient().version,
-          gunzipSync(gzipSync(unxzSync(xzSync('worker')))).toString()
+          gunzipSync(gzipSync(unxzSync(xzSync('worker')))).toString(),
+          crc(fromString(decodeStrict('MTIzNDU2Nzg5'))).toString('hex')
         ].join(':'))
       }
     `,
@@ -1040,7 +1072,7 @@ for (const bundler of ['turbopack', 'webpack']) {
       assert.ok(body, 'Next.js generated the checksum route');
       assert.equal(
         await readFile(join(server, body), 'utf8'),
-        'e3069283:js:override:portable:cbf43926:e3069283:4piV:server:named:extra:worker:helper:child:invoked:function:13.0.1:worker',
+        'e3069283:js:override:portable:cbf43926:e3069283:4piV:server:named:extra:worker:helper:child:invoked:function:13.0.1:worker:cbf43926',
       );
       const bundle = JSON.parse(await readFile(join(root, '.arkor/bundle.json'), 'utf8'));
       assert.ok(Object.keys(bundle.functions).length);

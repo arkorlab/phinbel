@@ -87,7 +87,60 @@ const xzWeb = [
   '5.2.0',
 ];
 
+const ulid2 = {
+  name: 'ulid',
+  needsNode: false,
+  reason: 'Use Worker Web Crypto when ULID cannot find window.crypto.',
+};
+
 export const sourceRules: readonly SourceRule[] = [
+  {
+    name: 'safer-buffer',
+    versions: [...patches('2.0', 0, 2), ...patches('2.1', 0, 2)],
+    entries: ['safer.js'],
+    needsNode: false,
+    reason: 'Keep the restricted Buffer API without Node buffer or a private process binding.',
+  },
+  {
+    ...ulid2,
+    versions: ['2.0.0', '2.0.1'],
+    entries: ['dist/ulid.umd.js', 'dist/ulid.es.js'],
+  },
+  {
+    ...ulid2,
+    versions: patches('2.2', 0, 3),
+    entries: ['lib/index.umd.js', 'lib/index.js'],
+  },
+  {
+    ...ulid2,
+    versions: ['2.3.0', '2.4.0'],
+    entries: ['dist/index.umd.js', 'dist/index.esm.js'],
+  },
+  {
+    name: 'bcryptjs',
+    versions: patches('3.0', 0, 3),
+    entries: ['index.js', 'umd/index.js'],
+    needsNode: false,
+    reason: 'Keep bcryptjs’s Web Crypto path without importing the optional Node crypto fallback.',
+  },
+  {
+    name: 'crypto-random-string',
+    versions: [
+      '1.0.0',
+      '2.0.0',
+      '3.0.0',
+      '3.0.1',
+      '3.1.0',
+      '3.2.0',
+      '3.3.0',
+      '3.3.1',
+      '4.0.0',
+      '5.0.0',
+    ],
+    entries: ['index.js'],
+    needsNode: false,
+    reason: 'Keep the package’s alphabets and async API with random bytes from Web Crypto.',
+  },
   {
     ...xz,
     versions: ['0.4.1-rc4', '0.4.1-rc5', '0.5.0'],
@@ -290,6 +343,61 @@ const csprng = {
   reason: 'Fill a Buffer with Web Crypto while preserving the Node randomBytes API.',
 } as const;
 
+// Some browser entries depend on Browserify globals. Match those files
+// too when the host selects them instead of the Node loader.
+function commonjs(
+  name: string,
+  versions: string[],
+  adapter: string,
+  reason: string,
+  entries = ['index.js'],
+): RuleGroup[] {
+  return entries.map((entry) => ({
+    name,
+    versions,
+    entry,
+    strategy: 'adapter',
+    replacement: 'adapters/' + adapter + '.cjs',
+    needsBuffer: false,
+    reason,
+  }));
+}
+
+function ulid(name: string, versions: string[]): RuleGroup[] {
+  return ['index.cjs', 'index.js'].map((file) => ({
+    name,
+    versions,
+    entry: 'dist/node/' + file,
+    strategy: 'bundled',
+    replacement: 'dist/browser/' + file,
+    needsBuffer: false,
+    reason: 'Use the bundled Web Crypto ULID generator without importing Node crypto.',
+  }));
+}
+
+const randomBytesReason =
+  'Provide random bytes and callbacks without Node crypto or process.nextTick.';
+const bufferCrcReason =
+  'Keep the big-endian Buffer, signed and unsigned CRC-32 APIs without Node buffer.';
+const urlReason = 'Encode and decode URL-safe Base64 without a global Buffer or Node imports.';
+const zstdReason =
+  'Use the JavaScript Zstandard codec for compression and decompression without a native addon.';
+
+function dual(name: string, versions: string[], adapter: string, reason: string): RuleGroup[] {
+  return [
+    ...commonjs(name, versions, adapter, reason, ['dist/index.cjs']),
+    {
+      name,
+      versions,
+      entry: 'dist/index.mjs',
+      strategy: 'adapter',
+      replacement: 'adapters/' + adapter + '.js',
+      needsBuffer: false,
+      reason,
+    },
+  ];
+}
+
 const nanoid = {
   name: 'nanoid',
   strategy: 'bundled',
@@ -371,11 +479,8 @@ const awsPreview = [
 ];
 // These releases advertised a module field but omitted dist/es from npm.
 const awsCjsOnly = ['1.0.0-gamma.2', '1.0.0-gamma.3', '1.0.0-gamma.4'];
-const awsLegacy = [
-  ...awsCjsOnly,
-  '1.0.0-gamma.5',
-  '1.0.0-gamma.6',
-  '1.0.0-gamma.7',
+const awsGamma = [...awsCjsOnly, '1.0.0-gamma.5', '1.0.0-gamma.6', '1.0.0-gamma.7'];
+const awsAfterGamma = [
   '1.0.0-rc.1',
   '1.0.0-rc.2',
   '1.0.0-rc.3',
@@ -394,6 +499,7 @@ const awsLegacy = [
   '3.23.0',
   '3.29.0',
 ];
+const awsLegacy = [...awsGamma, ...awsAfterGamma];
 const awsNode = [
   '3.35.0',
   '3.36.0',
@@ -414,6 +520,8 @@ const awsNode = [
 const awsShared = ['3.292.0', '3.295.0', '3.303.0', '3.310.0', '3.374.0'];
 const smithyEarly = [...patches('1.0', 0, 2), '1.1.0', '2.0.0', '2.0.1', '2.1.0', '2.1.1'];
 const smithyString = ['2.2.0', '2.3.0', '3.0.0', '4.0.0', '4.1.0', '4.2.0'];
+const smithySerde = [...patches('4.3', 0, 7), ...patches('4.4', 0, 16), ...patches('4.5', 0, 2)];
+const atobVersions = ['2.0.0', '2.0.2', '2.0.3', ...patches('2.1', 0, 2)];
 
 // The SDK moved its CommonJS and ESM builds twice. Match the original
 // module format even when the same importer uses both in one build.
@@ -428,7 +536,10 @@ function encoding(
     versions,
     strategy: 'adapter',
     needsBuffer: false,
-    reason: 'Adapt the SDK encoding helpers to Worker byte arrays without importing Node buffer.',
+    reason:
+      name === '@smithy/uuid'
+        ? 'Use Web Crypto for UUID v4 without loading the Node SDK helpers.'
+        : 'Adapt the SDK encoding helpers to Worker byte arrays without importing Node buffer.',
   } as const;
   const target = 'adapters/encoding/' + implementation;
   if (layout === 'build')
@@ -445,6 +556,61 @@ function encoding(
 }
 
 export const ruleGroups: readonly RuleGroup[] = [
+  ...commonjs(
+    'safe-buffer',
+    ['5.0.0', '5.0.1', ...patches('5.1', 0, 2), '5.2.0', '5.2.1'],
+    'safe-buffer',
+    'Provide the modern Buffer API without importing Node buffer.',
+  ),
+  ...commonjs('buffer-crc32', patches('0.2', 11, 13), 'buffer-crc32', bufferCrcReason),
+  ...dual('buffer-crc32', ['1.0.0'], 'buffer-crc32', bufferCrcReason),
+  ...commonjs(
+    '@mongodb-js/zstd',
+    ['1.0.0', '1.1.0', ...patches('1.2', 0, 2)],
+    'mongodb-zstd',
+    zstdReason,
+  ),
+  ...commonjs(
+    '@mongodb-js/zstd',
+    ['2.0.0', '2.0.1', '7.0.0', '7.0.1', '8.0.0'],
+    'mongodb-zstd',
+    zstdReason,
+    ['lib/index.js'],
+  ),
+  ...commonjs(
+    'buffer-from',
+    ['1.0.0', ...patches('1.1', 0, 2)],
+    'buffer-from',
+    'Copy the selected bytes or encode a string without requiring a global Buffer.',
+  ),
+  ...commonjs(
+    'atob',
+    atobVersions,
+    'atob',
+    'Keep the Node binary string decoder without a global Buffer.',
+    ['node-atob.js'],
+  ),
+  ...commonjs(
+    'atob',
+    atobVersions,
+    'atob-browser',
+    'Use the Worker Base64 decoder without referencing window.',
+    ['browser-atob.js'],
+  ),
+  ...commonjs(
+    'btoa',
+    ['1.1.1', '1.1.2', '1.2.1'],
+    'btoa',
+    'Encode binary strings and Buffers without a global Buffer.',
+  ),
+  ...commonjs('base64url', ['2.0.0', '3.0.0', '3.0.1'], 'base64url', urlReason),
+  ...commonjs(
+    'base64-url',
+    ['2.0.0', '2.0.1', '2.1.0', ...patches('2.2', 0, 2), '2.3.2', '2.3.3'],
+    'base64-url-legacy',
+    urlReason,
+  ),
+  ...dual('base64-url', ['3.0.0', '3.0.1'], 'encoding/base64-url', urlReason),
   {
     ...fast,
     name: 'fast-crc32c',
@@ -628,6 +794,54 @@ export const ruleGroups: readonly RuleGroup[] = [
   { ...bigint2, entry: 'dist/browser.esm.mjs', replacement: 'adapters/bigint2.js' },
   { ...csprng, entry: 'node/index.js', replacement: 'adapters/csprng.cjs' },
   { ...csprng, entry: 'node/index.mjs', replacement: 'adapters/csprng.js' },
+  ...ulid('ulid', patches('3.0', 0, 2)),
+  ...ulid('ulidx', ['2.0.0', '2.1.0', '2.2.0', '2.2.1', '2.3.0', '2.4.0', '2.4.1']),
+  ...['cjs', 'mjs'].map((format) => ({
+    name: 'uncrypto',
+    versions: ['0.1.2', '0.1.3'],
+    entry: 'dist/crypto.node.' + format,
+    strategy: 'bundled' as const,
+    replacement: 'dist/crypto.web.' + format,
+    needsBuffer: false,
+    reason: 'Select the bundled Web Crypto exports when the resolver uses Node conditions.',
+  })),
+  ...commonjs('randombytes', ['1.0.0'], 'random/bytes', randomBytesReason, [
+    'index.js',
+    'randomBytes.js',
+  ]),
+  ...commonjs(
+    'randombytes',
+    [...patches('2.0', 0, 6), '2.1.0'],
+    'random/bytes',
+    randomBytesReason,
+    ['index.js', 'browser.js'],
+  ),
+  ...commonjs(
+    'randomfill',
+    patches('1.0', 0, 4),
+    'random/fill',
+    'Fill the requested range of the caller’s buffer with Web Crypto.',
+    ['index.js', 'browser.js'],
+  ),
+  ...commonjs(
+    'random-bytes',
+    ['1.0.0'],
+    'random/random-bytes',
+    'Provide the Promise, callback and synchronous Buffer APIs using Web Crypto.',
+  ),
+  ...commonjs(
+    'uid-safe',
+    ['2.0.0', ...patches('2.1', 0, 5)],
+    'random/uid-safe',
+    'Generate unpadded Base64url IDs without Node crypto or global.Promise.',
+  ),
+  ...commonjs(
+    'secure-random',
+    ['1.0.0', ...patches('1.1', 0, 2)],
+    'random/secure-random',
+    'Return random arrays, typed arrays or Buffers without window or Node crypto.',
+    ['lib/secure-random.js'],
+  ),
   {
     ...randomValues,
     versions: ['1.0.0', '1.0.1', '1.1.0', '1.1.1'],
@@ -759,6 +973,49 @@ export const ruleGroups: readonly RuleGroup[] = [
     entry: 'dist-node/index.js',
     replacement: 'dist/index.js',
   },
+  // Unlike the other two encoding packages, this one skipped preview.4.
+  ...encoding(
+    '@aws-sdk/util-buffer-from',
+    awsPreview.filter((v) => v !== '0.1.0-preview.4'),
+    'buffer-from-legacy',
+    'build',
+  ),
+  ...encoding('@aws-sdk/util-buffer-from', awsGamma, 'buffer-from-legacy', 'dist/'),
+  ...encoding(
+    '@aws-sdk/util-buffer-from',
+    [...awsAfterGamma, '3.32.0', '3.34.0'],
+    'buffer-from',
+    'dist/',
+  ),
+  ...encoding('@aws-sdk/util-buffer-from', [...awsNode, ...awsShared], 'buffer-from'),
+  ...encoding(
+    '@smithy/util-buffer-from',
+    [
+      ...patches('1.0', 0, 2),
+      '1.1.0',
+      '2.0.0',
+      '2.1.0',
+      '2.1.1',
+      '2.2.0',
+      '3.0.0',
+      '4.0.0',
+      '4.1.0',
+      ...patches('4.2', 0, 2),
+      ...smithySerde,
+    ],
+    'buffer-from',
+  ),
+  ...encoding(
+    '@smithy/uuid',
+    [
+      '1.0.0',
+      ...patches('1.1', 0, 2),
+      ...patches('1.2', 0, 7),
+      ...patches('1.3', 0, 16),
+      ...patches('1.4', 0, 2),
+    ],
+    'uuid',
+  ),
   ...encoding('@aws-sdk/util-utf8-node', awsPreview, 'utf8', 'build'),
   ...encoding('@aws-sdk/util-utf8-node', [...awsLegacy, '3.32.0', '3.34.0'], 'utf8', 'dist/'),
   ...encoding('@aws-sdk/util-utf8-node', [...awsNode, '3.109.0', '3.199.0', '3.259.0'], 'utf8'),
@@ -771,11 +1028,7 @@ export const ruleGroups: readonly RuleGroup[] = [
   ...encoding('@smithy/util-utf8', [...smithyEarly, '2.0.2'], 'utf8-array'),
   ...encoding('@smithy/util-base64', smithyEarly, 'base64'),
   ...encoding('@smithy/util-utf8', [...smithyString, '4.2.1', '4.2.2'], 'utf8-string'),
-  ...encoding(
-    '@smithy/util-utf8',
-    [...patches('4.3', 0, 7), ...patches('4.4', 0, 16), ...patches('4.5', 0, 2)],
-    'utf8-serde',
-  ).map((rule) => ({
+  ...encoding('@smithy/util-utf8', smithySerde, 'utf8-serde').map((rule) => ({
     ...rule,
     variant: {
       dependency: '@smithy/core',

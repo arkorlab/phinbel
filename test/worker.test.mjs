@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
+import { zstdCompressSync, zstdDecompressSync } from 'node:zlib';
 
 import { cloudflare } from '@cloudflare/vite-plugin';
 import { build } from 'esbuild';
@@ -121,6 +122,7 @@ test('Cloudflare Vite and CLI bundles run transitive JS fallbacks in workerd', a
     'crc-universal',
     'fast-crc32c',
     'keccak',
+    'safe-buffer',
     'utf-8-validate',
   ]);
   const bundle = await readFile(
@@ -388,6 +390,221 @@ test('ID generators and SDK helpers run without Node built-ins or Phinbel option
       16,
       true,
     ]),
+  });
+});
+
+test('transitive byte, ID and compression packages run on plain Workers with both host conditions', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'worker-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dir = join(root, 'node_modules', 'consumer');
+  await mkdir(dir, { recursive: true });
+  await writeFile(
+    join(dir, 'package.json'),
+    JSON.stringify({ name: 'consumer', main: 'index.cjs' }),
+  );
+  await writeFile(
+    join(dir, 'index.cjs'),
+    `
+    const {fromString} = require('@aws-sdk/util-buffer-from')
+    const {fromArrayBuffer} = require('@smithy/util-buffer-from')
+    const zstd = require('@mongodb-js/zstd')
+    const copy = require('buffer-from')
+    const {Buffer: Safe} = require('safe-buffer')
+    const {Buffer: Safer} = require('safer-buffer')
+    const url = require('base64url')
+    const atob = require('atob')
+    const btoa = require('btoa')
+    const bytes = require('random-bytes')
+    const randomBytes = require('randombytes')
+    const {randomFill} = require('randomfill')
+    const secure = require('secure-random')
+    const uid = require('uid-safe')
+    module.exports = async (input) => {
+      const raw = await zstd.decompress(fromString(input, 'base64'))
+      const view = fromArrayBuffer(raw.buffer, raw.byteOffset + 1, raw.length - 2)
+      const saved = copy(view.buffer, view.byteOffset, view.length)
+      raw[1] = 65
+      const target = randomBytes(65539)
+      const part = target.subarray(1, -1)
+      const filled = await new Promise((resolve, reject) => {
+        randomFill(part, (err, result) => err ? reject(err) : resolve(result))
+      })
+      return {
+        view: view.toString(), saved: url(saved), binary: btoa(atob('AP8=')),
+        buffers: [Safe.isBuffer(saved), Safer.from(saved).toString(),
+          typeof Safe.allocUnsafe, typeof Safer.allocUnsafe, Safer.alloc(2).toString('hex')],
+        random: [filled === part, filled.length, (await bytes(4)).length,
+          secure.randomUint8Array(7).length, (await uid(17)).length],
+        compressed: (await zstd.compress(saved)).toString('base64'),
+        native: globalThis.Buffer?.isBuffer(saved) ?? null,
+      }
+    }`,
+  );
+  const frame = zstdCompressSync('!123456789!').toString('base64');
+  await writeFile(
+    join(root, 'worker.mjs'),
+    `
+    import compute from 'consumer'
+    import {ulid, decodeTime} from 'ulid'
+    import {monotonicFactory} from 'ulidx'
+    import {v4} from '@smithy/uuid'
+    import {decodeStrict} from 'base64-url'
+    import crc from 'buffer-crc32'
+    export default { async fetch() {
+      const result = await compute('${frame}')
+      const next = monotonicFactory(() => 0)
+      return Response.json({
+        ...result, crc: crc(decodeStrict(result.saved)).toString('hex'),
+        ids: [decodeTime(ulid(12345)), next(1) < next(1), v4()[14]],
+      })
+    }}`,
+  );
+  const options = {
+    absWorkingDir: root,
+    entryPoints: ['worker.mjs'],
+    platform: 'neutral',
+    mainFields: ['module', 'main'],
+    conditions: ['workerd', 'node'],
+    format: 'esm',
+    bundle: true,
+    write: false,
+    logLevel: 'silent',
+  };
+  await assert.rejects(build(options), /Could not resolve "(?:node:)?(?:crypto|buffer)"/);
+  const found = new Set();
+  const result = await build({
+    ...options,
+    plugins: [
+      phinbel.esbuild({ nodeCompat: false, mode: 'strict', onFinding: (f) => found.add(f.source) }),
+    ],
+  });
+  assert.deepEqual([...found].sort(), [
+    '@aws-sdk/util-buffer-from',
+    '@mongodb-js/zstd',
+    '@smithy/util-buffer-from',
+    '@smithy/uuid',
+    'atob',
+    'base64-url',
+    'base64url',
+    'btoa',
+    'buffer-crc32',
+    'buffer-from',
+    'random-bytes',
+    'randombytes',
+    'randomfill',
+    'safe-buffer',
+    'safer-buffer',
+    'secure-random',
+    'uid-safe',
+    'ulid',
+    'ulidx',
+  ]);
+  const cli = join(import.meta.dirname, '../dist/cli.js');
+  const { stdout } = await promisify(execFile)(
+    process.execPath,
+    [cli, 'build', 'worker.mjs', '-o', 'bundle.mjs', '--strict', '--json'],
+    { cwd: root },
+  );
+  const { findings } = JSON.parse(stdout);
+  assert.ok(
+    findings.some((row) => row.source === 'randombytes' && row.resolved.endsWith('browser.js')),
+  );
+  assert.ok(
+    findings.some((row) => row.source === 'atob' && row.resolved.endsWith('browser-atob.js')),
+  );
+  for (const source of [
+    result.outputFiles[0].text,
+    await readFile(join(root, 'bundle.mjs'), 'utf8'),
+  ]) {
+    assert.doesNotMatch(source, /zstd\.node|node:crypto|node:buffer|process\.nextTick/);
+    for (const native of [null, true]) {
+      const { status, body } = await request(source, native ? undefined : []);
+      assert.equal(status, 200, body);
+      const { compressed, ...values } = JSON.parse(body);
+      assert.equal(zstdDecompressSync(Buffer.from(compressed, 'base64')).toString(), '123456789');
+      assert.deepEqual(values, {
+        view: 'A23456789',
+        saved: 'MTIzNDU2Nzg5',
+        binary: 'AP8=',
+        buffers: [true, '123456789', 'function', 'undefined', '0000'],
+        native,
+        random: [true, 65537, 4, 7, 23],
+        crc: 'cbf43926',
+        ids: [12345, true, '4'],
+      });
+    }
+  }
+});
+
+test('Node-selected crypto helpers work in a plain Worker with an explicit bcrypt override', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'worker-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dir = join(root, 'node_modules', 'consumer');
+  await mkdir(dir, { recursive: true });
+  await writeFile(
+    join(dir, 'package.json'),
+    JSON.stringify({ name: 'consumer', main: 'index.cjs' }),
+  );
+  await writeFile(
+    join(dir, 'index.cjs'),
+    `
+    const bcrypt = require('bcrypt')
+    const {getRandomValues} = require('uncrypto')
+    module.exports = () => [bcrypt.genSaltSync().length, getRandomValues(new Uint8Array(4)).length]
+  `,
+  );
+  const options = {
+    absWorkingDir: root,
+    stdin: {
+      resolveDir: root,
+      contents: `
+        import compute from 'consumer'
+        import {genSalt} from 'bcryptjs'
+        import generate, {cryptoRandomStringAsync} from 'crypto-random-string'
+        import web, {randomUUID} from 'uncrypto'
+        export default { async fetch() {
+          const result = cryptoRandomStringAsync({length: 17, type: 'hex'})
+          return Response.json([
+            ...compute(), (await genSalt()).length, randomUUID()[14], web.subtle === crypto.subtle,
+            generate({length: 7, characters: 'a'}), typeof result.then, (await result).length,
+          ])
+        }}
+      `,
+    },
+    platform: 'neutral',
+    conditions: ['node'],
+    mainFields: ['main'],
+    format: 'esm',
+    bundle: true,
+    write: false,
+    logLevel: 'silent',
+  };
+  await assert.rejects(build(options), /Could not resolve "(?:node:)?crypto"/);
+  const found = [];
+  const result = await build({
+    ...options,
+    plugins: [
+      phinbel.esbuild({
+        mode: 'strict',
+        nodeCompat: false,
+        overrides: { bcrypt: 'bcryptjs' },
+        onFinding: (event) => found.push(event),
+      }),
+    ],
+  });
+  const source = result.outputFiles[0].text;
+  assert.doesNotMatch(source, /node:crypto|node:util|require\("crypto"\)/);
+  assert.deepEqual(found.map((row) => row.source).sort(), [
+    'bcrypt',
+    'bcryptjs',
+    'bcryptjs',
+    'crypto-random-string',
+    'uncrypto',
+    'uncrypto',
+  ]);
+  assert.deepEqual(await request(source, []), {
+    status: 200,
+    body: JSON.stringify([29, 4, 29, '4', true, 'aaaaaaa', 'function', 17]),
   });
 });
 

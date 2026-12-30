@@ -57,44 +57,58 @@ function installTurbopack(
   // Turbopack cannot run unplugin's resolveId. Use the file it actually
   // selected, preserving package versions and conditional exports.
   const resolveExtensions = config.turbopack?.resolveExtensions;
-  const loaders = [
-    {
-      loader: fileURLToPath(new URL('./upwind-loader.cjs', import.meta.url)),
-      options: {
-        phinbel: JSON.stringify(options),
-        cacheComponents: config.cacheComponents === true,
-        ...(resolveExtensions && { resolveExtensions }),
-      },
-    },
-  ];
+  const loader = fileURLToPath(new URL('./upwind-loader.cjs', import.meta.url));
   const packages = new Set([...Object.keys(unsupported), ...Object.keys(options.overrides ?? {})]);
-  const entries = new Set<string>();
+  const entries = new Map<string, Set<string>>();
+  function include(name: string, file: string) {
+    const files = entries.get(name);
+    if (files) files.add(file);
+    else entries.set(name, new Set([file]));
+  }
   for (const name of packages) {
     if (options.exclude?.includes(name)) continue;
     if (name.split('/').length !== (name.startsWith('@') ? 2 : 1)) {
       throw new Error(`[phinbel] Turbopack overrides must target a package root: ${name}`);
     }
     // The loader verifies this is the actual entry before replacing it.
-    entries.add(`${name}/**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx}`);
+    include(name, '**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx}');
   }
   for (const { name, entry, strategy, replacement, needsBuffer, needsStream } of rules) {
     if (packages.has(name) || options.exclude?.includes(name)) continue;
-    entries.add(`${name}/${entry}`);
+    include(name, entry);
     // Edge resolution can reach the bundled file directly via a browser
     // mapping. Let core check its runtime requirements on that path too.
     if (options.nodeCompat === false && strategy === 'bundled' && (needsBuffer || needsStream)) {
-      entries.add(`${name}/${replacement}`);
+      include(name, replacement);
     }
   }
   for (const rule of getSourceRules(registry)) {
     if (packages.has(rule.name) || options.exclude?.includes(rule.name)) continue;
-    for (const entry of rule.entries) entries.add(rule.name + '/' + entry);
+    for (const entry of rule.entries) include(rule.name, entry);
   }
   const merged = { ...config.turbopack?.rules };
-  for (const entry of entries) {
-    const glob = `**/node_modules/${entry}`;
-    // Leave an existing rule for exactly this file in charge.
-    merged[glob] ??= { condition: { all: ['production', { not: 'browser' }] }, loaders };
+  for (const [name, files] of entries) {
+    // Next serializes the loader options once per glob. Sending an extended
+    // default registry to every file would multiply its size by the number
+    // of entries. Keep every version and format of the matched package.
+    const settings = options.registry
+      ? { ...options, registry: { ...registry, rules: rules.filter((rule) => rule.name === name) } }
+      : options;
+    const loaders = [
+      {
+        loader,
+        options: {
+          phinbel: JSON.stringify(settings),
+          cacheComponents: config.cacheComponents === true,
+          ...(resolveExtensions && { resolveExtensions }),
+        },
+      },
+    ];
+    for (const file of files) {
+      const glob = `**/node_modules/${name}/${file}`;
+      // Leave an existing rule for exactly this file in charge.
+      merged[glob] ??= { condition: { all: ['production', { not: 'browser' }] }, loaders };
+    }
   }
   // Built-ins have no on-disk entry to load. Inspect only candidate importers
   // in Edge routes, and Node routes explicitly targeting a Worker.
@@ -127,7 +141,7 @@ function installTurbopack(
         },
         loaders: [
           {
-            loader: loaders[0].loader,
+            loader,
             options: { phinbel: JSON.stringify(settings), builtinImports: true },
           },
         ],

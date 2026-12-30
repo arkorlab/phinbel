@@ -65,6 +65,54 @@ function adapterRequest(file: string, path: string) {
   return JSON.stringify('./' + id);
 }
 
+function bcryptjs(entry: string, code: string) {
+  // The ESM and UMD builds already prefer Web Crypto. Remove only the
+  // optional Node fallback, keeping the package's setRandomFallback behavior.
+  if (!code.includes('return crypto.getRandomValues(new Uint8Array(len));')) return code;
+  const fallback =
+    /try \{\s*return (?:nodeCrypto|_crypto\.default)\.randomBytes\(len\);\s*\} catch \{\}/;
+  if (!fallback.test(code)) return code;
+  if (entry === 'index.js') {
+    const node = 'import nodeCrypto from "crypto";';
+    return code.includes(node) ? code.replace(node, '').replace(fallback, '') : code;
+  }
+  const amd = 'define(["crypto"], function (_crypto) {';
+  const cjs = 'factory(exports, require("crypto"));';
+  if (!code.includes(amd) || !code.includes(cjs)) return code;
+  return code
+    .replace(amd, 'define([], function (_crypto) {')
+    .replace(cjs, 'factory(exports, global.crypto);')
+    .replace(fallback, '');
+}
+
+function randomString(file: string, code: string) {
+  // Replace the entire Node preamble as a unit. In 5.x the packaged
+  // browser entry can return a string from the async hex/base64 API.
+  const bytes = adapterRequest(file, 'random/bytes.cjs');
+  const common = "const crypto = require('crypto');";
+  const sync = 'const crypto = { randomBytes: require(' + bytes + ') };';
+  if (code.startsWith("'use strict';\n" + common)) return code.replace(common, () => sync);
+
+  const asyncBytes = 'const randomBytesAsync = async size => crypto.randomBytes(size);';
+  const promisify = '\n\nconst randomBytesAsync = promisify(crypto.randomBytes);';
+  const cjs = "const {promisify} = require('util');\n" + common + promisify;
+  if (code.startsWith("'use strict';\n" + cjs))
+    return code.replace(cjs, () => sync + '\n' + asyncBytes);
+  const esm = "import {promisify} from 'util';\nimport crypto from 'crypto';" + promisify;
+  const loader = 'import randomBytes from ' + bytes + ';\n';
+  if (code.startsWith(esm))
+    return code.replace(esm, () => loader + 'const crypto = { randomBytes };\n' + asyncBytes);
+  const core = "import {createStringGenerator, createAsyncStringGenerator} from './core.js';";
+  const node =
+    "import {promisify} from 'node:util';\nimport {randomBytes} from 'node:crypto';\n" +
+    core +
+    '\n\nconst randomBytesAsync = promisify(randomBytes);';
+  return code.replace(
+    node,
+    () => loader + core + '\nconst randomBytesAsync = async size => randomBytes(size);',
+  );
+}
+
 function crypto(code: string, file: string) {
   // Leave ssh2's own JS implementation and capability checks in charge.
   // Its optional addon and Emscripten loader cannot run in a Worker.
@@ -143,6 +191,32 @@ export function rewriteSource(
   file: string,
   code: string,
 ) {
+  if (name === 'safer-buffer') {
+    // Preserve the package's own filtering of SlowBuffer and unsafe allocators.
+    // Workers expose no private V8 string-size limit through process.binding.
+    const loader = "var buffer = require('buffer')";
+    const limit = "safer.kStringMaxLength = process.binding('buffer').kStringMaxLength";
+    if (!code.includes(loader + '\nvar Buffer = buffer.Buffer') || !code.includes(limit))
+      return code;
+    return code
+      .replace(
+        loader,
+        () => 'var buffer = require(' + adapterRequest(file, 'safe-buffer.cjs') + ')',
+      )
+      .replace(limit, '');
+  }
+  if (name === 'ulid') {
+    // v2 checks window before falling back to Node. Keep user-supplied
+    // generators intact and defer the random read until an ID is requested.
+    const loader = 'nodeCrypto = require("crypto");';
+    const byte = 'nodeCrypto.randomBytes(1).readUInt8()';
+    if (!code.includes(loader) || !code.includes(byte)) return code;
+    return code
+      .replace(loader, 'nodeCrypto = globalThis.crypto;')
+      .replace(byte, 'nodeCrypto.getRandomValues(new Uint8Array(1))[0]');
+  }
+  if (name === 'bcryptjs') return bcryptjs(entry, code);
+  if (name === 'crypto-random-string') return randomString(file, code);
   if (name === 'node-liblzma') return xz(entry, file, code);
   if (name === '@upstash/qstash') return qstash(code);
   if (name === 'ssh2-sftp-client') {
