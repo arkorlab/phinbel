@@ -20,7 +20,7 @@ export function iterator(lines: Lines): AsyncIterableIterator<string> {
   const waiting: ReturnType<typeof deferred<Result>>[] = [];
   let ended = lines.closed;
   let paused = false;
-  let failure: Error | undefined;
+  let failure: { reason: unknown } | undefined;
 
   function line(value: string) {
     const read = waiting.shift();
@@ -40,10 +40,10 @@ export function iterator(lines: Lines): AsyncIterableIterator<string> {
     lines.removeListener('error', error);
     for (const read of waiting.splice(0)) read.resolve(done);
   }
-  function error(reason: Error) {
+  function error(reason: unknown) {
     const read = waiting.shift();
     if (read) read.reject(reason);
-    else failure = reason;
+    else failure = { reason };
     close();
     lines.close();
   }
@@ -66,7 +66,7 @@ export function iterator(lines: Lines): AsyncIterableIterator<string> {
         return { value, done: false };
       }
       if (failure) {
-        const reason = failure;
+        const { reason } = failure;
         failure = undefined;
         throw reason;
       }

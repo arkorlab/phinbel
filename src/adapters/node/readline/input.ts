@@ -90,8 +90,11 @@ export function source(input: Input, sink: Sink) {
     }
   }
   async function pump() {
+    // Subscribe before a synchronous first next() can throw. Otherwise the
+    // constructor emits an error before the caller can obtain an iterator.
+    await Promise.resolve();
     while (!stopped) {
-      if (gate) await gate.promise;
+      while (gate && !stopped) await gate.promise;
       if (stopped) break;
       let item;
       try {

@@ -298,3 +298,18 @@ test('closing an iterable always finishes even if return throws or rejects', asy
     assert.deepEqual(events, ['pause', 'close']);
   }
 });
+
+test('a failure on the first synchronous read reaches the async iterator once', async () => {
+  for (const reason of [new Error('first read'), null]) {
+    function* input() {
+      throw reason;
+    }
+    const lines = createInterface({ input: input() });
+    const iter = lines[Symbol.asyncIterator]();
+    // Give the input time to fail before the first next() call.
+    await new Promise(setImmediate);
+    await assert.rejects(iter.next(), (error) => error === reason);
+    assert.deepEqual(await iter.next(), { value: undefined, done: true });
+    assert.ok(lines.closed);
+  }
+});
