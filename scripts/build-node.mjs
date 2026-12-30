@@ -17,7 +17,7 @@ const options = {
 const { metafile: native } = await build({
   ...options,
   entryPoints: {
-    'native-buffer': src + 'buffer.ts',
+    'native-buffer-api': src + 'buffer.ts',
     'native-fs-api': src + 'fs.ts',
     'native-fs-promises-api': src + 'native-fs-promises.ts',
     'native-util-api': src + 'util.ts',
@@ -52,7 +52,7 @@ const parsers = await Promise.all(
 );
 const { metafile: portable } = await build({
   ...options,
-  entryPoints: { buffer: src + 'buffer.ts', readline: src + 'readline.ts' },
+  entryPoints: { 'buffer-api': src + 'buffer.ts', readline: src + 'readline.ts' },
   external: ['./blob.js', './readline/*.js'],
   alias: { 'node:buffer': './' + src + 'portable-buffer.ts', 'node:events': 'phinbel-events' },
 });
@@ -111,6 +111,17 @@ const webNames = Object.keys(await import('node:stream/web')).filter(
   (name) => !['default', 'module.exports', 'ReadableStreamTee'].includes(name),
 );
 for (const prefix of ['', 'native-']) {
+  // A named Blob/File import needs only Web APIs. Keep the portable Buffer
+  // package out of that path even when the Worker target is unknown.
+  await writeFile(
+    outdir + prefix + 'buffer.js',
+    [
+      "export { Blob, File } from './blob.js';",
+      "export { default } from './" + prefix + "buffer-api.js';",
+      "export * from './" + prefix + "buffer-api.js';",
+      '',
+    ].join('\n'),
+  );
   await writeFile(
     outdir + prefix + 'stream-web.js',
     [

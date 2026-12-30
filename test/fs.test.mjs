@@ -357,6 +357,10 @@ test('named imports keep unrelated filesystem, text and stream helpers out of th
     code,
     /Utf8Stream|textStream|ReadableStreamTee|structuredClone|crlfDelay|getRandomValues|node:events|node:buffer/,
   );
+  for (const options of [{}, { nodeCompat: false }, { nodeCompat: true }]) {
+    const blobs = await bundle("export {Blob, File} from 'node:buffer'", options);
+    assert.doesNotMatch(blobs, /phinbel-buffer|node:buffer|base64-js|Buffer\.alloc|buffer-api\.js/);
+  }
   const temp = await bundle("export {mkstempSync} from 'node:fs'");
   assert.match(temp, /getRandomValues/);
   assert.doesNotMatch(temp, /Utf8Stream|textStream|crlfDelay|node:events|node:fs\/promises/);
