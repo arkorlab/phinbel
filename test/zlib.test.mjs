@@ -252,6 +252,24 @@ for (const [encode, decode] of pairs.slice(3)) {
   });
 }
 
+test('Brotli distinguishes truncated frames from invalid data at every byte boundary', () => {
+  for (const data of [
+    Buffer.from('abcabcabca'.repeat(35)),
+    Buffer.from(Array.from({ length: 256 }, (_, i) => i)),
+  ]) {
+    const frame = native.brotliCompressSync(data);
+    for (let length = 0; length < frame.length; length++) {
+      assert.throws(() => zlib.brotliDecompressSync(frame.subarray(0, length)), {
+        code: 'Z_BUF_ERROR',
+      });
+    }
+    assert.deepEqual(Buffer.from(zlib.brotliDecompressSync(frame)), data);
+  }
+  assert.throws(() => zlib.brotliDecompressSync(Buffer.from('deadbeef', 'hex')), {
+    code: 'Z_DATA_ERROR',
+  });
+});
+
 test('Brotli stops at one stream and Zstandard accepts complete concatenated and skippable frames', () => {
   const brotli = native.brotliCompressSync('abc');
   const repeated = Buffer.concat([brotli, brotli]);

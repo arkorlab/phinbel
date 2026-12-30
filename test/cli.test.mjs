@@ -353,6 +353,28 @@ test('a strict build includes unsupported files below the first rejected source 
   assert.equal(existsSync(join(root, 'out.mjs')), false);
 });
 
+test('failed checks and strict builds agree on shared imports and the shortest trail', (t) => {
+  const { root, add, run } = project(t);
+  add('index.js', "import './z.js'; import './a.js'; import './long.js'");
+  add('z.js', "import './shared.js'");
+  add('a.js', "import './shared.js'");
+  add('long.js', "import './a.js'");
+  add('shared.js', "import 'better-sqlite3'");
+  add('node_modules/better-sqlite3/package.json', '{"name":"better-sqlite3","main":"index.js"}');
+  add('node_modules/better-sqlite3/index.js', "require('fast-crc32c'); require('./missing.node')");
+  const check = JSON.parse(run(1, 'check', '--strict', '--json'));
+  const build = JSON.parse(run(1, 'build', 'index.js', '-o', 'out.mjs', '--strict', '--json'));
+  assert.deepEqual(build.findings, check.findings);
+  assert.ok(check.findings.some((row) => row.source === 'fast-crc32c'));
+  assert.deepEqual(check.findings.find((row) => row.source === 'better-sqlite3').trail, [
+    'index.js',
+    'a.js',
+    'shared.js',
+  ]);
+  assert.deepEqual(build.warnings, []);
+  assert.equal(existsSync(join(root, 'out.mjs')), false);
+});
+
 test('--strict overrides audit mode consistently for check and build', (t) => {
   const { root, add, run } = project(t);
   add('index.js', "import 'legacy'");

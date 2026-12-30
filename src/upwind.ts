@@ -149,7 +149,7 @@ function installTurbopack(
       loaders: [
         {
           loader,
-          options: { phinbel: JSON.stringify(settings), builtinImports: names[0] },
+          options: { phinbel: JSON.stringify(settings), builtinImports: true },
         },
       ],
     };
@@ -175,12 +175,7 @@ function installTurbopack(
     !packages.has(xz) &&
     !skipImport(xz)
   ) {
-    inspectImports(
-      '**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}',
-      [xz],
-      /\brequire\s*\(\s*["'`]node-liblzma["'`]/,
-      false,
-    );
+    inspectImports('**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}', [xz], /["'`]node-liblzma["'`]/, false);
   }
   config.turbopack = { ...config.turbopack, rules: merged };
 }

@@ -137,6 +137,10 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
               // Keep watching missing candidates even when no override resolves yet.
               const text = error instanceof Error ? error.message : String(error);
               errors = [{ text, detail: error }];
+              // esbuild ignores watchFiles on an empty resolution. Attach
+              // the error to the original file when one was selected.
+              if (!original.path) return { errors };
+              path = original.path;
             }
             if (!path && !errors) return;
             // enhanced-resolve also records ancestor directories up to the filesystem

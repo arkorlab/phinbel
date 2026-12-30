@@ -38,6 +38,13 @@ function configure(options = {}, config = {}, ctx = context) {
   return config;
 }
 
+function importRule(config, name) {
+  return Object.values(config.turbopack?.rules ?? {}).find((rule) => {
+    const options = rule.loaders?.[0].options;
+    return options?.builtinImports && JSON.parse(options.phinbel).registry.builtins.includes(name);
+  });
+}
+
 test('the Upwind plugin can be created without importing the adapter', async () => {
   assert.equal(phinbel, namedPlugin);
   assert.equal(phinbel().name, 'phinbel');
@@ -121,9 +128,7 @@ test('Turbopack redirects runtime imports in eligible graphs and preserves proje
       serverExternalPackages,
       turbopack: { resolveAlias: aliases },
     });
-    return Object.values(config.turbopack.rules ?? {}).find(
-      (r) => r.loaders?.[0].options.builtinImports === 'node:zlib',
-    );
+    return importRule(config, 'node:zlib');
   };
   const runtime = [
     'node:zlib',
@@ -194,10 +199,7 @@ test('Turbopack only redirects literal server requires of import-only XZ roots',
   const root = await appFixture(t);
   const resourcePath = await legacyXz(root);
   const name = 'node-liblzma';
-  const rule = (options = {}, config = {}) => {
-    const rules = configure(options, config).turbopack?.rules;
-    return Object.values(rules ?? {}).find((r) => r.loaders?.[0].options.builtinImports === name);
-  };
+  const rule = (options = {}, config = {}) => importRule(configure(options, config), name);
   assert.equal(rule({ mode: 'audit' }), undefined);
   assert.equal(rule({ registry: false }), undefined);
   assert.equal(rule({ exclude: [name] }), undefined);
@@ -221,6 +223,12 @@ test('Turbopack only redirects literal server requires of import-only XZ roots',
     'module.exports = require("./node_modules/node-liblzma/lib/lzma.js")',
   );
   assert.ok(watched.includes(join(root, 'legacy/node_modules/node-liblzma/package.json')));
+  const commented = "require(/* legacy */ 'node-liblzma')";
+  assert.ok(rule().condition.all.some((item) => item.content?.test(commented)));
+  assert.equal(
+    await apply(commented),
+    'require(/* legacy */ "./node_modules/node-liblzma/lib/lzma.js")',
+  );
   assert.equal(await apply(source, join(root, 'recent.cjs')), source);
   for (const unchanged of [
     "'use client'; " + source,

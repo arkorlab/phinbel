@@ -108,7 +108,7 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 | `@lukeed/csprng`              | 1.0.0–1.1.0             | Adapter  | `random(size)` → `Buffer`        |
 | `get-random-values`           | 1.0.0–5.0.1             | Adapter  | `crypto.getRandomValues`         |
 | `nanoid`                      | 0.1.0–2.1.11            | Adapter  | `nanoid(size)`                   |
-| `nanoid`                      | 3.0.0–3.3.0             | Adapter  | Legacy generators                |
+| `nanoid`                      | 3.0.0–5.1.7             | Adapter  | Entry-specific generators        |
 | `nanoid`                      | 3.1.17–6.0.2            | Bundled  | `Web Crypto`                     |
 
 - The Node entries of `@lukeed/csprng`, plus `bigint-buffer` and its Truffle fork, return a `Buffer`. Phinbel uses the runtime’s `Buffer` when present and a local shim otherwise. It leaves the browser entry of `@lukeed/csprng` unchanged.
@@ -117,12 +117,25 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 - `@mongodb-js/zstd` works without `nodejs_compat`. Both `compress` and `decompress` return a `Promise<Buffer>`. The JS codec processes the entire input on the Worker thread. Bound the input and decompressed sizes. Compressed bytes and error details can differ from the native addon.
 - `uuid` 1–3 keeps the callable root, `uuid('binary')`, output arrays and offsets. Versions 1–2 also expose `parse` and `unparse`. Direct subpaths such as `uuid/v4` remain outside the rule.
 - Fixed-width BigInt conversions keep the low bytes. `bigint-buffer` and its Truffle fork use the magnitude and `@vekexasia/bigint-buffer2` uses two’s complement.
-- `sse4_crc32` runs in software. Versions 1–5 expose the incremental `CRC32` class and 6–7 provide `fromStream`.
-- AWS SDK and Smithy adapters preserve each version’s Base64 padding checks and string input support. The browser UTF-8 decoder strips a leading byte order mark (BOM). The Node.js decoder preserves it. The bundler’s browser mappings and export conditions select the decoder. For Smithy 4.3+, `toUint8Array` preserves the input byte array starting with `@smithy/core` 3.27.0.
-- `nanoid` 0–2 keeps its callable CommonJS API, default lengths and version-specific URL alphabet. For 3.0.0–3.3.0, Phinbel prefers the bundled production ESM file where available. Other entries use adapters that preserve the exported alphabet and the fixed generator size before 3.3. The invalid exports map in 3.1.14 prevents resolution, so that release is excluded. Web Crypto limits each `getRandomValues` call to 65,536 bytes.
+- `sse4_crc32` runs in software. Versions 1–5 expose the incremental `CRC32` class and 6–7 provide `fromStream`. In 6–7, `calculate()` returns zero. Omit the seed or pass a number. An explicit `undefined` or `null` seed throws a `TypeError`.
+- AWS SDK and Smithy adapters preserve each version’s Base64 padding checks and string input support. The browser UTF-8 decoder strips a leading byte order mark (BOM). The Node.js decoder preserves it. The bundler’s browser mappings and export conditions select the decoder. For Smithy 4.3+, `toUint8Array` preserves the input byte array starting with `@smithy/core` 3.27.0. Strict versions reject malformed padding such as `YQ==Zg==` even when the package’s browser decoder accepts it. Pass bytes to versions without the string overload.
+- `nanoid` 0–2 keeps its callable CommonJS API, default lengths and URL alphabet. Through 5.1.7, `customRandom` preserves the selected entry’s batch size. For example, 10 digits from a 10-character alphabet request 24 bytes on the Node entry and 25 in the browser. Before 3.3 the generator size is fixed at creation. The invalid exports map in 3.1.14 prevents resolution, so that release is excluded. Each Web Crypto call is limited to 65,536 bytes.
 - Enable `nodejs_compat` to provide global `Buffer` for the three `fast-crc32c` packages, `bufferutil` 1–2, `utf-8-validate` 2–3 and `keccak`. `keccak` also needs Node built-ins used by `readable-stream` and `sse4_crc32` 6–7 needs `node:stream`. We test with compatibility date 2025-10-01. Set `nodeCompat: false` to report unmet requirements on other targets. Phinbel leaves Cloudflare settings unchanged.
 
 Phinbel flags `bcrypt`, `better-sqlite3` and `sharp` for application-specific review. Unknown packages pass through. Check the APIs your Worker uses on a real request.
+
+### Older package entry points
+
+When a bundler cannot resolve the package root, Phinbel checks the importing package’s own copy and the exact published metadata. It can recover the malformed browser mapping in `bigint-buffer` 0.1.0, 0.1.2 and 0.1.3, the missing ESM file in `@aws-sdk/util-utf8-node`, `@aws-sdk/util-base64-node` and `@aws-sdk/util-buffer-from` 1.0.0-gamma.2–4, and the import-only entry for `require('node-liblzma')` in 2.0.0 and 2.0.3. This requires the matching registry rule. Exclusions, explicit overrides and successful host resolution keep their usual precedence. Audit mode leaves failed imports unresolved.
+
+The 1.0.0 releases of these three Smithy utilities contain `workspace:^` dependencies that can stop installation before Phinbel runs. Prefer 1.0.1 or later. If you need 1.0.0, the following scoped overrides work in `pnpm-workspace.yaml`.
+
+```yaml
+overrides:
+  '@smithy/util-base64@1.0.0>@smithy/util-buffer-from': '1.0.1'
+  '@smithy/util-utf8@1.0.0>@smithy/util-buffer-from': '1.0.1'
+  '@smithy/util-buffer-from@1.0.0>@smithy/is-array-buffer': '1.0.1'
+```
 
 ### ZIP and compression
 
@@ -152,6 +165,7 @@ The [experimental Node.js ZIP API](https://nodejs.org/docs/latest-v26.x/api/zlib
 - For other bundlers or ambiguous targets, set `nodeCompat: true` to select the native path. An explicit `nodeCompat` always wins. Phinbel leaves Cloudflare settings unchanged.
 - With `nodeCompat: false` or no indication of Node support, Worker builds use the portable implementation. Upwind targets Edge routes by default and preserves ordinary Node routes. Explicit externals, existing shims and project aliases take priority. Exclusions match exact spellings, for example `exclude: ['node:zlib', 'zlib']`.
 - Both implementations expose gzip, zlib-wrapped and raw DEFLATE, automatic `unzip`, Brotli and Zstandard through synchronous functions, callbacks and Transform streams. They include `crc32`, `crc32c`, `codes` and `constants`. Prefer named imports so bundlers can drop unused codecs.
+- Portable Brotli stops at the first stream. Zstandard decodes consecutive frames, including skippable frames. Use `info: true` to inspect `engine.bytesWritten` or `rejectGarbageAfterEnd: true` to reject trailing junk. `maxOutputLength` limits convenience methods. For streams, enforce a limit on the output you consume.
 - JavaScript compression runs on the Worker thread. Brotli and Zstandard decoders and Zstandard compression buffer input until completion. Explicit Zstandard flushes use uncompressed blocks in a single frame and retain earlier input only when a content checksum is requested. Bound input sizes and use `maxOutputLength` with convenience methods. Compressed bytes can differ from Node's output. For advanced tuning, native flush behavior or mid-stream `params()` changes, use the native path. Workers do not expose private Node handles.
 
 #### Iterable streams
@@ -176,7 +190,7 @@ These rules run with the same `phinbel()` or CLI defaults. Phinbel changes only 
 | ---------------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | `safer-buffer`         | 2.0.0–2.1.2     | Keep the package’s restricted Buffer API and omit the private Node string limit lookup.                                      |
 | `ulid`                 | 2.0.0–2.4.0     | Read randomness from Web Crypto when `window` is absent. See the table above for version 3.                                  |
-| `crypto-random-string` | 1.0.0–5.0.0     | Supply Web Crypto bytes to the Node entry, preserving each version’s alphabets and async API.                                |
+| `crypto-random-string` | 1.0.0–5.0.0     | Use Web Crypto in the Node entry and preserve the Promise API in the 5.0.0 browser entry.                                    |
 | `bcryptjs`             | 3.0.0–3.0.3     | Keep the built-in Web Crypto path in ESM and UMD builds and omit the optional Node `crypto` import.                          |
 | `ssh2`                 | 0.2.1–2.0.0     | Skip native CPU detection and the optional addon. Use the JS protocol implementation and an adapter for the Poly1305 module. |
 | `ssh2-streams`         | 0.0.1–0.4.10    | Use public file constants and static helpers in place of runtime code generation.                                            |
@@ -240,7 +254,7 @@ pnpm exec phinbel check --strict
 pnpm exec phinbel build src/worker.ts -o dist/worker.mjs --strict
 ```
 
-- `check` builds the reachable graph in memory, following replacements, without executing the application. Omit the entry to look for `src/index` or `index` in JS or TS. The JSON report includes findings, one importer trail per finding, warnings and errors. If a build fails without a dependency graph, the CLI can make a second pass in memory to recover the trails. The reported diagnostics come from the original build.
+- `check` builds the reachable graph in memory, following replacements, without executing the application. Omit the entry to look for `src/index` or `index` in JS or TS. The JSON report includes findings, one importer trail per finding, warnings and errors. After a failed strict build, the CLI can retry in memory to recover shortest importer trails and findings below rejected modules. It preserves the original errors and warnings and writes no bundle.
 - `build` uses esbuild to write an ES module. By default it leaves Worker APIs and explicit `node:` imports other than `node:zlib`, `node:zlib/iter` and `node:stream/iter` for the runtime. For bare built-in names such as `events`, it first checks installed shims and browser mappings. It does not deploy, inject Wrangler polyfills or change your compatibility flags.
 - Both accept `--config path/to/file.ts`, `--json` and `--strict`. The flag `--strict` takes precedence over the configured mode for both commands. Exit codes are 0 for success, 1 for a failed check, build or installation and 2 for invalid arguments or configuration.
 
@@ -325,6 +339,8 @@ export default {
 Upwind runs plugin hooks in registration order. Phinbel only changes dependency resolution for Cloudflare production server builds. It leaves development, browser bundles and Node targets alone. By default it reads the optional `phinbel.config.ts` and resolves replacements in Upwind's `projectDir` (for example, `apps/web` for `pnpm exec next build apps/web`). Inline options such as `phinbel({ mode: 'strict' })` take precedence.
 
 Both Next.js bundlers preserve package entries marked with `'use client'` so that React can identify Client Components. During App Router server rendering, Phinbel also leaves the dependencies of Client Components unchanged so they match the browser bundle. A Server Component can still use the replacement for the same import. webpack identifies this boundary by the SSR layer. Turbopack uses Next.js’s `server-only` marker for the current module graph. Keep Next.js’s default mapping for this marker. This distinction does not cover shared Pages Router page code. When Cache Components is enabled, the Turbopack loader also recognizes package roots selected by the `next-js` export condition. For extensionless package entries the loader follows the default Next.js extension order or the project’s `turbopack.resolveExtensions`. Replacement modules still use Worker conditions and extension order.
+
+On Turbopack, Phinbel loads `bigint-buffer` and `@trufflesuite/bigint-buffer` without adding them to `transpilePackages`. Some releases extend a missing TypeScript config. Remove these two packages from that list if you encounter a missing `gts/tsconfig-google.json`. Phinbel preserves explicit project entries.
 
 Turbopack uses a loader for selected package entry files in `node_modules`. Overrides there require a resolvable JavaScript or TypeScript package root, including JSX or TSX. A project override takes precedence over Upwind's default externalization. Remove the package from `serverExternalPackages` in your app or any earlier plugin before overriding it. The loader recognizes React Server and Edge runtime entries and forwards the original entry’s ESM or CommonJS exports. Direct imports of the same physical entry share the rewrite. For an externalized parent, add the parent to Next's `transpilePackages` so the bundler can see its dependencies. A strict check cannot inspect externalized code or arbitrary computed imports.
 

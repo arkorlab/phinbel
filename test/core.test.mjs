@@ -246,12 +246,14 @@ test('only verified broken roots can recover after a failed host lookup', async 
       main: 'dist/node.js',
       browser: { 'dist/node.js': 'dist/browser.js' },
     },
-    {
-      name: '@aws-sdk/util-base64-node',
-      version: '1.0.0-gamma.3',
-      main: './dist/cjs/index.js',
-      module: './dist/es/index.js',
-    },
+    ...['@aws-sdk/util-base64-node', '@aws-sdk/util-buffer-from', '@aws-sdk/util-utf8-node'].map(
+      (name) => ({
+        name,
+        version: '1.0.0-gamma.3',
+        main: './dist/cjs/index.js',
+        module: './dist/es/index.js',
+      }),
+    ),
     {
       name: 'node-liblzma',
       version: '2.0.3',

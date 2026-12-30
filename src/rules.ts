@@ -148,6 +148,13 @@ export const sourceRules: readonly SourceRule[] = [
     reason: 'Keep the package’s alphabets and async API with random bytes from Web Crypto.',
   },
   {
+    name: 'crypto-random-string',
+    versions: ['5.0.0'],
+    entries: ['browser.js'],
+    needsNode: false,
+    reason: 'Return a Promise for the browser generator’s async hex and base64 calls.',
+  },
+  {
     ...xz,
     versions: ['0.4.1-rc4', '0.4.1-rc5', '0.5.0'],
     entries: ['lib/XzStream.js'],
@@ -567,6 +574,13 @@ export const ruleGroups: readonly RuleGroup[] = [
     'safe-buffer',
     'Provide the modern Buffer API without importing Node buffer.',
   ),
+  ...commonjs(
+    'safe-buffer',
+    ['5.0.0', '5.0.1'],
+    'safe-buffer',
+    'The original browser entry requires the Node buffer module directly.',
+    ['browser.js'],
+  ),
   ...commonjs('buffer-crc32', patches('0.2', 11, 13), 'buffer-crc32', bufferCrcReason),
   ...dual('buffer-crc32', ['1.0.0'], 'buffer-crc32', bufferCrcReason),
   ...commonjs(
@@ -902,8 +916,7 @@ export const ruleGroups: readonly RuleGroup[] = [
   ...nanoidAdapter(nanoid3NewAlphabet, ['index.js'], '3.2.node.js'),
   ...nanoidAdapter(nanoid3NewAlphabet, ['index.cjs'], '3.2.node.cjs'),
   ...nanoidAdapter(nanoid3NewAlphabet, ['index.browser.cjs'], '3.2.cjs'),
-  // Through 5.1.7, only the Node entries round an integral batch up
-  // with Math.ceil. Later browser and Node implementations agree.
+  // Until 5.1.8, the Node and browser entries round integral batch sizes differently.
   ...nanoidAdapter(
     [
       '3.3.0',

@@ -21,6 +21,7 @@ export function sourceLoader(options: Options) {
 interface ModuleRequest {
   request: string;
   dependencyType?: string;
+  dependencies?: readonly { type?: string }[];
   context: string;
   contextInfo: { issuer?: string; issuerLayer?: string | null };
   cacheable?: boolean;
@@ -67,8 +68,11 @@ export function webpackHooks(
       });
     });
     if (original === false || (original && skipEntry?.(original))) return;
+    // Next's webpack classifies module.exports = require(...) as "unknown".
+    // Only the dependency itself identifies this specific CommonJS request.
     const kind =
-      data.dependencyType === 'commonjs'
+      data.dependencyType === 'commonjs' ||
+      (data.dependencyType === 'unknown' && data.dependencies?.[0]?.type === 'cjs export require')
         ? 'require'
         : data.dependencyType === 'esm'
           ? 'import'

@@ -16,7 +16,7 @@ interface LoaderContext {
   getResolve?(options: object): (dir: string, name: string) => Promise<string | false>;
   getOptions(): {
     phinbel: string;
-    builtinImports?: string;
+    builtinImports?: boolean;
     cacheComponents?: boolean;
     resolveExtensions?: string[];
   };

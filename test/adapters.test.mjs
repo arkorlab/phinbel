@@ -202,7 +202,7 @@ test('SDK adapters preserve padding rules, byte offsets, UTF-8 BOM and string ov
   const early = adapter('@aws-sdk/util-base64-node', '3.29.0');
   const strict = adapter('@aws-sdk/util-base64-node', '3.32.0');
   const smithy = adapter('@smithy/util-base64', '2.2.0');
-  for (const data of ['YQ', 'Y Q==', '_w==', 'YQ==more']) {
+  for (const data of ['YQ', 'Y Q==', '_w==', 'YQ==more', '====', 'YQ==Zg==']) {
     assert.deepEqual(early.fromBase64(data), new Uint8Array(Buffer.from(data, 'base64')));
     assert.throws(() => strict.fromBase64(data), TypeError);
     assert.throws(() => smithy.fromBase64(data), TypeError);

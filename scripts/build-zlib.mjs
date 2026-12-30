@@ -42,6 +42,7 @@ const { metafile } = await build({
 // it. Expose it when bundling so bytesWritten and strict mode never have
 // to decompress prefixes repeatedly. Keep the installed dependency intact.
 const decoder = fileURLToPath(new URL('chunks/decode.js', import.meta.resolve('brotli-lib')));
+let patchedDecoder = false;
 const brotli = await build({
   entryPoints: ['brotli-lib'],
   outfile: dir + 'brotli.js',
@@ -74,14 +75,14 @@ const brotli = await build({
               'options.onEnd((s.halfOffset << 1) + (s.bitOffset >> 3) - 4);',
           );
           edit('outputSize: output_size,', 'outputSize: output_size, onEnd: options.onEnd,');
+          patchedDecoder = true;
           return { contents };
         });
       },
     },
   ],
 });
-if (!Object.keys(brotli.metafile.inputs).some((file) => file.endsWith('/chunks/decode.js')))
-  throw new Error('Missing brotli-lib decoder');
+if (!patchedDecoder) throw new Error('Missing brotli-lib decoder');
 
 for (const name of ['constants.d.ts', 'stream.d.ts', 'brotli.d.ts']) {
   await copyFile('src/adapters/zlib/' + name, dir + name);

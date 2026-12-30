@@ -274,6 +274,7 @@ function publishedEntry(
     source !== 'bigint-buffer' &&
     source !== '@aws-sdk/util-utf8-node' &&
     source !== '@aws-sdk/util-base64-node' &&
+    source !== '@aws-sdk/util-buffer-from' &&
     !(source === 'node-liblzma' && kind === 'require')
   )
     return;
@@ -331,13 +332,14 @@ function publishedEntry(
   }
   dependencies?.fileDependencies?.add(file);
   const entry = realpathSync(file);
-  if (entry !== join(realpathSync(dir), pkg.main)) return;
+  const packageDir = realpathSync(dir);
+  if (entry !== join(packageDir, pkg.main)) return;
   const installed = packageAt(entry, dependencies);
   if (
     installed?.source !== source ||
     installed.name !== source ||
     installed.version !== pkg.version ||
-    installed.dir !== realpathSync(dir)
+    installed.dir !== packageDir
   )
     return;
   return { entry, pkg: installed };
@@ -542,6 +544,7 @@ export function createResolver(options: Options = {}) {
         // Let the normal source transform handle the ESM entry and its
         // runtime requirements, exactly as for an import.
         if (
+          sourceFilter.test(entry) &&
           sourceRules.some(
             (r) =>
               r.name === source && r.versions.includes(pkg.version) && r.entries.includes(path),
