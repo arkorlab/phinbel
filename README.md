@@ -132,17 +132,20 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 
 Phinbel flags `bcrypt`, `better-sqlite3` and `sharp` for application-specific review. Unknown packages pass through. Check the APIs your Worker uses on a real request.
 
-### Buffer, utilities, modules and readline
+### Node.js built-ins on Workers
 
 Keep the usual Node imports. The CLI and plugins recognize the names below with and without `node:`, including CommonJS calls and literal dynamic imports. No `phinbel add` or project overrides are needed. Each row can be selected independently in `registry.builtins` using its `node:` name.
 
-| Module                   | Worker support                                                                                                                                                                                                  |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `node:buffer`            | `Buffer.copyBytesFrom(view, offset, length)` copies elements from the selected view. `Buffer.stringLength(bytes, encoding)` counts decoded UTF-16 units. `isLatin1(string)` checks for code units up to U+00FF. |
-| `node:util`              | `parseArgs` with tokens and negative boolean flags, `isPartialDeepStrictEqual`, `markPromiseAsHandled`, `debounce` and `throttle`. Both timing helpers support cancellation and expose pending calls.           |
-| `node:module`            | Built-in names and checks, `Module` metadata, `createRequire().resolve()` for built-ins, `findPackageJSON`, `SourceMap.findEntry()` and `findOrigin()`, and `stripTypeScriptTypes` in strip mode.               |
-| `node:readline`          | `createInterface`, line events, async iteration, prompts, callback questions, pause/resume, history, common keypresses and ANSI cursor helpers.                                                                 |
-| `node:readline/promises` | Promise-based questions and `Readline` cursor commands with `commit()` and `rollback()`. Also available as `readline.promises`.                                                                                 |
+| Module                   | Worker support                                                                                                                                                                                                                                          |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `node:buffer`            | `Buffer.copyBytesFrom(view, offset, length)` copies elements from the selected view. `Buffer.stringLength(bytes, encoding)` counts decoded UTF-16 units. `isLatin1(string)` checks for code units up to U+00FF. `Blob.textStream()` streams UTF-8 text. |
+| `node:fs`                | Exclusive temporary files, Blob snapshots and buffered writes with `Utf8Stream`.                                                                                                                                                                        |
+| `node:fs/promises`       | Asynchronous `mkstemp` and streaming `FileHandle.readLines()`. Also available through `fs.promises`.                                                                                                                                                    |
+| `node:stream/web`        | Worker Web Streams and `ReadableStreamTee(stream, cloneForBranch2)`.                                                                                                                                                                                    |
+| `node:util`              | `parseArgs` with tokens and negative boolean flags, `isPartialDeepStrictEqual`, `markPromiseAsHandled`, `debounce` and `throttle`. Both timing helpers support cancellation and expose pending calls.                                                   |
+| `node:module`            | Built-in names and checks, `Module` metadata, `createRequire().resolve()` for built-ins, `findPackageJSON`, `SourceMap.findEntry()` and `findOrigin()`, and `stripTypeScriptTypes` in strip mode.                                                       |
+| `node:readline`          | `createInterface`, line events, async iteration, prompts, callback questions, pause/resume, history, common keypresses and ANSI cursor helpers.                                                                                                         |
+| `node:readline/promises` | Promise-based questions and `Readline` cursor commands with `commit()` and `rollback()`. Also available as `readline.promises`.                                                                                                                         |
 
 For example, count lines in a streaming request body. The Worker adapter also accepts Web streams and iterables of strings or byte chunks.
 
@@ -161,9 +164,42 @@ export default {
 ```
 
 - Buffer and both readline entries work on plain Workers. Import `Buffer` from the module to use its extra statics. Phinbel leaves globals untouched. It uses host buffers and events when available, with bundled implementations for plain Workers. Transcoding and blob URL lookup depend on runtime support. Workers have no system terminal. Terminal editing and key handling cover common sequences.
-- The utility and module additions require `nodejs_compat`. Phinbel keeps the host implementations and fills gaps such as workerd's throwing `parseArgs` stub. Set `nodeCompat: false` to leave these two modules to the host resolver. On Next.js Edge routes, Upwind only enables these two adapters with `nodeCompat: true`. Use named imports to omit unused code, especially the argument and TypeScript parsers.
+- The utility and module additions require `nodejs_compat`. Phinbel keeps the host implementations and fills gaps such as workerd's throwing `parseArgs` stub. Set `nodeCompat: false` to leave these modules and both filesystem entries to the host resolver. On Next.js Edge routes, Upwind only enables these four adapters with `nodeCompat: true`. Use named imports to omit unused code, especially the argument and TypeScript parsers.
 - `createRequire` delegates loading to workerd. Dynamic requests see the runtime modules. `findPackageJSON` searches real files in the Worker virtual filesystem, including `node_modules` directories present there. Bundling does not add package manifests to that filesystem. Source maps can be queried from a supplied payload. Workers do not provide a registry of loaded maps, arbitrary disk module loading or Node loader hooks.
 - Type stripping uses the project's Babel parser and preserves positions for erasable annotations. The adapter rejects TypeScript constructs that need runtime transforms, including enums and constructor parameter properties. Parsing and diagnostics can differ from Node. Stripping types does not execute code.
+
+### Temporary files, Blob text and Web Streams
+
+The filesystem adapters use the [Worker virtual filesystem](https://developers.cloudflare.com/workers/runtime-apis/nodejs/fs/). Use `nodejs_compat` with a compatibility date of `2025-09-15` or later, or enable the filesystem on an earlier Node-compatible Worker with `enable_nodejs_fs_module`. The CLI and esbuild with the `workerd` condition check the Wrangler date and filesystem flags, including `disable_nodejs_fs_module`. Phinbel leaves the Worker configuration and existing operations such as `glob` and `mkdtempDisposable` untouched.
+
+For example, write a file in `/tmp` and read it back one line at a time. Set `start: 0` to read from the beginning after writing. The response is `["one","two"]`.
+
+```js
+import { mkstemp, unlink } from 'node:fs/promises';
+
+export default {
+  async fetch() {
+    const { path, handle } = await mkstemp('/tmp/lines-');
+    try {
+      await handle.writeFile('one\r\ntwo\n');
+      const lines = [];
+      for await (const line of handle.readLines({ start: 0, autoClose: false })) {
+        lines.push(line);
+      }
+      return Response.json(lines);
+    } finally {
+      await handle.close();
+      await unlink(path);
+    }
+  },
+};
+```
+
+- `fs.mkstemp(prefix[, options], callback)` and `fs.mkstempSync()` return a path and an open descriptor as `{ path, fd }`. `fs.promises.mkstemp()` and `node:fs/promises` provide `{ path, handle }`. Use a string, Buffer or file URL prefix. The adapter appends six random characters and opens the file exclusively for reading and writing. It requests mode `0600`. Worker storage is request-scoped and does not enforce POSIX mode bits. Close the descriptor or handle and unlink the file when done.
+- `FileHandle.readLines(options)` returns a `readline.Interface` backed by the native read stream. It accepts `encoding`, `start`, inclusive `end`, `highWaterMark` and `signal`. The default is to close the file on completion. Use `autoClose: false` to keep it open.
+- Import `Blob` and `File` from `node:buffer` for `blob.textStream()`, including on slices. This returns a readable stream of UTF-8 text. Global constructors and prototypes stay unchanged. `fs.openAsBlob()` returns a promise and `fs.openAsBlobSync()` returns a Blob directly. Both expose a snapshot on Workers. Later changes to the file do not invalidate the Blob.
+- `fs.Utf8Stream` batches strings or byte views for a path or descriptor. It supports `flush()`, `flushSync()`, `reopen()`, `end()` and `destroy()`. Wait for `close` after `end()` before returning from a request. The Worker filesystem is temporary even after a flush.
+- `ReadableStreamTee(stream, true)` clones chunks for the second branch. Omitting the flag uses the runtime's `tee()`. The Web Streams and Blob helpers also work on plain Workers.
 
 ### ZIP and compression
 
@@ -211,7 +247,7 @@ const message = await text(pull(input, compressGzip(), decompressGzip()));
 
 ### In-package source changes
 
-These rules run with the same `phinbel()` or CLI defaults. Phinbel changes only the listed packages’ verified files in memory. Other uses of `fs`, `child_process`, `cpu-features` and `node-gyp-build` keep their original resolution.
+These rules run with the same `phinbel()` or CLI defaults. Phinbel changes only the listed packages’ verified files in memory. Other uses of `child_process`, `cpu-features` and `node-gyp-build` keep their original resolution.
 
 | Package                | Tested releases | What changes                                                                                                                 |
 | ---------------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------- |
@@ -225,7 +261,7 @@ These rules run with the same `phinbel()` or CLI defaults. Phinbel changes only 
 | `node-liblzma`         | 0.4.1-rc4–5.2.0 | Keep the installed JS API and use a bundled XZ codec in place of the native or WebAssembly binding.                          |
 | `@upstash/qstash`      | 2.11.0–2.13.0   | Remove computed Node imports such as `import($("fs"))` in the local dev server code, including the shared ESM chunk.         |
 
-- `safe-buffer` and `safer-buffer` use the runtime’s `Buffer` when available and a local shim otherwise. The `safer-buffer` root omits `SlowBuffer`, `allocUnsafe` and `allocUnsafeSlow`. Direct `buffer` and `node:buffer` imports keep their original resolution.
+- `safe-buffer` and `safer-buffer` use the runtime’s `Buffer` when available and a local shim otherwise. The `safer-buffer` root omits `SlowBuffer`, `allocUnsafe` and `allocUnsafeSlow`. Direct `buffer` and `node:buffer` imports use the separate built-in rule.
 - `ulid`, `crypto-random-string` and `bcryptjs` work without `nodejs_compat`. To switch from `bcrypt` to `bcryptjs`, check the APIs your application uses and set an explicit `overrides` entry.
 - **SSH** needs `nodejs_compat`. The same changes apply when `node-ssh` loads `ssh2`. For `ssh2` 1.0.0–2.0.0, Phinbel adapts the private zlib binding that handles compressed packets. The local Worker test opens SFTP sessions with both `zlib` and delayed `zlib@openssh.com` compression over in-memory streams. The server uses `node:timers` to refresh its keepalive interval after authentication. Worker TCP and crypto support still determine which connections work. Windows agent executables cannot run in a Worker.
 - **XZ** supports XZ/LZMA2 buffers, callbacks and streams. The Node entry requires `nodejs_compat` for `Buffer` and Node streams. From 3.0.0, browser, `/inline` and `/wasm` entries support promises and Web Streams without that flag. Browser sync methods still throw. The codec collects the input in memory and emits output on completion. Use it for bounded inputs. A decoder `memlimit` caps both the dictionary and output size. Native threading, custom filter chains, raw WASM pointers and custom WASM loaders are unavailable.

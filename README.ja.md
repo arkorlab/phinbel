@@ -129,17 +129,20 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 
 `bcrypt`、`better-sqlite3`、`sharp` は要確認として報告します。未登録のパッケージはそのまま通します。実際に Worker にリクエストを送り、利用する API の動作を確認してください。
 
-### Buffer、ユーティリティー、モジュール、行の読み取り
+### Worker で使える Node.js 組み込みモジュール
 
 アプリや依存パッケージのインポートはそのまま使えます。CLI とプラグインは `node:` 付きの名前と省略した名前の両方を認識し、CommonJS の `require()` と文字列リテラルの動的な `import()` にも対応します。`phinbel add` や `overrides` は不要です。`registry.builtins` では以下のモジュールを `node:` 付きの名前で個別に選べます。
 
-| モジュール               | Worker で使える機能                                                                                                                                                                                                                                   |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `node:buffer`            | `Buffer.copyBytesFrom(view, offset, length)` は指定したビューの範囲を要素単位でコピーします。`Buffer.stringLength(bytes, encoding)` はデコード後の UTF-16 コード単位数を返します。`isLatin1(string)` はすべてのコード単位が U+00FF 以下か判定します。 |
-| `node:util`              | トークンと否定形の真偽値オプションに対応した `parseArgs`、`isPartialDeepStrictEqual`、`markPromiseAsHandled`、`debounce`、`throttle`。後者の 2 つはキャンセルや待機中の呼び出しの確認に対応します。                                                   |
-| `node:module`            | 組み込みモジュールの一覧と判定、`Module` のメタデータ、組み込みモジュールの `createRequire().resolve()`、`findPackageJSON`、`SourceMap` の `findEntry()` と `findOrigin()`、strip モードの `stripTypeScriptTypes`。                                   |
-| `node:readline`          | `createInterface`、行イベント、非同期反復、プロンプト、コールバック方式の質問、一時停止と再開、履歴、主なキー入力、ANSI カーソル操作。                                                                                                                |
-| `node:readline/promises` | Promise 方式の質問と、`commit()` と `rollback()` が使える `Readline` のカーソル操作。`readline.promises` からも利用できます。                                                                                                                         |
+| モジュール               | Worker で使える機能                                                                                                                                                                                                                                                                                         |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `node:buffer`            | `Buffer.copyBytesFrom(view, offset, length)` は指定したビューの範囲を要素単位でコピーします。`Buffer.stringLength(bytes, encoding)` はデコード後の UTF-16 コード単位数を返します。`isLatin1(string)` はすべてのコード単位が U+00FF 以下か判定します。 `Blob.textStream()` は UTF-8 テキストを順に返します。 |
+| `node:fs`                | 一時ファイルの排他的作成、Blob のスナップショット、`Utf8Stream` による書き込み。                                                                                                                                                                                                                            |
+| `node:fs/promises`       | 非同期の `mkstemp` と行単位の `FileHandle.readLines()`。`fs.promises` からも利用できます。                                                                                                                                                                                                                  |
+| `node:stream/web`        | Worker の Web ストリームと `ReadableStreamTee(stream, cloneForBranch2)`。                                                                                                                                                                                                                                   |
+| `node:util`              | トークンと否定形の真偽値オプションに対応した `parseArgs`、`isPartialDeepStrictEqual`、`markPromiseAsHandled`、`debounce`、`throttle`。後者の 2 つはキャンセルや待機中の呼び出しの確認に対応します。                                                                                                         |
+| `node:module`            | 組み込みモジュールの一覧と判定、`Module` のメタデータ、組み込みモジュールの `createRequire().resolve()`、`findPackageJSON`、`SourceMap` の `findEntry()` と `findOrigin()`、strip モードの `stripTypeScriptTypes`。                                                                                         |
+| `node:readline`          | `createInterface`、行イベント、非同期反復、プロンプト、コールバック方式の質問、一時停止と再開、履歴、主なキー入力、ANSI カーソル操作。                                                                                                                                                                      |
+| `node:readline/promises` | Promise 方式の質問と、`commit()` と `rollback()` が使える `Readline` のカーソル操作。`readline.promises` からも利用できます。                                                                                                                                                                               |
 
 次の例ではリクエストボディーをストリームで読みながら行数を数えます。Worker 向けのアダプターは Web ストリームと、文字列やバイト列を返す反復可能オブジェクトも受け付けます。
 
@@ -158,9 +161,42 @@ export default {
 ```
 
 - Buffer と readline の両モジュールは Node.js 互換性のない Worker でも使えます。追加の静的メソッドを使う場合はモジュールから `Buffer` をインポートしてください。グローバルは書き換えません。実行環境の Buffer とイベント機能を優先し、必要な場合に同梱の実装を使います。文字コード変換と Blob URL の解決は実行環境の対応に依存します。Worker にはシステム端末がないため、端末編集とキー操作の対応は代表的な入力に限られます。
-- `node:util` と `node:module` の追加機能には `nodejs_compat` が必要です。既存の実装を維持し、workerd で呼び出すと例外になる `parseArgs` などを補います。`nodeCompat: false` の場合、この 2 モジュールはバンドラーの解決に委ねます。Upwind で Next.js の Edge ルートをビルドするときは、`nodeCompat: true` の場合に限りこの 2 つのアダプターを有効にします。名前付きインポートを使えば、引数や TypeScript のパーサーなど使わないコードをバンドルから除けます。
+- `node:util` と `node:module` の追加機能には `nodejs_compat` が必要です。既存の実装を維持し、workerd で呼び出すと例外になる `parseArgs` などを補います。`nodeCompat: false` の場合、これらと `node:fs`、`node:fs/promises` はバンドラーの解決に委ねます。Upwind で Next.js の Edge ルートをビルドするときは、`nodeCompat: true` の場合に限りこれら 4 つのアダプターを有効にします。名前付きインポートを使えば、引数や TypeScript のパーサーなど使わないコードをバンドルから除けます。
 - `createRequire` は読み込みを workerd に委ねます。動的な要求は実行環境のモジュールを参照します。`findPackageJSON` は Worker の仮想ファイルシステム内に存在するファイルや `node_modules` を探索します。バンドル時に各パッケージのマニフェストが自動で配置されることはありません。ソースマップは渡したデータから検索できます。実行環境が読み込んだソースマップの一覧、任意のディスク上のモジュールの読み込み、Node.js のローダーフックは利用できません。
 - 型除去にはプロジェクトで使用している Babel パーサーを使い、除去可能な型注釈の位置を維持します。`enum` やコンストラクターのパラメータープロパティーなど、実行時の変換が必要な構文はエラーになります。構文の解釈や診断は Node.js と異なる場合があります。入力したコードは実行しません。
+
+### 一時ファイル、Blob のテキスト読み取り、Web ストリーム
+
+ファイル操作には [Worker の仮想ファイルシステム](https://developers.cloudflare.com/workers/runtime-apis/nodejs/fs/) を使います。`nodejs_compat` と互換日付 `2025-09-15` 以降の組み合わせで利用できます。それより前の日付の場合は、Node.js 互換性に加えて `enable_nodejs_fs_module` を有効にしてください。CLI と `workerd` 条件付きの esbuild は Wrangler の互換日付と `disable_nodejs_fs_module` などのフラグを確認します。Phinbel は Worker の設定を変更せず、`glob` や `mkdtempDisposable` などは実行環境の機能をそのまま使います。
+
+次の例は `/tmp` に一時ファイルを作り、1 行ずつ読み取って `["one","two"]` を返します。書き込み後に先頭から読むため、`start: 0` を指定します。
+
+```js
+import { mkstemp, unlink } from 'node:fs/promises';
+
+export default {
+  async fetch() {
+    const { path, handle } = await mkstemp('/tmp/lines-');
+    try {
+      await handle.writeFile('one\r\ntwo\n');
+      const lines = [];
+      for await (const line of handle.readLines({ start: 0, autoClose: false })) {
+        lines.push(line);
+      }
+      return Response.json(lines);
+    } finally {
+      await handle.close();
+      await unlink(path);
+    }
+  },
+};
+```
+
+- `fs.mkstemp(prefix[, options], callback)` のコールバックと `fs.mkstempSync()` の戻り値は `{ path, fd }` です。`fs.promises.mkstemp()` と `node:fs/promises` では `{ path, handle }` を取得できます。文字列、Buffer、ファイル URL の接頭辞にランダムな 6 文字を加え、読み書き用のファイルを排他的に新規作成します。モードは `0600` を指定しますが、Worker の一時領域はリクエストごとに分離され、POSIX の権限ビットは適用されません。使用後はファイルを閉じて削除してください。
+- `FileHandle.readLines(options)` は実行環境の読み取りストリームを使った `readline.Interface` を返します。`encoding`、`start`、`end`（指定位置を含む）、`highWaterMark`、`signal` を利用できます。既定では読み取りの完了時にファイルを閉じます。開いたままにする場合は `autoClose: false` を指定します。
+- `node:buffer` からインポートした `Blob`、`File` とそのスライスに対して `blob.textStream()` を呼ぶと、UTF-8 テキストの読み取りストリームを取得できます。グローバルのコンストラクターやプロトタイプは書き換えません。`fs.openAsBlob()` は Promise を、`fs.openAsBlobSync()` は直接 Blob を返します。Worker ではどちらも開いた時点のスナップショットになり、その後ファイルを変更しても Blob は無効になりません。
+- `fs.Utf8Stream` は文字列やバイト列をまとめてパスまたはファイル記述子に書き込みます。`flush()`、`flushSync()`、`reopen()`、`end()`、`destroy()` を利用できます。リクエストを終了する前に `end()` を呼び、`close` イベントを待ってください。フラッシュ後も Worker の一時ファイルは永続化されません。
+- `ReadableStreamTee(stream, true)` は 2 本目のストリーム用にチャンクを複製します。フラグを省略すると実行環境の `tee()` を使います。Web ストリームと Blob の追加機能は Node.js 互換性のない Worker でも利用できます。
 
 ### ZIP アーカイブと圧縮
 
@@ -208,7 +244,7 @@ const message = await text(pull(input, compressGzip(), decompressGzip()));
 
 ### パッケージ内のファイル変換
 
-`phinbel()` または CLI を使えば、次のパッケージにも追加設定なしで対応します。バンドラーが読み込んだ検証済みのファイルだけをメモリー上で書き換えます。インストール済みのファイルや、他のパッケージからの `fs`、`child_process`、`cpu-features`、`node-gyp-build` の読み込みには影響しません。
+`phinbel()` または CLI を使えば、次のパッケージにも追加設定なしで対応します。バンドラーが読み込んだ検証済みのファイルだけをメモリー上で書き換えます。インストール済みのファイルや、他のパッケージからの `child_process`、`cpu-features`、`node-gyp-build` の読み込みには影響しません。
 
 | パッケージ             | 検証したバージョン | 処理内容                                                                                                 |
 | ---------------------- | ------------------ | -------------------------------------------------------------------------------------------------------- |
@@ -222,7 +258,7 @@ const message = await text(pull(input, compressGzip(), decompressGzip()));
 | `node-liblzma`         | 0.4.1-rc4〜5.2.0   | 各版の JavaScript API を維持し、ネイティブ実装や WebAssembly を同梱の XZ コーデックに置き換えます。      |
 | `@upstash/qstash`      | 2.11.0〜2.13.0     | 共有 ESM チャンクを含め、ローカル開発サーバー用の `import($("fs"))` などの動的な読み込みを取り除きます。 |
 
-- `safe-buffer` と `safer-buffer` は実行環境の `Buffer` を優先し、使えない場合はアダプター内の互換実装を使います。`safer-buffer` のルートは `SlowBuffer`、`allocUnsafe`、`allocUnsafeSlow` を公開しません。`buffer` と `node:buffer` の直接読み込みには影響しません。
+- `safe-buffer` と `safer-buffer` は実行環境の `Buffer` を優先し、使えない場合はアダプター内の互換実装を使います。`safer-buffer` のルートは `SlowBuffer`、`allocUnsafe`、`allocUnsafeSlow` を公開しません。`buffer` と `node:buffer` の直接読み込みには別の組み込みルールが適用されます。
 - `ulid`、`crypto-random-string`、`bcryptjs` は `nodejs_compat` なしで使えます。`bcrypt` を `bcryptjs` に切り替える場合は、利用する API の互換性を確認したうえで `overrides` を指定してください。
 - **SSH** には `nodejs_compat` が必要です。`node-ssh` が内部で使う `ssh2` にも適用します。`ssh2` 1.0.0〜2.0.0 が圧縮パケットを処理するときに呼び出す zlib の内部 API も置換します。ローカルの Worker でメモリー上のストリームを使い、即時圧縮の `zlib` と認証後に圧縮を始める `zlib@openssh.com` の両方で SFTP 接続を検証しています。認証後のキープアライブには `node:timers` を使います。実際に利用できる接続先と暗号方式は Workers の TCP と暗号 API によります。Windows のエージェント用の実行ファイルは起動できません。
 - **XZ** は XZ/LZMA2 のバッファー処理、コールバック、ストリームに対応します。Node.js 向けは `Buffer` と Node.js のストリームを使うため `nodejs_compat` が必要です。3.0.0 以降のブラウザー向け、`/inline`、`/wasm` では互換フラグなしで Promise と Web Streams が使えます。ブラウザー向けの同期 API は元の仕様どおり例外になります。入力全体をメモリーに保持し、処理の終了時に出力するため、データ量を制限してください。展開時の `memlimit` は辞書と出力サイズの両方に適用します。ネイティブの並列処理、独自のフィルター列、WASM のポインターや独自ローダーは使えません。

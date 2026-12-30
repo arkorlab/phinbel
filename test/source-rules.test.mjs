@@ -132,7 +132,7 @@ test('native and WASM rewrites leave customized loaders and unrelated imports al
     assert.ok(result, file);
     assert.equal(resolver.transform(file, result), undefined);
   }
-  for (const name of ['node-gyp-build', 'cpu-features', 'fs', 'child_process']) {
+  for (const name of ['node-gyp-build', 'cpu-features', 'fs/other', 'child_process']) {
     assert.equal(resolver.has(name), false);
   }
 });

@@ -18,11 +18,20 @@ const { metafile: native } = await build({
   ...options,
   entryPoints: {
     'native-buffer': src + 'buffer.ts',
+    'native-fs-api': src + 'fs.ts',
+    'native-fs-promises-api': src + 'native-fs-promises.ts',
     'native-util-api': src + 'util.ts',
     'native-module-api': src + 'module.ts',
-    'native-readline': src + 'readline/index.ts',
+    'native-readline': src + 'readline.ts',
   },
-  external: ['node:*', './parseargs.js', './parser.js'],
+  external: [
+    'node:*',
+    './parseargs.js',
+    './parser.js',
+    './blob.js',
+    './native-*.js',
+    './readline/*.js',
+  ],
 });
 // Isolate the parsers so named imports of other helpers can omit them.
 const parsers = await Promise.all(
@@ -43,7 +52,8 @@ const parsers = await Promise.all(
 );
 const { metafile: portable } = await build({
   ...options,
-  entryPoints: { buffer: src + 'buffer.ts', readline: src + 'readline/index.ts' },
+  entryPoints: { buffer: src + 'buffer.ts', readline: src + 'readline.ts' },
+  external: ['./blob.js', './readline/*.js'],
   alias: { 'node:buffer': './' + src + 'portable-buffer.ts', 'node:events': 'phinbel-events' },
 });
 await writeFile(outdir + 'package.json', '{"type":"module","sideEffects":false}\n');
@@ -52,6 +62,8 @@ await writeFile(outdir + 'package.json', '{"type":"module","sideEffects":false}\
 // of named bindings than the Node release that builds the package. Separate
 // re-exports keep the supplements out of bundles using only existing APIs.
 for (const [id, extra] of Object.entries({
+  fs: ['F_OK', 'R_OK', 'W_OK', 'X_OK'],
+  'fs/promises': ['FileHandle'],
   util: [
     'convertProcessSignalToExitCode',
     'getCallSite',
@@ -73,14 +85,17 @@ for (const [id, extra] of Object.entries({
   ],
   module: ['wrap', 'wrapper', '_debug'],
 })) {
-  const api = 'native-' + id + '-api.js';
+  const stem = 'native-' + id.replace('/', '-');
+  const api = stem + '-api.js';
   const additions = native.outputs[outdir + api].exports;
   const names = new Set([...Object.keys(await import('node:' + id)), ...extra]);
   await writeFile(
-    outdir + 'native-' + id + '.js',
+    outdir + stem + '.js',
     [
       "import host from 'node:" + id + "';",
-      'function binding(key) { return host[key]; }',
+      id === 'fs'
+        ? "function binding(key) { return key.endsWith('_OK') ? host.constants[key] : host[key]; }"
+        : 'function binding(key) { return host[key]; }',
       ...[...names]
         .filter((key) => !additions.includes(key) && key !== 'module.exports')
         .map((key) => 'export const ' + key + " = /* @__PURE__ */ binding('" + key + "');"),
@@ -90,7 +105,32 @@ for (const [id, extra] of Object.entries({
   );
 }
 
+// The Worker exposes the Web Streams constructors as globals even without
+// nodejs_compat. Export only the Node module's names from that global scope.
+const webNames = Object.keys(await import('node:stream/web')).filter(
+  (name) => !['default', 'module.exports', 'ReadableStreamTee'].includes(name),
+);
 for (const prefix of ['', 'native-']) {
+  await writeFile(
+    outdir + prefix + 'stream-web.js',
+    [
+      prefix
+        ? "import host from 'node:stream/web';"
+        : "import { builtin } from './builtin.js';\nconst host = /* @__PURE__ */ builtin('node:stream/web') ?? globalThis;",
+      "import { ReadableStreamTee as tee } from './tee.js';",
+      'function binding(key) { return host[key]; }',
+      ...webNames.map(
+        (key) => 'export const ' + key + " = /* @__PURE__ */ binding('" + key + "');",
+      ),
+      'function selectTee() { return host.ReadableStreamTee ?? tee; }',
+      'export const ReadableStreamTee = /* @__PURE__ */ selectTee();',
+      'function extend() { return host !== globalThis && host.ReadableStreamTee ? host : { ' +
+        webNames.join(', ') +
+        ', ReadableStreamTee }; }',
+      'export default /* @__PURE__ */ extend();',
+      '',
+    ].join('\n'),
+  );
   await writeFile(
     outdir + prefix + 'readline-promises.js',
     "import { promises } from './" +
