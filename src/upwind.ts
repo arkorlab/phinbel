@@ -154,14 +154,22 @@ function installTurbopack(
       ],
     };
   }
-  const runtime = runtimeRules.filter((rule) => registry.builtins?.includes(rule.name));
+  const runtime = runtimeRules.filter(
+    (rule) =>
+      registry.builtins?.includes(rule.name) && (options.nodeCompat === true || rule.portable),
+  );
   const sources = runtime.flatMap((rule) => rule.sources);
   const exclude = sources.filter(skipImport);
   if (exclude.length < sources.length) {
+    // Only the shipped built-in names (letters, colons and slashes) enter
+    // this pattern. Exclusions and app aliases cannot add patterns.
+    const enabled = sources.filter((id) => !exclude.includes(id));
+    const quote = /["'`]/.source;
+    const content = new RegExp(quote + '(?:' + enabled.join('|') + ')' + quote);
     inspectImports(
       '*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}',
       runtime.map((r) => r.name),
-      /["'`](?:node:)?(?:zlib(?:\/iter)?|stream\/iter)["'`]/,
+      content,
       options.nodeCompat === undefined,
       exclude,
     );
@@ -237,7 +245,22 @@ export function phinbel(options: UpwindOptions = {}): UpwindPlugin {
         config.webpack = function (base, ctx) {
           const result = previous ? previous.call(this, base, ctx) : base;
           if (ctx.isServer && !ctx.dev) {
-            result.plugins = [...(result.plugins ?? []), nextWebpack(settings)];
+            // Next's Edge runtime does not promise any Node modules. Keep
+            // ordinary package and alias resolution for native-only imports.
+            const edge = ctx.nextRuntime === 'edge' && nodeCompat === undefined;
+            const plugin = edge
+              ? nextWebpack({
+                  ...settings,
+                  exclude: [
+                    ...(exclude ?? []),
+                    ...runtimeRules
+                      .filter((rule) => !rule.portable)
+                      .flatMap((rule) => rule.sources)
+                      .filter((id) => !overrides?.[id]),
+                  ],
+                })
+              : nextWebpack(settings);
+            result.plugins = [...(result.plugins ?? []), plugin];
           }
           return result;
         };

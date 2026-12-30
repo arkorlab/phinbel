@@ -4,6 +4,8 @@ import zlib from 'node:zlib';
 
 import { build } from 'esbuild';
 
+import { writeNotices } from './notices.mjs';
+
 // Snapshot Node's public numeric tables at pack time. No node: imports or
 // runtime lookup in Workers. CommonJS also exposes non-enumerable constants.
 const dir = 'dist/adapters/zlib/';
@@ -183,20 +185,4 @@ await writeFile(
   ].join('\n'),
 );
 
-// Include the license of every dependency actually shipped in the bundle.
-const packages = new Set();
-for (const file of Object.keys({
-  ...metafile.inputs,
-  ...brotli.metafile.inputs,
-  ...native.inputs,
-  ...portable.inputs,
-})) {
-  const dir = /^((?:.*\/)?node_modules\/(?:@[^/]+\/)?[^/]+)\//.exec(file)?.[1];
-  if (dir) packages.add(dir);
-}
-const notices = [];
-for (const dir of [...packages].sort()) {
-  const { name, version } = JSON.parse(await readFile(dir + '/package.json', 'utf8'));
-  notices.push(name + ' ' + version + '\n\n' + (await readFile(dir + '/LICENSE', 'utf8')));
-}
-await writeFile(dir + 'THIRD-PARTY.txt', notices.join('\n'));
+await writeNotices(dir, metafile, brotli.metafile, native, portable);

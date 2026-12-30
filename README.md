@@ -145,6 +145,39 @@ overrides:
   '@smithy/util-buffer-from@1.0.0>@smithy/is-array-buffer': '1.0.1'
 ```
 
+### Buffer, utilities, modules and readline
+
+Keep the usual Node imports. The CLI and plugins recognize the names below with and without `node:`, including CommonJS calls and literal dynamic imports. No `phinbel add` or project overrides are needed. Each row can be selected independently in `registry.builtins` using its `node:` name.
+
+| Module                   | Worker support                                                                                                                                                                                                  |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `node:buffer`            | `Buffer.copyBytesFrom(view, offset, length)` copies elements from the selected view. `Buffer.stringLength(bytes, encoding)` counts decoded UTF-16 units. `isLatin1(string)` checks for code units up to U+00FF. |
+| `node:util`              | `parseArgs` with tokens and negative boolean flags, `isPartialDeepStrictEqual`, `markPromiseAsHandled`, `debounce` and `throttle`. Both timing helpers support cancellation and expose pending calls.           |
+| `node:module`            | Built-in names and checks, `Module` metadata, `createRequire().resolve()` for built-ins, `findPackageJSON`, `SourceMap.findEntry()` and `findOrigin()`, and `stripTypeScriptTypes` in strip mode.               |
+| `node:readline`          | `createInterface`, line events, async iteration, prompts, callback questions, pause/resume, history, common keypresses and ANSI cursor helpers.                                                                 |
+| `node:readline/promises` | Promise-based questions and `Readline` cursor commands with `commit()` and `rollback()`. Also available as `readline.promises`.                                                                                 |
+
+For example, count lines in a streaming request body. The Worker adapter also accepts Web streams and iterables of strings or byte chunks.
+
+```js
+import { createInterface } from 'node:readline';
+
+export default {
+  async fetch(request) {
+    if (!request.body) return new Response('Missing body', { status: 400 });
+    const lines = createInterface({ input: request.body, crlfDelay: Infinity });
+    let count = 0;
+    for await (const line of lines) count++;
+    return Response.json({ count });
+  },
+};
+```
+
+- Buffer and both readline entries work on plain Workers. Import `Buffer` from the module to use its extra statics. Phinbel leaves globals untouched. It uses host buffers and events when available, with bundled implementations for plain Workers. Transcoding and blob URL lookup depend on runtime support. Workers have no system terminal. Terminal editing and key handling cover common sequences.
+- The utility and module additions require `nodejs_compat`. Phinbel keeps the host implementations and fills gaps such as workerd's throwing `parseArgs` stub. Set `nodeCompat: false` to leave these two modules to the host resolver. On Next.js Edge routes, Upwind only enables these two adapters with `nodeCompat: true`. Use named imports to omit unused code, especially the argument and TypeScript parsers.
+- `createRequire` delegates loading to workerd. Dynamic requests see the runtime modules. `findPackageJSON` searches real files in the Worker virtual filesystem, including `node_modules` directories present there. Bundling does not add package manifests to that filesystem. Source maps can be queried from a supplied payload. Workers do not provide a registry of loaded maps, arbitrary disk module loading or Node loader hooks.
+- Type stripping uses the project's Babel parser and preserves positions for erasable annotations. The adapter rejects TypeScript constructs that need runtime transforms, including enums and constructor parameter properties. Parsing and diagnostics can differ from Node. Stripping types does not execute code.
+
 ### ZIP and compression
 
 Use `node:zlib`, `node:zlib/iter` and `node:stream/iter` in your Worker or in a dependency. Phinbel also recognizes the bare names `zlib`, `zlib/iter` and `stream/iter`. Static imports, literal dynamic imports and CommonJS calls work without an extra installation.
@@ -169,7 +202,7 @@ The [experimental Node.js ZIP API](https://nodejs.org/docs/latest-v26.x/api/zlib
 #### Runtime selection
 
 - When native zlib is available, Phinbel keeps workerd's codecs, streams, Buffer and filesystem. It supplies missing ZIP and CRC-32C exports and iterator modules. Cloudflare Vite reports built-ins during builds. If it lists zlib but you explicitly disabled the codec with `no_nodejs_zlib`, set `nodeCompat: false`.
-- The CLI checks for a single `wrangler.json`, `wrangler.jsonc` or `wrangler.toml` in the working directory. It chooses native zlib when the top level and every environment support it. This needs Node compatibility and a compatibility date of `2024-09-23` or later, or an earlier date with `nodejs_zlib`. From `2026-08-04`, workerd enables both Node compatibility modes by default. The CLI respects their separate opt-outs and `no_nodejs_zlib`.
+- The CLI and esbuild builds with the `workerd` condition check for a single `wrangler.json`, `wrangler.jsonc` or `wrangler.toml` in the working directory. When the top level and every environment enable Node compatibility, Phinbel uses native Buffer, events and streams. It checks native zlib separately. This needs Node compatibility and a compatibility date of `2024-09-23` or later, or an earlier date with `nodejs_zlib`. From `2026-08-04`, workerd enables both Node compatibility modes by default. Phinbel respects their separate opt-outs and `no_nodejs_zlib`.
 - For other bundlers or ambiguous targets, set `nodeCompat: true` to select the native path. An explicit `nodeCompat` always wins. Phinbel leaves Cloudflare settings unchanged.
 - With `nodeCompat: false` or no indication of Node support, Worker builds use the portable implementation. Upwind targets Edge routes by default and preserves ordinary Node routes. Explicit externals, existing shims and project aliases take priority. Exclusions match exact spellings, for example `exclude: ['node:zlib', 'zlib']`.
 - Both implementations expose gzip, zlib-wrapped and raw DEFLATE, automatic `unzip`, Brotli and Zstandard through synchronous functions, callbacks and Transform streams. They include `crc32`, `crc32c`, `codes` and `constants`. Prefer named imports so bundlers can drop unused codecs.
@@ -263,7 +296,7 @@ pnpm exec phinbel build src/worker.ts -o dist/worker.mjs --strict
 ```
 
 - `check` builds the reachable graph in memory, following replacements, without executing the application. Omit the entry to look for `src/index` or `index` in JS or TS. The JSON report includes findings, one importer trail per finding, warnings and errors. After a failed strict build, the CLI can retry in memory to recover shortest importer trails and findings below rejected modules. It preserves the original errors and warnings and writes no bundle.
-- `build` uses esbuild to write an ES module. By default it leaves Worker APIs and explicit `node:` imports other than `node:zlib`, `node:zlib/iter` and `node:stream/iter` for the runtime. For bare built-in names such as `events`, it first checks installed shims and browser mappings. It does not deploy, inject Wrangler polyfills or change your compatibility flags.
+- `build` uses esbuild to write an ES module. It leaves Worker APIs and explicit `node:` imports outside the enabled built-in rules for the runtime. For bare built-in names such as `events`, it first checks installed shims and browser mappings. It does not deploy, inject Wrangler polyfills or change your compatibility flags.
 - Both accept `--config path/to/file.ts`, `--json` and `--strict`. The flag `--strict` takes precedence over the configured mode for both commands. Exit codes are 0 for success, 1 for a failed check, build or installation and 2 for invalid arguments or configuration.
 
 Set `nodeCompat: false` for a Worker without Node.js compatibility. The CLI rejects static ES imports of unavailable Node built-ins. A CommonJS `require()` or dynamic `import()` fails only when called, so a dependency can catch the error and load a JavaScript fallback. An unconditional call still fails at runtime.
