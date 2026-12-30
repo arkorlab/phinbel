@@ -20,28 +20,37 @@ function parseFallback(config: ParseArgsConfig = {}) {
   if (config.allowNegative !== undefined && typeof config.allowNegative !== 'boolean')
     throw invalid('allowNegative must be a boolean');
   if (!config.allowNegative) return parse(config);
-  const options = { ...config.options };
-  for (const [name, option] of Object.entries(options)) {
-    if (option?.type === 'boolean') options['no-' + name] = { type: 'boolean' };
+  if (config.tokens != null && typeof config.tokens !== 'boolean')
+    throw invalid('tokens must be a boolean');
+  const declared = config.options ?? {};
+  if (typeof declared !== 'object' || Array.isArray(declared))
+    throw invalid('options must be an object');
+  const options = { ...declared };
+  for (const [name, option] of Object.entries(declared)) {
+    // A declared string option such as --no-color still takes its value.
+    if (option?.type === 'boolean' && !Object.hasOwn(options, 'no-' + name))
+      options['no-' + name] = { type: 'boolean' };
   }
   const parsed = parse({ ...config, options, tokens: true } as ParseArgsConfig);
-  const seen = new Set<string>();
+  // Replay the normalized names, then apply defaults. The backport already
+  // filled in defaults under the unnormalized (potentially negated) names.
+  const values: typeof parsed.values = Object.create(null);
   for (const token of parsed.tokens!) {
-    if (token.kind !== 'option') continue;
-    const negative = token.rawName.startsWith('--no-') && token.value === undefined;
-    if (negative) {
-      delete parsed.values[token.name];
-      token.name = token.name.slice(3);
-    }
+    if (token.kind !== 'option' || token.name === '__proto__') continue;
+    const negative = token.name.startsWith('no-') && token.value === undefined;
+    if (negative) token.name = token.name.slice(3);
     const { name } = token;
-    if (name === '__proto__') continue;
     const value = token.value ?? !negative;
-    if (config.options?.[name]?.multiple) {
-      if (!seen.has(name)) parsed.values[name] = [];
-      (parsed.values[name] as (boolean | string)[]).push(value);
-    } else parsed.values[name] = value;
-    seen.add(name);
+    if (declared[name]?.multiple) {
+      const entries = (values[name] ??= []);
+      (entries as (boolean | string)[]).push(value);
+    } else values[name] = value;
   }
+  for (const [name, option] of Object.entries(declared)) {
+    if (name !== '__proto__' && option.default !== undefined && !Object.hasOwn(values, name))
+      values[name] = option.default;
+  }
+  parsed.values = values;
   if (!config.tokens) delete parsed.tokens;
   return parsed;
 }

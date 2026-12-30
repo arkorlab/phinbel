@@ -54,6 +54,16 @@ function timeout(callback: () => void) {
   };
 }
 
+// A long-lived signal must not retain an idle wrapper or the user callback.
+// Future calls still inspect signal.aborted before scheduling work.
+function cancellation(signal: AbortSignal | undefined, cancel: (reason: unknown) => void) {
+  const abort = () => cancel(signal?.reason);
+  return {
+    listen: () => signal?.addEventListener('abort', abort, { once: true }),
+    remove: () => signal?.removeEventListener('abort', abort),
+  };
+}
+
 function decorate<T extends Task & { cancel(reason?: unknown): void }>(
   wrapper: T,
   fn: Task,
@@ -105,9 +115,11 @@ export function debounce(fn: Task, wait: number, options: DebounceOptions = {}) 
   const queue: Deferred[] = [];
   let latest: unknown[] = [];
   const timer = timeout(flush);
+  const abort = cancellation(signal, cancel);
   function run(...args: unknown[]) {
     if (signal?.aborted) return rejected(abortError(signal.reason));
     const first = !timer.armed;
+    if (first) abort.listen();
     timer.start(wait);
     // Arm the window before calling user code, including recursive calls.
     if (first && leading) return invoke(fn, run, args);
@@ -119,8 +131,12 @@ export function debounce(fn: Task, wait: number, options: DebounceOptions = {}) 
     return call.promise;
   }
   function flush() {
-    if (!queue.length) return;
+    if (!queue.length) {
+      if (!timer.armed) abort.remove();
+      return;
+    }
     timer.clear();
+    abort.remove();
     const calls = queue.splice(0);
     const args = latest;
     latest = [];
@@ -129,10 +145,10 @@ export function debounce(fn: Task, wait: number, options: DebounceOptions = {}) 
   }
   function cancel(reason?: unknown) {
     timer.clear();
+    abort.remove();
     latest = [];
     reject(queue, abortError(reason));
   }
-  signal?.addEventListener('abort', () => cancel(signal.reason), { once: true });
   return decorate(Object.assign(run, { cancel, flush }), fn, timer, queue);
 }
 
@@ -156,6 +172,7 @@ export function throttle(fn: Task, limit: number, interval: number, options: Thr
 
   const queue: (Deferred & { args: unknown[] })[] = [];
   const timer = timeout(drain);
+  const abort = cancellation(signal, cancel);
   let active = 0;
   let remaining = limit;
   let end = 0;
@@ -196,6 +213,7 @@ export function throttle(fn: Task, limit: number, interval: number, options: Thr
         return;
       }
       const call = queue.shift()!;
+      if (!queue.length) abort.remove();
       call.resolve(start(now, call.args));
     }
   }
@@ -212,18 +230,19 @@ export function throttle(fn: Task, limit: number, interval: number, options: Thr
         }),
       );
     const call = deferred<unknown>();
+    if (!queue.length) abort.listen();
     queue.push({ ...call, args });
     drain();
     return call.promise;
   }
   function cancel(reason?: unknown) {
     timer.clear();
+    abort.remove();
     starts.length = 0;
     end = 0;
     remaining = limit;
     reject(queue, abortError(reason));
   }
-  signal?.addEventListener('abort', () => cancel(signal.reason), { once: true });
   Object.defineProperty(run, 'activeCount', { get: () => active });
   return decorate(Object.assign(run, { cancel, hasImmediateCapacity }), fn, timer, queue);
 }

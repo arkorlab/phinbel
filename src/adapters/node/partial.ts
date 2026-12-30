@@ -1,9 +1,10 @@
 import assert from 'node:assert';
+import util from 'node:util';
 
 // Workerd's assertion compares arrays by index, including inside other
-// containers. Node looks for an ordered subsequence. Walk these containers
-// here and delegate specialized values (views, dates, regexps, errors) to
-// the runtime's assertion.
+// containers. Node looks for an ordered subsequence. Walk the containers
+// and check internal values the host skips. Leave specialized comparisons
+// such as views, dates and regexps to the runtime's assertion.
 function native(actual: unknown, expected: unknown) {
   try {
     assert.partialDeepStrictEqual(actual, expected);
@@ -48,6 +49,21 @@ export function partial(actual: unknown, expected: unknown): boolean {
           if (found < 0) return false;
           entries.splice(found, 1);
         }
+      } else if (b instanceof Error) {
+        if (!(a instanceof Error) || a.name !== b.name || (b.message && a.message !== b.message))
+          return false;
+        // Both properties can be non-enumerable, including a cause explicitly
+        // set to undefined. Match nested errors and collections recursively.
+        for (const key of ['cause', 'errors']) {
+          if (!Object.hasOwn(b, key)) continue;
+          if (!Object.hasOwn(a, key)) return false;
+          const value = Reflect.get(b, key);
+          if (value !== undefined && !matches(Reflect.get(a, key), value)) return false;
+        }
+      } else if (b instanceof URL) {
+        if (!(a instanceof URL) || a.href !== b.href) return false;
+      } else if (util.types.isBoxedPrimitive(b)) {
+        if (!util.types.isBoxedPrimitive(a) || !Object.is(a.valueOf(), b.valueOf())) return false;
       } else if (tag !== '[object Object]') return native(a, b);
       for (const key of Reflect.ownKeys(b)) {
         if (Array.isArray(b) && index(key)) continue;

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import * as native from 'node:buffer';
 import { execFile } from 'node:child_process';
+import { getEventListeners } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { SourceMap as NativeMap, stripTypeScriptTypes } from 'node:module';
 import { join } from 'node:path';
@@ -141,6 +142,13 @@ test('partial deep equality handles ordered arrays, nested collections, cycles a
   assert.equal(partial(0, -0), false);
   assert.equal(partial(new Date(0), new Date(1)), false);
   assert.equal(partial(NaN, NaN), true);
+  assert.equal(partial(Object(0), Object(-0)), false);
+  assert.equal(partial(new URL('https://example.org/a'), new URL('https://example.org/b')), false);
+  assert.equal(partial(new Error('message'), new Error()), true);
+  assert.equal(partial(new Error('message'), new Error('message', { cause: undefined })), false);
+  assert.equal(partial(new Error('x', { cause: 1 }), new Error('x', { cause: undefined })), true);
+  assert.equal(partial(new AggregateError([0, 1, 2]), new AggregateError([0, 2])), true);
+  assert.equal(partial(new AggregateError([0, 1, 2]), new AggregateError([2, 0])), false);
   const trouble = new Error('getter');
   assert.throws(
     () =>
@@ -193,6 +201,28 @@ test('debounce coalesces trailing calls, leads once and aborts only pending work
     }, 0)(),
     err,
   );
+});
+
+test('idle scheduling helpers detach from a shared abort signal and reject future calls', async () => {
+  const ac = new AbortController();
+  const options = { signal: ac.signal };
+  const listeners = () => getEventListeners(ac.signal, 'abort').length;
+  const later = debounce((x) => x, 10_000, options);
+  const limited = throttle((x) => x, 1, 10_000, options);
+  assert.equal(listeners(), 0);
+  const pending = later(1);
+  assert.equal(listeners(), 1);
+  later.flush();
+  assert.equal(await pending, 1);
+  assert.equal(listeners(), 0);
+  assert.equal(await limited(2), 2);
+  const queued = limited(3);
+  assert.equal(listeners(), 1);
+  limited.cancel();
+  await assert.rejects(queued, { code: 'ABORT_ERR' });
+  assert.equal(listeners(), 0);
+  ac.abort('done');
+  for (const fn of [later, limited]) await assert.rejects(fn(4), { cause: 'done' });
 });
 
 test('throttle reserves concurrency until settlement and releases queues in order', async () => {
@@ -299,6 +329,10 @@ const worker = String.raw`
       options:{color:{type:'boolean',multiple:true},out:{type:'string',short:'o'}},
       args:['--color','-ofile','--no-color','--','tail'],allowNegative:true,allowPositionals:true,tokens:true,
     })
+    const named = parseArgs({
+      options:{color:{type:'boolean',default:true},'no-color':{type:'string'},debug:{type:'boolean',multiple:true,default:[true]}},
+      args:['--no-color=auto','--no-debug','--debug','--no-debug'],allowNegative:true,
+    })
     const p=Promise.reject(new Error('still visible'))
     markPromiseAsHandled(p)
     const later=debounce(x=>x,5)
@@ -330,7 +364,7 @@ const worker = String.raw`
         Buffer.stringLength(Buffer.from('🌐')),(await import('node:buffer')).Buffer===buffer.Buffer,
         isLatin1('é'),isLatin1('Ā'),Buffer.from===native.Buffer.from,buffer.isUtf8===native.isUtf8,
         native.Buffer.stringLength === globalThis.Buffer.stringLength],
-      util:[format===process.getBuiltinModule('node:util').format,flags.values,flags.positionals,flags.tokens[2].name,
+      util:[format===process.getBuiltinModule('node:util').format,flags.values,flags.positionals,flags.tokens[2].name,named.values,
         isPartialDeepStrictEqual({a:[1,2,3]},{a:[1,3]}),isPartialDeepStrictEqual({x:1},{x:2}),await p.catch(e=>e.message),scheduled],
       module:[m===m.Module,entry.id,entry instanceof m.Module,req('node:buffer').Buffer===native.Buffer,
         req.resolve('node:path'),req.resolve.paths('fs'),isBuiltin('node:missing'),isBuiltin('fs'),
@@ -351,6 +385,7 @@ const expected = {
     { color: [true, false], out: 'file' },
     ['tail'],
     'color',
+    { color: true, 'no-color': 'auto', debug: [false, true, false] },
     true,
     false,
     'still visible',
