@@ -80,6 +80,15 @@ export function source(input: Input, sink: Sink) {
     gate?.resolve();
     gate = undefined;
   }
+  async function finish() {
+    // A synchronous iterator can throw before returning a promise. Keep
+    // close notifications independent of both kinds of cleanup failure.
+    try {
+      await iterator.return?.();
+    } catch {
+      // The consumer has already closed the input.
+    }
+  }
   async function pump() {
     while (!stopped) {
       if (gate) await gate.promise;
@@ -119,7 +128,7 @@ export function source(input: Input, sink: Sink) {
       if (stopped) return;
       stopped = true;
       resume();
-      void Promise.resolve(iterator.return?.()).catch(() => {});
+      void finish();
     },
   };
 }

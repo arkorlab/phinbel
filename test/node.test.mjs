@@ -120,6 +120,13 @@ test('buffer counts decoded UTF-16 code units across encodings and malformed byt
 });
 
 test('partial deep equality handles ordered arrays, nested collections, cycles and special values', () => {
+  // Node's partial comparison ignores prototypes, including class instances.
+  class Record {
+    value = 1;
+  }
+  assert.equal(partial(new Record(), { value: 1 }), true);
+  assert.equal(partial({ value: 1 }, new Record()), true);
+  assert.equal(partial(new Record(), { value: 2 }), false);
   const symbol = Symbol();
   const a = { data: [0, 1, { x: 1, y: 2 }, 3], [symbol]: 2 },
     b = { data: [1, { y: 2 }], [symbol]: 2 };
@@ -325,6 +332,9 @@ const worker = String.raw`
     numbers.fill(0)
     let invalid
     try {Buffer.copyBytesFrom(numbers,-1)} catch(e) {invalid=e.code}
+    // Like Node, an empty selection returns before validating unused arguments.
+    const empty = [Buffer.copyBytesFrom(new Uint8Array(), -1).length,
+      Buffer.copyBytesFrom(numbers, numbers.length, -1).length]
     const flags = parseArgs({
       options:{color:{type:'boolean',multiple:true},out:{type:'string',short:'o'}},
       args:['--color','-ofile','--no-color','--','tail'],allowNegative:true,allowPositionals:true,tokens:true,
@@ -360,7 +370,7 @@ const worker = String.raw`
     questions.close()
     const dynamic=await import('readline/promises')
     return Response.json({
-      buffer:[copy.toString('hex'),Buffer.isBuffer(copy),copy instanceof native.Buffer,invalid,
+      buffer:[copy.toString('hex'),Buffer.isBuffer(copy),copy instanceof native.Buffer,invalid,empty,
         Buffer.stringLength(Buffer.from('🌐')),(await import('node:buffer')).Buffer===buffer.Buffer,
         isLatin1('é'),isLatin1('Ā'),Buffer.from===native.Buffer.from,buffer.isUtf8===native.isUtf8,
         native.Buffer.stringLength === globalThis.Buffer.stringLength],
@@ -379,7 +389,7 @@ const worker = String.raw`
 `;
 
 const expected = {
-  buffer: ['ffff', true, true, 'ERR_OUT_OF_RANGE', 2, true, true, false, true, true, true],
+  buffer: ['ffff', true, true, 'ERR_OUT_OF_RANGE', [0, 0], 2, true, true, false, true, true, true],
   util: [
     true,
     { color: [true, false], out: 'file' },
@@ -499,7 +509,8 @@ test('plain Worker buffers and readline work without Node imports or injected gl
       const lines=[]
       for await(const line of createInterface({input}))lines.push(line)
       return Response.json([lines,promises===rp,Buffer.stringLength(data),isUtf8(data),isAscii(data),isLatin1('Ö'),
-        Buffer.copyBytesFrom(data,1,2).toString('hex'),typeof globalThis.Buffer,typeof globalThis.process])
+        Buffer.copyBytesFrom(data,1,2).toString('hex'),Buffer.copyBytesFrom(new Uint8Array(),-1).length,
+        Buffer.copyBytesFrom(data,data.length+1,-1).length,typeof globalThis.Buffer,typeof globalThis.process])
     }}
   `;
   for (const nodeCompat of [undefined, false]) {
@@ -523,6 +534,8 @@ test('plain Worker buffers and readline work without Node imports or injected gl
         false,
         true,
         '9f8c',
+        0,
+        0,
         'undefined',
         'undefined',
       ]),
@@ -540,6 +553,7 @@ test('type stripping retains positions, handles erased imports and rejects runti
     'const val = (foo) as number satisfies T',
     'class C { [foo]?:string; [key]?(x: string):string{return x;} #private?: number; }',
     'class C { accessor x: string; }',
+    'class X { [k: string]: number; static [k: string]: any; readonly [i: number]: T; }',
     'import type A = require("a"); import type B = X.Y;',
     'const x = <const>foo(a as B);',
     'const a = (x: number)\n: number => x;',

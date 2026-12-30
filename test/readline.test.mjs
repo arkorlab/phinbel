@@ -237,3 +237,64 @@ test('readline keypresses and terminal editing handle split control sequences an
   lines.close();
   assert.deepEqual(raw, [true, false]);
 });
+
+test('wrapped prompts redraw from their first row and restore the edited cursor row', () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  output.columns = 5;
+  const take = () => output.read(output.readableLength)?.toString();
+  const lines = createInterface({ input, output, terminal: true, prompt: '> ' });
+  const key = (name) => lines.write(null, { name });
+  lines.prompt();
+  lines.write('abcdef');
+  assert.deepEqual(lines.getCursorPos(), { rows: 1, cols: 3 });
+  take();
+  key('home');
+  assert.equal(take(), '\x1b[1A\x1b[1G\x1b[0J> abcdef\x1b[3G\x1b[1A');
+  assert.deepEqual(lines.getCursorPos(), { rows: 0, cols: 2 });
+  lines.write('z');
+  assert.equal(take(), '\x1b[1G\x1b[0J> zabcdef\x1b[4G\x1b[1A');
+  key('return');
+  assert.equal(take(), '\x1b[1B\r\n');
+  lines.prompt();
+  take();
+  key('up');
+  assert.equal(take(), '\x1b[1G\x1b[0J> zabcdef\x1b[5G');
+  lines.write(null, { ctrl: true, name: 'u' });
+  assert.equal(take(), '\x1b[1A\x1b[1G\x1b[0J> \x1b[3G');
+  lines.write('abc');
+  assert.match(take(), /> abc \x1b\[1G$/);
+  assert.deepEqual(lines.getCursorPos(), { rows: 1, cols: 0 });
+  lines.close();
+});
+
+test('closing an iterable always finishes even if return throws or rejects', async () => {
+  for (const sync of [true, false]) {
+    let count = 0;
+    const input = {
+      [Symbol.iterator]() {
+        return this;
+      },
+      next() {
+        return { value: 'ok\n', done: false };
+      },
+      return() {
+        count++;
+        const error = new Error('cleanup');
+        if (sync) throw error;
+        return Promise.reject(error);
+      },
+    };
+    const lines = createInterface({ input });
+    const events = [];
+    lines.on('pause', () => events.push('pause'));
+    lines.on('close', () => events.push('close'));
+    for await (const line of lines) {
+      assert.equal(line, 'ok');
+      break;
+    }
+    lines.close();
+    assert.equal(count, 1);
+    assert.deepEqual(events, ['pause', 'close']);
+  }
+});

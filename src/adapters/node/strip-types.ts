@@ -45,6 +45,7 @@ function erased(node: Node): boolean {
   switch (node.type) {
     case 'TSDeclareFunction':
     case 'TSDeclareMethod':
+    case 'TSIndexSignature':
     case 'TSTypeAliasDeclaration':
     case 'TSInterfaceDeclaration':
     case 'TSNamespaceExportDeclaration':

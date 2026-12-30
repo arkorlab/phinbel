@@ -179,10 +179,17 @@ test('Turbopack redirects runtime imports in eligible graphs and preserves proje
     'native-readline-promises.js',
   ])
     assert.ok(native.includes('adapters/node/' + file), native);
-  const plain = await apply(rule({ nodeCompat: false }), nodes);
-  assert.ok(plain.includes('adapters/node/buffer.js'));
-  assert.ok(plain.includes('adapters/node/readline-promises.js'));
-  assert.ok(plain.includes("require('node:module')"));
+  for (const settings of [rule(), rule({ nodeCompat: false })]) {
+    const plain = await apply(settings, nodes);
+    assert.ok(plain.includes('adapters/node/buffer.js'));
+    assert.ok(plain.includes('adapters/node/readline-promises.js'));
+    assert.ok(plain.includes("require('node:module')"));
+    assert.ok(plain.includes("export {debounce} from 'util'"));
+    const imports = "import 'node:util'; import('module'); require('util'); import 'node:module'";
+    assert.equal(await apply(settings, imports), imports);
+    assert.equal(settings.condition.all.find((x) => x.content).content.test(imports), false);
+  }
+  assert.equal(rule({ registry: { builtins: ['node:util', 'node:module'] } }), undefined);
   const compat = await apply(rule({ nodeCompat: true }), iter + source);
   assert.equal(compat.match(/adapters\/zlib\/native-streams\.js/g).length, 2);
   assert.equal(compat.match(/adapters\/zlib\/native-iter\.js/g).length, 1);

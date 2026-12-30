@@ -3,7 +3,7 @@ import Events from 'node:events';
 import { invalid, range } from '../../validation.js';
 import { builtin } from '../builtin.js';
 import { abortError, checkSignal } from '../common.js';
-import { cursorTo, clearLine, type Output } from './cursor.js';
+import { cursorTo, moveCursor, clearScreenDown, type Output } from './cursor.js';
 import { source, type Input } from './input.js';
 import { iterator } from './iterator.js';
 import { keyDecoder, type Key } from './keys.js';
@@ -52,6 +52,7 @@ class Base extends EventEmitter {
   paused = false;
   closed = false;
   #prompt: string;
+  #displayedRow = 0;
   #partial = '';
   #cr?: number;
   #deduplicate: boolean;
@@ -182,10 +183,10 @@ class Base extends EventEmitter {
       return;
     }
     const abort = () => {
+      this.#finishLine();
       this.#resetQuestion();
       this.line = '';
       this.cursor = 0;
-      this.output?.write('\r\n');
       reject?.(abortError(signal?.reason));
     };
     this.#question = {
@@ -258,11 +259,12 @@ class Base extends EventEmitter {
   }
 
   getCursorPos() {
+    return this.#position(this.line.slice(0, this.cursor));
+  }
+
+  #position(line: string) {
     const columns = this.output?.columns || Infinity;
-    const value = (this.#prompt + this.line.slice(0, this.cursor)).replace(
-      /\x1b\[[0-9;]*[A-Za-z]/g,
-      '',
-    );
+    const value = (this.#prompt + line).replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
     let cols = 0,
       rows = 0;
     for (const char of value) {
@@ -288,17 +290,36 @@ class Base extends EventEmitter {
 
   #refresh() {
     if (!this.output) return;
+    // The physical cursor may be partway up a wrapped line. Clear from
+    // its original prompt, including rows no longer needed after an edit.
+    const end = this.#position(this.line);
+    const cursor = this.cursor === this.line.length ? end : this.getCursorPos();
+    if (this.#displayedRow) moveCursor(this.output, 0, -this.#displayedRow);
     cursorTo(this.output, 0);
-    clearLine(this.output, 0);
+    clearScreenDown(this.output);
     this.output.write(this.#prompt + this.line);
-    cursorTo(this.output, this.getCursorPos().cols);
+    // Terminals defer wrapping at the right margin until the next character.
+    if (end.cols === 0 && end.rows) this.output.write(' ');
+    cursorTo(this.output, cursor.cols);
+    if (end.rows !== cursor.rows) moveCursor(this.output, 0, cursor.rows - end.rows);
+    this.#displayedRow = cursor.rows;
+  }
+
+  #finishLine() {
+    if (this.terminal && this.output) {
+      const remaining = this.#position(this.line).rows - this.#displayedRow;
+      if (remaining > 0) moveCursor(this.output, 0, remaining);
+    }
+    this.#displayedRow = 0;
+    this.output?.write('\r\n');
   }
 
   #insert(text: string) {
     const end = this.cursor === this.line.length;
     this.line = this.line.slice(0, this.cursor) + text + this.line.slice(this.cursor);
     this.cursor += text.length;
-    if (end) this.output?.write(text);
+    if (end && (!this.output?.columns || this.getCursorPos().rows === this.#displayedRow))
+      this.output?.write(text);
     else this.#refresh();
   }
 
@@ -318,7 +339,8 @@ class Base extends EventEmitter {
       }
       if (prefix.length > fragment.length) this.#insert(prefix.slice(fragment.length));
       else if (matches.length > 1) {
-        this.output?.write('\r\n' + matches.join('\t') + '\r\n');
+        this.#finishLine();
+        this.output?.write(matches.join('\t') + '\r\n');
         this.#refresh();
       }
     };
@@ -353,9 +375,9 @@ class Base extends EventEmitter {
           this.emit('history', this.history);
         }
         this.historyIndex = -1;
+        this.#finishLine();
         this.line = '';
         this.cursor = 0;
-        this.output?.write('\r\n');
         this.#deliver(value);
         return;
       }
