@@ -365,7 +365,12 @@ Turbopack と webpack は、先頭に `'use client'` があるパッケージの
 
 Cache Components が有効なときは、Turbopack が `next-js` 条件で選んだエントリーも置換の対象になります。拡張子が省略されたエントリーには、Next.js の既定の順序かプロジェクトの `turbopack.resolveExtensions` を使います。置換先は引き続き Workers 向けの条件と拡張子の順序で解決します。
 
-Next.js 16.5.3 の Edge ランタイムでは、Turbopack の App Router と webpack の Pages Router API ルートで置換を検証しています。ルートハンドラーだけの App Router 構成で `pnpm exec next build --webpack` を使うと、クライアント参照マニフェストが見つからず Edge ルートのビルドに失敗することがあります。Next.js 単体でも再現したため、この構成では Turbopack を使ってください。
+**Next.js 16.5.3 で Edge ランタイムを明示する場合**は Turbopack を使ってください。Upwind 0.11.0 と組み合わせて、App Router のルートハンドラーと Pages Router の API ルートの両方をローカルの Worker で実行できました。webpack では Phinbel を使わない構成でも次の2件が再現しました。
+
+- ルートハンドラーだけの App Router 構成では、Next.js 単体でもクライアント参照マニフェストが見つからず、Edge ルートのデータ収集に失敗することがあります。
+- Pages Router の Edge API ルートでは、ビルドに成功しても生成された Worker が HTTP 500 を返すことがあります。Upwind と固定の応答を返すだけのハンドラーでも再現しました。
+
+標準のサーバールートはどちらのバンドラーでも動作を確認しています。
 
 [詳しい設定と制約](README.md) · [バンドラー別のテスト](test/bundlers.test.mjs) · [貢献ガイド](CONTRIBUTING.md) · [脆弱性の報告](SECURITY.md)
 

@@ -385,7 +385,12 @@ On Turbopack, Phinbel loads `bigint-buffer` and `@trufflesuite/bigint-buffer` wi
 
 Turbopack uses a loader for selected package entry files in `node_modules`. Overrides there require a resolvable JavaScript or TypeScript package root, including JSX or TSX. A project override takes precedence over Upwind's default externalization. Remove the package from `serverExternalPackages` in your app or any earlier plugin before overriding it. The loader recognizes React Server and Edge runtime entries and forwards the original entry’s ESM or CommonJS exports. Direct imports of the same physical entry share the rewrite. For an externalized parent, add the parent to Next's `transpilePackages` so the bundler can see its dependencies. A strict check cannot inspect externalized code or arbitrary computed imports.
 
-**Next.js 16.5.3 and Edge routes.** We test the Edge runtime with the App Router on Turbopack and a Pages Router API route on webpack. In a minimal App Router project containing only route handlers, `pnpm exec next build --webpack` can fail to collect Edge route data because the client reference manifest is missing. We reproduced this with Next.js alone. Use Turbopack for that configuration.
+**Next.js 16.5.3 and Edge routes.** If you explicitly select the Edge runtime, use Turbopack. We verified both App Router route handlers and Pages Router API routes in local Workers with Upwind 0.11.0. With webpack we reproduced two issues even without Phinbel.
+
+- In an App Router project containing only route handlers, Next.js alone can fail to collect Edge route data because the client reference manifest is missing.
+- A Pages Router Edge API route can build successfully but return HTTP 500 in the generated Worker. This also happened with Upwind and a handler that only returned a constant response.
+
+Standard server routes worked with both bundlers.
 
 ## Development
 
