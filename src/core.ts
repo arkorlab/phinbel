@@ -279,13 +279,7 @@ function publishedEntry(
   )
     return;
   if (!fileId(importer)) return;
-  let manifest;
-  try {
-    manifest = findPackageJSON(source, importer);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ERR_MODULE_NOT_FOUND') return;
-    throw error;
-  }
+  const manifest = findPackageJSON(source, importer);
   if (!manifest || !statSync(manifest, { throwIfNoEntry: false })?.isFile()) return;
   dependencies?.fileDependencies?.add(manifest);
   const pkg: unknown = JSON.parse(readFileSync(manifest, 'utf8'));
@@ -536,7 +530,14 @@ export function createResolver(options: Options = {}) {
           : !rules.some((r) => r.name === source && r.strategy === 'adapter')
       )
         return;
-      const recovered = publishedEntry(source, importer, kind, dependencies);
+      let recovered;
+      try {
+        recovered = publishedEntry(source, importer, kind, dependencies);
+      } catch {
+        // This probe is optional. If the manifest or entry cannot be read
+        // and verified, preserve the host's original resolution failure.
+        return;
+      }
       if (!recovered) return;
       const { entry, pkg } = recovered;
       const path = relative(pkg.dir, entry).split(sep).join('/');

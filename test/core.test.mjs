@@ -276,6 +276,18 @@ test('only verified broken roots can recover after a failed host lookup', async 
     const expected = name === 'node-liblzma' ? realpathSync(file) : resolve(name, caller, file);
     assert.ok(expected);
     assert.equal(probe(), expected);
+    // Optional recovery must leave malformed manifests to the host, and
+    // pick up a repaired package on the next lookup.
+    await writeFile(join(dir, 'package.json'), '{');
+    assert.equal(probe(), undefined);
+    await save();
+    assert.equal(probe(), expected);
+    // A nested package scope can fail when the real entry is verified.
+    const nested = join(dirname(file), 'package.json');
+    await writeFile(nested, '{');
+    assert.equal(probe(), undefined);
+    await rm(nested);
+    assert.equal(probe(), expected);
     assert.equal(resolve(name + '/other', caller, null, 'require'), undefined);
     assert.equal(resolve(name, caller, '\0virtual', 'require'), undefined);
     assert.equal(probe({ mode: 'audit' }), undefined);
