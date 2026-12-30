@@ -33,12 +33,12 @@ test('only unresolved zlib built-ins use the active adapter, respecting audit, e
     assert.equal(finding.version, 'builtin');
     assert.equal(finding.replacement, target);
     assert.equal(finding.action, 'replace');
-    for (const options of [
-      { nodeCompat: true },
-      { registry: false },
-      { registry: {} },
-      { exclude: [source] },
-    ])
+    const compat = createResolver({ nodeCompat: true });
+    const facade = compat.resolve(source, importer);
+    assert.equal(facade, join(import.meta.dirname, '../dist/adapters/zlib/native.js'));
+    assert.equal(compat.resolve(source, facade), undefined);
+    assert.equal(compat.resolve(source, importer, importer), undefined);
+    for (const options of [{ registry: false }, { registry: {} }, { exclude: [source] }])
       assert.equal(createResolver(options).has(source), false);
     const registry = { builtins: ['node:zlib'] };
     assert.equal(createResolver({ registry }).resolve(source, importer), target);
@@ -314,7 +314,8 @@ test('CLI supports transitive require, import and dynamic import with no config 
         legacy.brotliDecompressSync(zlib.brotliCompressSync(data)).toString(),
         legacy.zstdDecompressSync(zlib.zstdCompressSync(data)).toString(),
         crc32('123456789'), typeof globalThis.Buffer,
-        typeof globalThis.Buffer === 'undefined' ? legacy.crc32c('123456789') : null
+        legacy.crc32c('123456789'),
+        typeof globalThis.Buffer === 'undefined' || zlib.gzipSync === process.getBuiltinModule('node:zlib').gzipSync
       ])
     }}
   `,
@@ -337,10 +338,10 @@ test('CLI supports transitive require, import and dynamic import with no config 
     if (nodeCompat !== undefined)
       await writeFile(join(root, 'phinbel.json'), JSON.stringify({ nodeCompat }));
     const result = await run('build', 'worker.js', '-o', 'out.mjs', '--strict');
-    assert.deepEqual(
-      [...new Set(result.findings.map((f) => f.source))].sort(),
-      nodeCompat ? [] : ['node:zlib', 'zlib'],
-    );
+    assert.deepEqual([...new Set(result.findings.map((f) => f.source))].sort(), [
+      'node:zlib',
+      'zlib',
+    ]);
     const code = await readFile(join(root, 'out.mjs'), 'utf8');
     if (nodeCompat) {
       assert.match(code, /from ['"]node:zlib/);
@@ -360,7 +361,8 @@ test('CLI supports transitive require, import and dynamic import with no config 
         value,
         0xcbf43926,
         nodeCompat ? 'function' : 'undefined',
-        nodeCompat ? null : 0xe3069283,
+        0xe3069283,
+        true,
       ]),
     });
   }
@@ -407,34 +409,64 @@ test('esbuild respects explicit externals, disabled mappings and local zlib shim
   });
 });
 
-test('Cloudflare Vite picks the zlib adapter only when workerd lacks native built-ins', async (t) => {
-  for (const compatibilityFlags of [[], config.compatibilityFlags]) {
+test('Cloudflare Vite delegates compression to workerd and supplies only its missing ZIP and iterator APIs', async (t) => {
+  for (const [compatibilityFlags, nodeCompat, native] of [
+    [[], undefined, false],
+    [config.compatibilityFlags, undefined, true],
+    [['nodejs_compat', 'no_nodejs_zlib'], false, false],
+  ]) {
     const root = await project(t);
     await writeFile(
       join(root, 'cloudflare.config.ts'),
       'export default ' +
         JSON.stringify({ worker: { ...config, compatibilityFlags, entrypoint: 'worker.js' } }),
     );
+    const consumer = join(root, 'node_modules', 'zip-consumer');
+    await mkdir(consumer, { recursive: true });
+    await writeFile(
+      join(consumer, 'package.json'),
+      JSON.stringify({ name: 'zip-consumer', version: '1.0.0', main: 'index.cjs' }),
+    );
+    await writeFile(join(consumer, 'index.cjs'), "module.exports = require('node:zlib')");
+    await writeFile(join(root, 'shim.js'), "export const proof = 'alias'");
     await writeFile(
       join(root, 'worker.js'),
       `
-      import {gzipSync} from 'node:zlib'
-      import {gunzipSync} from 'zlib'
-      export default { fetch(){ return new Response(gunzipSync(gzipSync('ok')).toString()) } }
+      import {gzipSync,ZipEntry,ZipBuffer,crc32c} from 'zip-consumer'
+      import {proof} from 'stream/iter'
+      import {gunzipSync,createZipArchiveSync} from 'zlib'
+      import {pullSync,bytesSync,textSync} from 'node:stream/iter'
+      import {compressGzipSync,decompressGzipSync} from 'node:zlib/iter'
+      export default { fetch(){
+        const entry = ZipEntry.createSync('ok',gunzipSync(gzipSync('ok')))
+        const zip = new ZipBuffer(bytesSync(pullSync(createZipArchiveSync([entry]))))
+        const text = textSync(pullSync(zip.get('ok').contentSync(), compressGzipSync(), decompressGzipSync()))
+        if(${native} && globalThis.process?.getBuiltinModule && gzipSync !== process.getBuiltinModule('node:zlib').gzipSync)
+          throw new Error('native compression was replaced')
+        return Response.json([text,crc32c('123456789'),proof])
+      } }
     `,
     );
     const builder = await createBuilder({
       root,
       configFile: false,
       logLevel: 'error',
-      plugins: [phinbel.vite(), cloudflare({ types: { generate: false } })],
+      resolve: { alias: { 'stream/iter': join(root, 'shim.js') } },
+      plugins: [
+        phinbel.vite(nodeCompat === undefined ? undefined : { nodeCompat }),
+        cloudflare({ types: { generate: false } }),
+      ],
     });
     await builder.buildApp();
     const code = await readFile(
       join(root, '.cloudflare/output/v1/workers/default/bundle/index.js'),
       'utf8',
     );
-    assert.equal(code.includes('node:zlib'), compatibilityFlags.length > 0);
-    assert.deepEqual(await request(code, compatibilityFlags), { status: 200, body: 'ok' });
+    assert.equal(/from\s*['"]node:zlib['"]/.test(code), native);
+    if (native) assert.doesNotMatch(code, /brotli-lib|zstdify|pako/);
+    assert.deepEqual(await request(code, compatibilityFlags), {
+      status: 200,
+      body: JSON.stringify(['ok', 0xe3069283, 'alias']),
+    });
   }
 });

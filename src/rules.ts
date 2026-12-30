@@ -4,13 +4,37 @@ function patches(minor: string, first: number, last: number) {
   return Array.from({ length: last - first + 1 }, (_, i) => minor + '.' + (first + i));
 }
 
-// Both spellings refer to a runtime module with no npm version or entry file.
-export const zlibRule = {
-  name: 'node:zlib',
-  sources: ['node:zlib', 'zlib'],
-  replacement: 'adapters/zlib/index.js',
-  reason: 'Use the portable compression adapter when the target does not provide node:zlib.',
-};
+// Runtime modules have no package version. With nodejs_compat we only
+// supplement missing APIs and delegate all compression to the host.
+export const runtimeRules = [
+  {
+    name: 'node:zlib',
+    sources: ['node:zlib', 'zlib'],
+    portable: 'adapters/zlib/index.js',
+    native: 'adapters/zlib/native.js',
+    reason: 'Use the portable compression and ZIP adapter.',
+    nativeReason: 'Keep native zlib and supply missing ZIP and CRC-32C exports.',
+  },
+  {
+    name: 'node:zlib/iter',
+    sources: ['node:zlib/iter', 'zlib/iter'],
+    portable: 'adapters/zlib/iter-index.js',
+    native: 'adapters/zlib/native-iter.js',
+    reason: 'Use iterable compression transforms with portable codecs.',
+    nativeReason: 'Use iterable compression transforms with native codecs.',
+  },
+  {
+    name: 'node:stream/iter',
+    sources: ['node:stream/iter', 'stream/iter'],
+    portable: 'adapters/zlib/streams-index.js',
+    native: 'adapters/zlib/native-streams.js',
+    reason: 'Use the iterable stream adapter with portable streams.',
+    nativeReason: 'Use the iterable stream adapter with native streams.',
+  },
+];
+export const runtimeSources = new Map(
+  runtimeRules.flatMap((rule) => rule.sources.map((source) => [source, rule] as const)),
+);
 
 // These packages have usable public APIs, but individual files load native
 // code or development-only modules. Preserve their original entry points.

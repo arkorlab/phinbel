@@ -20,7 +20,7 @@ pnpm exec phinbel check src/worker.ts --json
 pnpm exec phinbel build src/worker.ts -o dist/worker.mjs --strict
 ```
 
-`check` はアプリを実行せずに、置換後の依存関係をメモリー上で解析します。`build` は ES モジュールを生成します。どちらも作業ディレクトリーの設定を自動で読み込みます。`--strict` を指定すると設定ファイルのモードより優先されます。CLI は `events` などの組み込みモジュール名について、インストール済みの互換パッケージと `browser` 設定を先に確認します。既定では `node:zlib` を除き、明示的な `node:` の読み込みを実行環境に委ねます。デプロイは行いません。
+`check` はアプリを実行せずに、置換後の依存関係をメモリー上で解析します。`build` は ES モジュールを生成します。どちらも作業ディレクトリーの設定を自動で読み込みます。`--strict` を指定すると設定ファイルのモードより優先されます。CLI は `events` などの組み込みモジュール名について、インストール済みの互換パッケージと `browser` 設定を先に確認します。既定では `node:zlib`、`node:zlib/iter`、`node:stream/iter` を除き、明示的な `node:` の読み込みを実行環境に委ねます。デプロイは行いません。
 
 Node.js 互換性のない Worker には `nodeCompat: false` を指定します。使えない Node.js 組み込みモジュールの静的な ES インポートは CLI がビルド時にエラーにします。`require()` や動的な `import()` は呼び出したときに失敗するため、依存ライブラリーがエラーを捕捉して JavaScript 実装に切り替えられます。
 
@@ -121,20 +121,49 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 
 `bcrypt`、`better-sqlite3`、`sharp` は要確認として報告します。未登録のパッケージはそのまま通します。実際に Worker にリクエストを送り、利用する API の動作を確認してください。
 
-### `node:zlib` による圧縮と展開
+### ZIP アーカイブと圧縮
 
-既存の `node:zlib` と `zlib` の読み込みをそのまま使えます。CLI と Worker 向けバンドラーでは、`nodejs_compat` やグローバルの `Buffer` がなくても、同梱の JavaScript アダプターが動きます。依存パッケージ内の静的な `import`、文字列リテラルによる動的な `import()`、CommonJS の `require()` も対象です。
+Worker とその依存パッケージで `node:zlib`、`node:zlib/iter`、`node:stream/iter` を利用できます。`node:` を省いた `zlib`、`zlib/iter`、`stream/iter` も対象です。静的な `import`、文字列リテラルによる動的な `import()`、CommonJS の `require()` に対応し、追加のインストールは不要です。
 
-```ts
-import { gzipSync, gunzipSync } from 'node:zlib';
+```js
+import { bytes, text } from 'node:stream/iter';
+import { createZipArchive, ZipBuffer, ZipEntry } from 'node:zlib';
 
-const message = gunzipSync(gzipSync('hello'), { maxOutputLength: 1024 }).toString();
+const data = new TextEncoder().encode('hello');
+const entry = await ZipEntry.create('note.txt', data);
+const archive = await bytes(createZipArchive([entry]));
+const note = new ZipBuffer(archive).get('note.txt');
+const message = await text(note.contentIterator({ maxSize: 1024 }));
 ```
 
-- gzip、DEFLATE（zlib 形式と raw 形式）、形式を自動判別する `unzip`、Brotli、Zstandard で同期 API、コールバック、Transform ストリームを使えます。`crc32`、`crc32c`、`codes`、`constants` も提供します。名前付きインポートを使うと、バンドラーが使わないコーデックを除外できます。対象は Node.js 24 の圧縮 API と CRC-32C です。Node.js 26 の実験的な ZIP アーカイブ API と別モジュールの `node:zlib/iter` は対象外です。
-- CLI は既定でアダプターを使います。Cloudflare Vite は実行環境に組み込み実装があればそれを使います。Upwind では既定で Edge ルートにアダプターを適用し、通常の Node.js ルートでは組み込み実装を維持します。実行環境に任せる場合は `nodeCompat: true`、Node.js 組み込みモジュールを使えない場合は `nodeCompat: false` を指定できます。明示的な外部化、既存の互換実装、プロジェクトのエイリアスを優先します。両方の名前を対象外にするには `exclude: ['node:zlib', 'zlib']` を指定します。
-- JavaScript 版は Worker のスレッド上で処理します。Brotli と Zstandard の展開、Zstandard の圧縮では入力全体をメモリーに保持します。Zstandard の圧縮で明示的にフラッシュすると、単一フレーム内に非圧縮ブロックを書き出します。このとき、出力済みの入力を保持するのはチェックサムを指定した場合だけです。入力サイズを制限し、一括処理では `maxOutputLength` を指定してください。圧縮後のバイト列は Node.js と異なる場合があります。高度な圧縮パラメーター、ネイティブのフラッシュ動作、処理途中の `params()` による変更が必要な場合は `nodejs_compat` と `nodeCompat: true` を指定して実行環境の公開 API を使います。この場合も Workers では Node.js 内部のハンドルを利用できません。
-- 組み込みモジュールのため、CLI と `onFinding` は `version: 'builtin'` と置換先の `replacement` を返し、`resolved` は省略します。独自レジストリーでは `{ builtins: ['node:zlib'] }` でこのアダプターだけを有効にできます。
+[Node.js の実験的な ZIP API](https://nodejs.org/docs/latest-v26.x/api/zlib.html#class-zlibzipbuffer) で、単一ディスクの ZIP と ZIP64 を読み書きできます。無圧縮、raw DEFLATE、Zstandard、ディレクトリー、シンボリックリンク、コメント、Unix パーミッションに対応します。メモリー上での編集には `ZipBuffer` を使います。`createZipArchiveSync()` はチャンクのイテレーターを返します。`createZipArchive()` は読み取りストリームを返し、`ZipEntry.createStream()` で作った使い切りのエントリーも受け取れます。圧縮関数の `unzip()` は gzip と zlib 形式のストリームを展開します。
+
+- `ZipFile` と `zipFiles()` は実行環境の `node:fs` を使います。ファイルシステムを利用できる互換日付で `nodejs_compat` を有効にしてください。`2025-10-01` で動作を確認しています。Worker では `/tmp` 以下に書き込めます。ファイルの直接編集は途中で失敗すると元に戻せません。別のファイルに書き出す場合は `compact()` を使います。メモリー上の ZIP 操作には互換フラグは不要です。
+- エントリー名は Node.js と同じ順序で判定します。有効な Info-ZIP Unicode Path を優先し、UTF-8 フラグがある場合とバイト列が有効な UTF-8 の場合は UTF-8、それ以外は CP437 として読みます。元のバイト列は `nameBuffer` で取得できます。
+- `content()` と `contentSync()` は既定で CRC-32 を検証します。外部から受け取った ZIP には `maxSize` で展開後のサイズ上限を指定してください。バッファーの上限の初期値は 256 MiB です。`getMaxZipContentSize()` と `setMaxZipContentSize()` で扱う既定値は同一の isolate 内で共有されます。イテレーターの上限は個別に指定し、最後まで読み込んで検証結果を確認してください。エントリー名やリンク先をパスとして使う前に検証してください。暗号化されたエントリーの展開や分割アーカイブには対応していません。
+
+#### 実行環境の選択
+
+- ネイティブ zlib が有効な場合は workerd の圧縮処理、ストリーム、Buffer、ファイルシステムを利用し、不足する ZIP、CRC-32C、イテレーターの API を補います。Cloudflare Vite ではビルド時の組み込みモジュール一覧から判定します。一覧に zlib があっても `no_nodejs_zlib` で無効にしている場合は `nodeCompat: false` を指定してください。
+- CLI は作業ディレクトリーに `wrangler.json`、`wrangler.jsonc`、`wrangler.toml` のいずれか 1 つがあれば、トップレベルと各環境の設定を確認します。すべての環境で Node.js 互換性が有効で、互換日付が `2024-09-23` 以降か `nodejs_zlib` が明示されていれば、ネイティブ zlib を選びます。`2026-08-04` 以降は workerd の両方の Node.js 互換モードが既定で有効です。各モードの無効化フラグと `no_nodejs_zlib` も判定に含めます。
+- ほかのバンドラーや自動判定できない場合は `nodeCompat: true` でネイティブ実装を選択できます。明示した `nodeCompat` の値が優先されます。Phinbel が Cloudflare の設定を変更することはありません。
+- `nodeCompat: false` の場合や Node.js 互換性を確認できない場合は、Worker 向けに同梱の JavaScript 実装を使います。Upwind では既定で Edge ルートに適用し、通常の Node.js ルートでは組み込み実装を維持します。明示的な外部化、既存の互換実装、プロジェクトのエイリアスを優先します。除外する名前は `exclude: ['node:zlib', 'zlib']` のように個別に指定します。
+- どちらの実装も gzip、DEFLATE（zlib 形式と raw 形式）、形式を自動判別する `unzip`、Brotli、Zstandard で同期 API、コールバック、Transform ストリームを使えます。`crc32`、`crc32c`、`codes`、`constants` も提供します。名前付きインポートを使うと、バンドラーが使わないコーデックを除外できます。
+- JavaScript 版は Worker のスレッド上で処理します。Brotli と Zstandard の展開、Zstandard の圧縮では入力全体をメモリーに保持します。Zstandard の圧縮で明示的にフラッシュすると、単一フレーム内に非圧縮ブロックを書き出します。このとき、出力済みの入力を保持するのはチェックサムを指定した場合だけです。入力サイズを制限し、一括処理では `maxOutputLength` を指定してください。圧縮後のバイト列は Node.js と異なる場合があります。高度な圧縮パラメーター、ネイティブのフラッシュ動作、処理途中の `params()` による変更が必要な場合は実行環境の公開 API を使います。この場合も Workers では Node.js 内部のハンドルを利用できません。
+
+#### イテレーターで扱うストリーム
+
+```js
+import { from, pull, text } from 'node:stream/iter';
+import { compressGzip, decompressGzip } from 'node:zlib/iter';
+
+const input = from(['hello', ' world']);
+const message = await text(pull(input, compressGzip(), decompressGzip()));
+```
+
+- `node:zlib/iter` は gzip、DEFLATE、Brotli、Zstandard の圧縮と展開を行う同期・非同期の変換処理を提供します。同期版は入力全体を読み込んでから出力します。
+- `node:stream/iter` は [new-streams](https://www.npmjs.com/package/new-streams) を利用し、バイト列の入出力、`pull` による変換、`push`、双方向通信、複数の読み手への配信、従来のストリームとの相互変換に対応します。読み込み上限は `limit`、非同期処理のキャンセルは `signal` で指定できます。実験的な API のため、バッチの区切りや処理のタイミングは Node.js と異なる場合があります。`push`、`duplex`、`broadcast`、`share` のバッファーは `budget` でバイト数を指定できます。1 回の書き込みでこの目安を超える場合があります。`unbounded` は待機中の非同期書き込みの件数制限を外します。バッファーが満杯なら同期書き込みは `false` を返します。
+- レジストリーでは `{ builtins: ['node:zlib', 'node:stream/iter'] }` のようにモジュールごとに選択できます。CLI と `onFinding` は `version: 'builtin'` と置換先の `replacement` を返し、`resolved` は省略します。
 
 ### パッケージ内のファイル変換
 

@@ -5,7 +5,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve as absolute, sep
 import enhancedResolve from 'enhanced-resolve';
 
 import { getRegistry, getSourceRules, type CompatibilityRegistry } from './registry.js';
-import { zlibRule } from './rules.js';
+import { runtimeSources } from './rules.js';
+import { nativeBinding } from './runtime-bindings.js';
 import { rewriteSource, sourceFilter } from './source-rules.js';
 
 export { sourceRules } from './rules.js';
@@ -82,8 +83,10 @@ function validateAndGetRegistry(value: unknown) {
       if (
         !/^(?:@[\w.-]+\/)?[\w-][\w.-]*(?:\/[\w.-]+)*$/u.test(key) ||
         isBuiltin(key) ||
+        runtimeSources.has(key) ||
         !text(target) ||
         isBuiltin(target) ||
+        runtimeSources.has(target) ||
         target === key
       )
         throw new TypeError('Invalid overrides entry for ' + key);
@@ -265,12 +268,11 @@ export function createResolver(options: Options = {}) {
   const unsupported = new Map(Object.entries(reasons));
   const root = absolute(options.root ?? process.cwd());
   const overrides = new Map(Object.entries(options.overrides ?? {}));
-  const builtins =
-    options.nodeCompat !== true && registry.builtins?.includes(zlibRule.name)
-      ? zlibRule.sources
-      : [];
+  const builtins = new Map(
+    [...runtimeSources].filter(([, rule]) => registry.builtins?.includes(rule.name)),
+  );
   const names = new Set([
-    ...builtins,
+    ...builtins.keys(),
     ...rules.map((rule) => rule.name),
     ...sourceRules.map((rule) => rule.name),
     ...unsupported.keys(),
@@ -415,12 +417,15 @@ export function createResolver(options: Options = {}) {
     resolved?: string | null,
     kind?: ImportKind,
     dependencies?: enhancedResolve.ResolveContext,
+    native = options.nodeCompat === true,
   ) {
     if (!has(source)) return;
-    if (builtins.includes(source)) {
+    const builtin = builtins.get(source);
+    if (builtin) {
       // Respect shims, virtual modules and browser mappings selected by the host.
-      if (resolved != null && !builtins.includes(resolved)) return;
-      const replacement = join(import.meta.dirname, zlibRule.replacement);
+      if (resolved != null && !builtin.sources.includes(resolved)) return;
+      if (nativeBinding(builtin.name, importer)) return;
+      const replacement = join(import.meta.dirname, native ? builtin.native : builtin.portable);
       dependencies?.fileDependencies?.add(replacement);
       if (
         notify({
@@ -428,7 +433,7 @@ export function createResolver(options: Options = {}) {
           importer,
           version: 'builtin',
           action: 'replace',
-          reason: zlibRule.reason,
+          reason: native ? builtin.nativeReason : builtin.reason,
           replacement,
         })
       )
@@ -456,7 +461,7 @@ export function createResolver(options: Options = {}) {
   function resolveEntry(file: string, kind?: EntryKind, context: EntryContext = {}) {
     if (!names.size || !fileId(file)) return;
     const pkg = packageAt(file, context.dependencies);
-    if (!pkg || !has(pkg.source) || builtins.includes(pkg.source)) return;
+    if (!pkg || !has(pkg.source) || builtins.has(pkg.source)) return;
     const select = () => {
       if (context.skip?.()) return;
       return decide(pkg.source, file, file, pkg, kind, context.dependencies);

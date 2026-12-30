@@ -12,8 +12,9 @@ The Arkor name and Oddphin, the Arkor dolphin, are trademarks of Arkor. Neither
 license grants permission to use the Arkor name or Oddphin, beyond what
 describing the origin of this product requires.
 
-The portable zlib adapter includes readable-stream 4.8.0 and its browser
-dependencies. Their licenses are in dist/adapters/zlib/THIRD-PARTY.txt.
+The zlib and iterable stream adapters include new-streams 0.2.4. The portable
+build also includes readable-stream 4.8.0 and its browser dependencies.
+Their licenses are in dist/adapters/zlib/THIRD-PARTY.txt.
 
 The distributed XZ codec includes portions of @agntn/compressions 0.2.1 and
 @agntn/hashes 0.7.2 under the following license.

@@ -55,6 +55,11 @@ Phinbel plugin and the installed adapter's public types.
    For runtime built-ins without a package version, test the adapter against Node in both
    directions and verify that a plain Worker can load the bundle. The [zlib suite](test/zlib.test.mjs)
    also checks native resolution, aliases, disabled imports and explicit externals.
+   For ZIP and iterable streams, run the [ZIP](test/zip.test.mjs) and
+   [iterator](test/iter.test.mjs) suites on Node 24 and Node 26. The ZIP suite
+   uses a Node 26 archive fixture on all runners and tests the native reader
+   directly when available. Verify that `nodejs_compat` bundles keep workerd's
+   functions and do not include the corresponding portable implementations.
 3. Exercise the replacement in [the local Worker](test/worker.test.mjs). Cover a transitive import
    and cases where the resolver must leave a different version, entry or excluded package alone.
    Add a representative API check to [the release test](test/release-worker.mjs).

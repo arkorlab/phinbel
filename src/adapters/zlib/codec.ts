@@ -4,6 +4,8 @@ import type { BrotliOptions, ZlibOptions, ZstdOptions } from 'node:zlib';
 import { brotliDecode, brotliEncode, BrotliEncoder } from 'brotli-lib';
 import * as pako from 'pako';
 
+import { invalid, range } from './validation.js';
+export { invalid, range } from './validation.js';
 import { codes, constants as C } from './constants.js';
 import { Buffer as StreamBuffer } from './stream.js';
 import { compress, decompress } from './zstd.js';
@@ -33,18 +35,6 @@ export type Writer = (
 ) => Write;
 type Emit = (chunk: Uint8Array) => void;
 type Write = (input: Uint8Array, flush: number, emit: Emit) => number;
-
-export function invalid(message: string) {
-  return Object.assign(new TypeError(message), { code: 'ERR_INVALID_ARG_TYPE' });
-}
-
-export function range(name: string, value: number, min: number, max: number) {
-  if (typeof value !== 'number') throw invalid(name + ' must be a number');
-  if (!Number.isInteger(value) || value < min || value > max) {
-    throw Object.assign(new RangeError(name + ' is out of range'), { code: 'ERR_OUT_OF_RANGE' });
-  }
-  return value;
-}
 
 export function tooLarge(limit: number) {
   return Object.assign(new RangeError('Cannot create a Buffer larger than ' + limit + ' bytes'), {

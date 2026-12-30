@@ -358,3 +358,126 @@ test('--strict overrides audit mode consistently for check and build', (t) => {
   }
   assert.equal(existsSync(join(root, 'out.mjs')), false);
 });
+
+test('check and build reuse nodejs_compat from a local Wrangler project and honor an explicit choice', (t) => {
+  const { root, add, run } = project(t);
+  add(
+    'wrangler.jsonc',
+    `{
+    // A Worker config shared by all deployments
+    "compatibility_date":"2025-10-01",
+    "compatibility_flags":["nodejs_compat",],
+    "env":{"staging":{"name":"staging"}},
+  }`,
+  );
+  add(
+    'src/index.js',
+    "export {ZipBuffer,gzipSync} from 'node:zlib'; export {compressGzip} from 'zlib/iter'; export {text} from 'node:stream/iter'",
+  );
+  const report = JSON.parse(run(0, 'check', '--json', '--strict'));
+  assert.deepEqual(report.findings.map((f) => f.source).sort(), [
+    'node:stream/iter',
+    'node:zlib',
+    'zlib/iter',
+  ]);
+  assert.ok(report.findings.every((f) => /native[^/\\]*\.js$/.test(f.replacement)));
+  const bundle = () => {
+    run(0, 'build', 'src/index.js', '-o', 'out.js', '--strict');
+    return readFileSync(join(root, 'out.js'), 'utf8');
+  };
+  const native = bundle();
+  assert.match(native, /from ["']node:zlib/);
+  assert.doesNotMatch(native, /pako|brotli-lib|zstdify|readable-stream/);
+  add('phinbel.json', '{"nodeCompat":false}');
+  assert.doesNotMatch(bundle(), /from ["']node:/);
+});
+
+test('Wrangler inference needs one unambiguous local configuration', async (t) => {
+  const { wranglerNodeCompat } = await import('../dist/wrangler.js');
+  for (const [file, data, expected] of [
+    [
+      'wrangler.toml',
+      'compatibility_date = 2024-09-23\ncompatibility_flags = ["nodejs_compat"]',
+      true,
+    ],
+    [
+      'wrangler.json',
+      '{"compatibility_date":"2025-06-01","compatibility_flags":["nodejs_compat"]}',
+      true,
+    ],
+    ['wrangler.toml', 'compatibility_flags = ["nodejs_compat"]', false],
+    ['wrangler.toml', 'compatibility_date = "2026-08-04"', true],
+    [
+      'wrangler.json',
+      '{"compatibility_date":"2026-08-04","env":{"dev":{"compatibility_date":"2026-08-03"}}}',
+      false,
+    ],
+    [
+      'wrangler.json',
+      '{"compatibility_date":"2026-08-04","env":{"dev":{"compatibility_flags":["no_nodejs_zlib"]}}}',
+      false,
+    ],
+    [
+      'wrangler.json',
+      '{"compatibility_date":"bad-date","compatibility_flags":["nodejs_compat"]}',
+      false,
+    ],
+    ['wrangler.json', '{"compatibility_flags":["nodejs_compat","nodejs_zlib"]}', true],
+    [
+      'wrangler.json',
+      '{"compatibility_date":"2024-09-22","compatibility_flags":["nodejs_compat","nodejs_compat_v2"]}',
+      false,
+    ],
+    [
+      'wrangler.toml',
+      'compatibility_date = "2025-01-01"\ncompatibility_flags = ["nodejs_compat"]\n[env.old]\ncompatibility_date = "2024-08-01"',
+      false,
+    ],
+    [
+      'wrangler.toml',
+      'compatibility_date = "2025-01-01"\ncompatibility_flags = ["nodejs_compat"]\n[env.old]\ncompatibility_date = "2024-08-01"\ncompatibility_flags = ["nodejs_compat", "nodejs_zlib"]',
+      true,
+    ],
+    ['wrangler.jsonc', '{/* nodejs_compat */ "compatibility_flags":[]}', false],
+    ['wrangler.json', '{"compatibility_flags":["nodejs_compat"]', false],
+    [
+      'wrangler.toml',
+      'compatibility_date = "2025-01-01"\ncompatibility_flags = ["nodejs_compat"]\n[env.dev]\ncompatibility_flags=[]',
+      false,
+    ],
+  ]) {
+    const { root, add } = project(t);
+    add(file, data);
+    assert.equal(wranglerNodeCompat(root), expected);
+    mkdirSync(join(root, 'app'));
+    assert.equal(wranglerNodeCompat(join(root, 'app')), false);
+    add(file === 'wrangler.jsonc' ? 'wrangler.json' : 'wrangler.jsonc', '{}');
+    assert.equal(wranglerNodeCompat(root), false);
+  }
+});
+
+test('CLI native zlib inference follows the effective codec flag on the selected workerd date', async (t) => {
+  const { request } = await import('./workerd.mjs');
+  const { add, run, root } = project(t);
+  add(
+    'worker.js',
+    "import {gzipSync, gunzipSync} from 'node:zlib'; export default {fetch(){return new Response(gunzipSync(gzipSync('ok')))}}",
+  );
+  for (const [date, compatibility_flags, native] of [
+    ['2024-09-22', ['nodejs_compat'], false],
+    ['2024-09-23', ['nodejs_compat'], true],
+    ['2024-09-22', ['nodejs_compat', 'nodejs_zlib'], true],
+    ['2025-10-01', ['nodejs_compat', 'no_nodejs_zlib'], false],
+    ['2025-10-01', ['nodejs_compat_v2'], true],
+    ['2026-08-03', [], false],
+    ['2026-08-04', [], true],
+    ['2026-08-04', ['no_nodejs_compat'], true],
+    ['2026-08-04', ['no_nodejs_compat', 'no_nodejs_compat_v2'], false],
+  ]) {
+    add('wrangler.json', JSON.stringify({ compatibility_date: date, compatibility_flags }));
+    run(0, 'build', 'worker.js', '--strict', '-o', 'out.js');
+    const output = readFileSync(join(root, 'out.js'), 'utf8');
+    assert.equal(/from ["']node:zlib/.test(output), native);
+    assert.deepEqual(await request(output, compatibility_flags, date), { status: 200, body: 'ok' });
+  }
+});
