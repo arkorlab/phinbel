@@ -199,6 +199,7 @@ async function exercise(name, version, entry, api) {
         equal(Buffer.isBuffer(compressed), true);
         equal(compressed[7], 0);
         equal(api.unxzSync(compressed).toString(), 'abc');
+        throws(() => api.unxzSync(compressed, { memlimit: 1 }));
       }
       const callback = (fn, input) =>
         new Promise((resolve, reject) =>
@@ -210,6 +211,13 @@ async function exercise(name, version, entry, api) {
         const compressed = await api.xzAsync('abc', { check: 4 });
         equal(compressed[7], 4);
         equal(new TextDecoder().decode(await api.unxzAsync(compressed)), 'abc');
+        equal(
+          await api.unxzAsync(compressed, { memlimit: 1 }).then(
+            () => undefined,
+            (error) => error.errno,
+          ),
+          6,
+        );
       }
       break;
     }
@@ -259,6 +267,11 @@ async function exercise(name, version, entry, api) {
       } else {
         const { Readable } = require('node:stream');
         const { once } = require('node:events');
+        equal(api.calculate(), 0);
+        equal(api.calculate('abc', 1), 2466950601);
+        throws(() => api.calculate(data, undefined), TypeError);
+        throws(() => api.calculate(data, null), TypeError);
+        throws(() => api.calculate(data, 0, 1), TypeError);
         const sink = api.fromStream(Readable.from(['123', '456789']));
         await once(sink, 'finish');
         equal(sink.crc, expected);
@@ -323,6 +336,15 @@ async function exercise(name, version, entry, api) {
         const source = (n) => Uint8Array.from({ length: n }, (_, i) => (i % 8) + 1);
         equal(api.customRandom('abcdef', 8, source)(5), fixed ? 'fedcbafe' : 'fedcb');
         equal(api.customAlphabet('x', 8)(5), fixed ? 'xxxxxxxx' : 'xxxxx');
+      }
+      if (parseInt(version) < 5 || /^5\.(?:0\.|1\.[0-7]$)/.test(version)) {
+        // Integral step sizes distinguish the Node and browser samplers.
+        const browser = entry.includes('.browser.');
+        const generate = api.customRandom('0123456789', 10, (n) => {
+          equal(n, browser ? 25 : 24);
+          return Uint8Array.from({ length: n }, (_, i) => i % 10);
+        });
+        equal(generate(), browser ? '4321098765' : '3210987654');
       }
       equal(api.random(5).length, 5);
       break;

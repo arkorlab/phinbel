@@ -1,12 +1,13 @@
 import type { TransformOptions } from 'node:stream';
 import type { BrotliOptions, ZlibOptions, ZstdOptions } from 'node:zlib';
 
-import { brotliDecode, brotliEncode, BrotliEncoder } from 'brotli-lib';
 import * as pako from 'pako';
 
 import { invalid, range } from './validation.js';
 export { invalid, range } from './validation.js';
+import { brotliDecode, brotliEncode, BrotliEncoder } from './brotli.js';
 import { codes, constants as C } from './constants.js';
+import { partialMagic, zstdEnd } from './frames.js';
 import { Buffer as StreamBuffer } from './stream.js';
 import { compress, decompress } from './zstd.js';
 
@@ -34,7 +35,8 @@ export type Writer = (
   dictionary?: Uint8Array,
 ) => Write;
 type Emit = (chunk: Uint8Array) => void;
-type Write = (input: Uint8Array, flush: number, emit: Emit) => number;
+// Only the convenience APIs collect a single result subject to maxOutputLength.
+type Write = (input: Uint8Array, flush: number, emit: Emit, limit?: number) => number;
 
 export function tooLarge(limit: number) {
   return Object.assign(new RangeError('Cannot create a Buffer larger than ' + limit + ' bytes'), {
@@ -142,12 +144,16 @@ export const zlibWriter: Writer = (format, options, chunkSize, dictionary) => {
 function buffered(
   format: Format,
   options: Options,
-  convert: (input: Uint8Array, end: boolean) => Uint8Array,
+  convert: (
+    input: Uint8Array,
+    end: boolean,
+    limit?: number,
+  ) => Uint8Array | { output: Uint8Array; consumed: number },
 ): Write {
   const chunks: Buffer[] = [];
   const finish = format === 'BrotliDecompress' ? C.BROTLI_OPERATION_FINISH : C.ZSTD_e_end;
   let completed = false;
-  return (data, flush, emit) => {
+  return (data, flush, emit, limit) => {
     if (flush !== finish && !(format === 'ZstdCompress' && flush === C.ZSTD_e_flush)) {
       if (data.length) chunks.push(Bytes.from(data));
       return data.length;
@@ -155,51 +161,54 @@ function buffered(
     if (!chunks.length && !data.length && completed) return 0;
     const input = chunks.length ? Bytes.concat([...chunks, data]) : data;
     chunks.length = 0;
-    let result: Uint8Array;
+    let result: ReturnType<typeof convert>;
     try {
-      result = convert(input, flush === finish);
+      result = convert(input, flush === finish, limit);
     } catch (error) {
       const message = (error as Error).message;
-      if (options.maxOutputLength && /exceeds (?:limit|maxSize)/.test(message))
-        throw tooLarge(options.maxOutputLength);
-      if (!input.length || /Truncated input|Brotli error code: -16/.test(message))
+      if (limit && /exceeds (?:limit|maxSize)/.test(message)) throw tooLarge(limit);
+      if (!input.length || /Brotli error code: -(13|16)$/.test(message))
         throw failure(C.Z_BUF_ERROR, 'unexpected end of file');
       if (format === 'ZstdDecompress') {
-        const code = message.includes('magic')
-          ? 'ZSTD_error_prefix_unknown'
-          : /checksum/i.test(message)
-            ? 'ZSTD_error_checksum_wrong'
-            : 'ZSTD_error_corruption_detected';
+        if (/truncated/i.test(message) && (input.length >= 4 || partialMagic(input)))
+          throw failure(C.Z_BUF_ERROR, 'unexpected end of file');
+        const code =
+          input.length < 4 || message.includes('magic')
+            ? 'ZSTD_error_prefix_unknown'
+            : /checksum/i.test(message)
+              ? 'ZSTD_error_checksum_wrong'
+              : 'ZSTD_error_corruption_detected';
         throw Object.assign(new Error(message), { code, errno: C[code] });
       }
       throw failure(C.Z_DATA_ERROR, message);
     }
-    if (format === 'BrotliDecompress' && options.rejectGarbageAfterEnd && input.length > 1) {
-      // brotli-lib doesn't expose the number of consumed bytes. Only on
-      // strict requests, check whether the last byte was actually needed.
-      let complete = false;
-      try {
-        convert(input.subarray(0, -1), true);
-        complete = true;
-      } catch {
-        // An incomplete prefix is expected for a single frame.
-      }
-      if (complete) throw trailing();
+    // Earlier writes counted the entire buffered input. Discount any
+    // unconsumed suffix here even if it arrived before the final write.
+    let unused = 0;
+    if ('consumed' in result && result.consumed < input.length) {
+      if (options.rejectGarbageAfterEnd) throw trailing();
+      if (format !== 'ZstdDecompress' || !partialMagic(input.subarray(result.consumed)))
+        unused = input.length - result.consumed;
     }
-    emit(result);
+    emit('output' in result ? result.output : result);
     completed = flush === finish;
-    return data.length;
+    return data.length - unused;
   };
 }
 
 export const brotliWriter: Writer = (format, options, _chunkSize, dictionary) => {
   if (format === 'BrotliDecompress')
-    return buffered(format, options, (input) =>
-      brotliDecode(input, {
-        maxOutputSize: options.maxOutputLength,
+    return buffered(format, options, (input, _end, limit) => {
+      let consumed = 0;
+      const output = brotliDecode(input, {
+        maxOutputSize: limit,
         customDictionary: dictionary,
-      }),
-    );
+        onEnd: (position) => {
+          consumed = position;
+        },
+      });
+      return { output, consumed };
+    });
   const params = options.params ?? {};
   const settings = {
     quality: Number(params[C.BROTLI_PARAM_QUALITY] ?? 11),
@@ -254,9 +263,11 @@ function openZstdFrame(checksum: boolean) {
 
 export const zstdWriter: Writer = (format, options, _chunkSize, dictionary) => {
   if (format === 'ZstdDecompress')
-    return buffered(format, options, (input) =>
-      decompress(input, { maxSize: options.maxOutputLength, dictionary }),
-    );
+    return buffered(format, options, (input, _end, limit) => {
+      const consumed = zstdEnd(input);
+      const output = decompress(input.subarray(0, consumed), { maxSize: limit, dictionary });
+      return { output, consumed };
+    });
   const params = options.params ?? {};
   const settings = {
     level: Number(params[C.ZSTD_c_compressionLevel]) || 3,

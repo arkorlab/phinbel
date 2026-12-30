@@ -77,15 +77,21 @@ const xz = {
   reason: 'Run the installed XZ stream API with a JS codec in place of its native binding.',
 };
 
-const xzWeb = [
+export const xzImportOnly = ['2.0.0', '2.0.3'];
+const xzEarlyWeb = [
   '3.0.0',
   ...patches('3.1', 0, 2),
   ...patches('3.2', 0, 1),
   ...patches('4.0', 0, 2),
-  ...patches('5.0', 0, 3),
-  ...patches('5.1', 0, 6),
-  '5.2.0',
+  '5.0.0',
 ];
+const xzWeb = [...patches('5.0', 1, 3), ...patches('5.1', 0, 6), '5.2.0'];
+const xzBrowser = {
+  name: xz.name,
+  entries: ['lib/lzma.inline.js', 'lib/wasm/bindings.js', 'lib/wasm/stream.js'],
+  needsNode: false,
+  reason: 'Use the portable XZ codec without fetching or compiling WebAssembly at runtime.',
+};
 
 const ulid2 = {
   name: 'ulid',
@@ -154,21 +160,20 @@ export const sourceRules: readonly SourceRule[] = [
       ...Array.from({ length: 12 }, (_, i) => '1.0.4-' + (i + 1)),
       '1.0.4',
       ...patches('1.1', 6, 9),
-      '2.0.0',
-      '2.0.3',
+      ...xzImportOnly,
       '2.1.0',
       '2.2.0',
+      ...xzEarlyWeb,
       ...xzWeb,
     ],
     entries: ['lib/lzma.js'],
   },
   {
-    name: xz.name,
-    versions: xzWeb,
-    entries: ['lib/lzma.inline.js', 'lib/wasm/bindings.js', 'lib/wasm/stream.js'],
-    needsNode: false,
-    reason: 'Use the portable XZ codec without fetching or compiling WebAssembly at runtime.',
+    ...xzBrowser,
+    versions: xzEarlyWeb,
+    entries: [...xzBrowser.entries, 'lib/wasm/decompress.js'],
   },
+  { ...xzBrowser, versions: xzWeb },
   {
     ...ssh,
     versions: [...patches('0.2', 1, 25), ...patches('0.3', 0, 6)],
@@ -427,7 +432,7 @@ const nanoid3Production = ['3.1.17', '3.1.18', ...patches('3.1', 20, 24), ...nan
 const nanoid3NewAlphabet = [...patches('3.1', 30, 32), '3.2.0'];
 const nanoidDual = [...patches('3.3', 1, 4), ...patches('3.3', 6, 20)];
 
-function nanoid3(versions: string[], entries: string[], adapter: string): RuleGroup[] {
+function nanoidAdapter(versions: string[], entries: string[], adapter: string): RuleGroup[] {
   return entries.map((entry) => ({
     ...nanoidLegacy,
     versions,
@@ -478,7 +483,7 @@ const awsPreview = [
   '1.0.0-gamma.1',
 ];
 // These releases advertised a module field but omitted dist/es from npm.
-const awsCjsOnly = ['1.0.0-gamma.2', '1.0.0-gamma.3', '1.0.0-gamma.4'];
+export const awsCjsOnly = ['1.0.0-gamma.2', '1.0.0-gamma.3', '1.0.0-gamma.4'];
 const awsGamma = [...awsCjsOnly, '1.0.0-gamma.5', '1.0.0-gamma.6', '1.0.0-gamma.7'];
 const awsAfterGamma = [
   '1.0.0-rc.1',
@@ -883,38 +888,48 @@ export const ruleGroups: readonly RuleGroup[] = [
     entry: 'index.browser.js',
     replacement: 'adapters/nanoid/2.cjs',
   },
-  // The 3.0–3.3.0 browser builds read process.env. Where available, the
-  // production ESM file already has that check removed.
-  ...nanoid3(nanoid3Original, ['index.js'], '3.0.js'),
-  ...nanoid3(nanoid3Original, ['index.cjs'], '3.0.cjs'),
-  ...nanoid3(nanoid3Early, ['index.js'], '3.1.js'),
-  ...nanoid3([...nanoid3Original, ...nanoid3Early], ['index.browser.js'], '3.1.js'),
-  ...nanoid3([...nanoid3Early, ...nanoid3Production], ['index.cjs'], '3.1.cjs'),
-  ...nanoid3(nanoid3BrowserCjs, ['index.browser.cjs'], '3.1.cjs'),
+  // Keep the original entry's customRandom rounding. The production
+  // browser build is a match for browser entries only.
+  ...nanoidAdapter(nanoid3Original, ['index.js'], '3.0.js'),
+  ...nanoidAdapter(nanoid3Original, ['index.cjs'], '3.0.cjs'),
+  ...nanoidAdapter([...nanoid3Early, ...nanoid3Production], ['index.js'], '3.1.node.js'),
+  ...nanoidAdapter([...nanoid3Original, ...nanoid3Early], ['index.browser.js'], '3.1.js'),
+  ...nanoidAdapter([...nanoid3Early, ...nanoid3Production], ['index.cjs'], '3.1.node.cjs'),
+  ...nanoidAdapter(nanoid3BrowserCjs, ['index.browser.cjs'], '3.1.cjs'),
   // Two otherwise similar releases only published CommonJS .js entries.
-  ...nanoid3(['3.1.19', '3.1.27'], ['index.js', 'index.browser.js'], '3.1.cjs'),
-  ...nanoid3(nanoid3NewAlphabet, ['index.cjs', 'index.browser.cjs'], '3.2.cjs'),
-  ...nanoid3(['3.3.0'], ['index.cjs', 'index.browser.cjs'], '3.3.cjs'),
-  ...['index.js', 'index.browser.js'].map((entry) => ({
-    ...nanoid,
-    versions: [...nanoid3Production, ...nanoid3NewAlphabet, '3.3.0'],
-    entry,
-    replacement: 'index.prod.js',
-  })),
-  {
-    ...nanoid,
-    versions: [
+  ...nanoidAdapter(['3.1.19', '3.1.27'], ['index.js'], '3.1.node.cjs'),
+  ...nanoidAdapter(['3.1.19', '3.1.27'], ['index.browser.js'], '3.1.cjs'),
+  ...nanoidAdapter(nanoid3NewAlphabet, ['index.js'], '3.2.node.js'),
+  ...nanoidAdapter(nanoid3NewAlphabet, ['index.cjs'], '3.2.node.cjs'),
+  ...nanoidAdapter(nanoid3NewAlphabet, ['index.browser.cjs'], '3.2.cjs'),
+  // Through 5.1.7, only the Node entries round an integral batch up
+  // with Math.ceil. Later browser and Node implementations agree.
+  ...nanoidAdapter(
+    [
+      '3.3.0',
       ...nanoidDual,
       '3.3.5',
       ...patches('4.0', 0, 2),
       ...patches('5.0', 0, 9),
-      ...patches('5.1', 0, 16),
-      ...patches('6.0', 0, 2),
+      ...patches('5.1', 0, 7),
     ],
+    ['index.js'],
+    '3.3.node.js',
+  ),
+  ...nanoidAdapter(['3.3.0', ...nanoidDual], ['index.cjs'], '3.3.node.cjs'),
+  ...nanoidAdapter(['3.3.0'], ['index.browser.cjs'], '3.3.cjs'),
+  {
+    ...nanoid,
+    versions: [...nanoid3Production, ...nanoid3NewAlphabet, '3.3.0'],
+    entry: 'index.browser.js',
+    replacement: 'index.prod.js',
+  },
+  {
+    ...nanoid,
+    versions: [...patches('5.1', 8, 16), ...patches('6.0', 0, 2)],
     entry: 'index.js',
     replacement: 'index.browser.js',
   },
-  { ...nanoid, versions: nanoidDual, entry: 'index.cjs', replacement: 'index.browser.cjs' },
   { ...uuidCallable, versions: ['1.4.0', '1.4.1'], replacement: 'adapters/uuid/1.cjs' },
   { ...uuidCallable, versions: ['1.4.2'], replacement: 'adapters/uuid/1.4.2.cjs' },
   { ...uuidCallable, versions: patches('2.0', 0, 3), replacement: 'adapters/uuid/2.cjs' },

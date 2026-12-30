@@ -210,7 +210,7 @@ test('overrides reject resource queries and fragments on the replacement', () =>
   }
 });
 
-test('only explicit overrides can handle unresolved Worker imports', () => {
+test('unrelated unresolved Worker imports still need explicit overrides', () => {
   const events = [];
   const options = {
     overrides: { legacy: './src/index.ts' },
@@ -232,4 +232,74 @@ test('only explicit overrides can handle unresolved Worker imports', () => {
     undefined,
   );
   assert.equal(events.length, 2);
+});
+
+test('only verified broken roots can recover after a failed host lookup', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'phinbel-roots-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const caller = join(root, 'worker.js');
+  const resolve = createResolver().resolve;
+  for (const manifest of [
+    {
+      name: 'bigint-buffer',
+      version: '0.1.2',
+      main: 'dist/node.js',
+      browser: { 'dist/node.js': 'dist/browser.js' },
+    },
+    {
+      name: '@aws-sdk/util-base64-node',
+      version: '1.0.0-gamma.3',
+      main: './dist/cjs/index.js',
+      module: './dist/es/index.js',
+    },
+    {
+      name: 'node-liblzma',
+      version: '2.0.3',
+      main: './lib/lzma.js',
+      type: 'module',
+      exports: { '.': { import: './lib/lzma.js' } },
+    },
+  ]) {
+    const { name, main } = manifest;
+    const dir = join(root, 'node_modules', name);
+    const file = join(dir, main);
+    const save = (patch) =>
+      writeFile(join(dir, 'package.json'), JSON.stringify({ ...manifest, ...patch }));
+    const probe = (options) => createResolver(options).resolve(name, caller, null, 'require');
+    assert.equal(probe(), undefined);
+    await mkdir(dirname(file), { recursive: true });
+    await save();
+    assert.equal(probe(), undefined);
+    await writeFile(file, '');
+    const expected = name === 'node-liblzma' ? realpathSync(file) : resolve(name, caller, file);
+    assert.ok(expected);
+    assert.equal(probe(), expected);
+    assert.equal(resolve(name + '/other', caller, null, 'require'), undefined);
+    assert.equal(resolve(name, caller, '\0virtual', 'require'), undefined);
+    assert.equal(probe({ mode: 'audit' }), undefined);
+    assert.equal(probe({ exclude: [name] }), undefined);
+    assert.equal(probe({ registry: false }), undefined);
+    assert.equal(
+      probe({ overrides: { [name]: './src/index.ts' } }),
+      require.resolve('../src/index.ts'),
+    );
+    await save({ version: '99.0.0' });
+    assert.equal(probe(), undefined);
+    await save({ name: 'another' });
+    assert.equal(probe(), undefined);
+    await save({ exports: { '.': { import: main, require: null } } });
+    assert.equal(probe(), undefined);
+    await save();
+    if (manifest.module) {
+      const esm = join(dir, manifest.module);
+      await mkdir(dirname(esm));
+      await writeFile(esm, '');
+    } else if (manifest.browser) {
+      await save({ browser: { './dist/node.js': './dist/browser.js' } });
+    } else {
+      assert.equal(resolve(name, caller, null, 'import'), undefined);
+      await save({ type: 'commonjs' });
+    }
+    assert.equal(probe(), undefined);
+  }
 });

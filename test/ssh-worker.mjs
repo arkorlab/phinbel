@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from 'node:crypto';
 import { Duplex } from 'node:stream';
 
 import { NodeSSH } from 'node-ssh';
@@ -21,8 +22,15 @@ class Socket extends Duplex {
 
 export default {
   async fetch() {
-    const hostKey = utils.generateKeyPairSync('ed25519').private;
-    const publicKey = utils.parseKey(hostKey).getPublicSSH();
+    // ssh2 1.x can fail to parse its own generated OpenSSH fixture.
+    // Give both peers the same freshly generated PEM host key instead.
+    const { privateKey: hostKey } = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+    });
+    const parsed = utils.parseKey(hostKey);
+    if (parsed instanceof Error) throw parsed;
+    const publicKey = parsed.getPublicSSH();
     const server = new Server(
       { hostKeys: [hostKey], algorithms: { compress: ['zlib', 'zlib@openssh.com'] } },
       (connection) => {

@@ -113,12 +113,17 @@ class Engine extends Transform {
     const chunks: Buffer[] = [];
     let length = 0;
     const { write, finish, limit } = this.codec;
-    this.bytesWritten = write(data, finish, (chunk) => {
-      length += chunk.length;
-      if (length > limit) throw tooLarge(limit);
-      // A streaming codec reuses its output storage on the next call.
-      chunks.push(Bytes.from(chunk));
-    });
+    this.bytesWritten = write(
+      data,
+      finish,
+      (chunk) => {
+        length += chunk.length;
+        if (length > limit) throw tooLarge(limit);
+        // A streaming codec reuses its output storage on the next call.
+        chunks.push(Bytes.from(chunk));
+      },
+      limit,
+    );
     const buffer = chunks.length === 1 ? chunks[0] : Bytes.concat(chunks, length);
     return this.options.info ? { buffer, engine: this } : buffer;
   }

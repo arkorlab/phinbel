@@ -247,13 +247,31 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
         }
         const probe = { source, importer, handled: false };
         const options = { ...context, skipSelf: true };
-        const original = await host.resolve(
-          source,
-          importer,
-          meta.framework === 'rollup' && !kind
-            ? { ...options, custom: { ...edge.custom, [rollupProbe]: probe } }
-            : options,
-        );
+        let original;
+        try {
+          original = await host.resolve(
+            source,
+            importer,
+            meta.framework === 'rollup' && !kind
+              ? { ...options, custom: { ...edge.custom, [rollupProbe]: probe } }
+              : options,
+          );
+        } catch (error) {
+          // Vite throws instead of returning null for an import-only root.
+          // Leave other host errors, and releases we don't recognize, intact.
+          if (
+            meta.framework === 'vite' &&
+            source === 'node-liblzma' &&
+            kind === 'require' &&
+            error instanceof Error &&
+            error.message.includes('rolldown:vite-resolve') &&
+            error.message.includes('"." is not exported under the conditions')
+          ) {
+            const entry = resolver.resolve(source, importer, null, kind);
+            if (entry) return entry;
+          }
+          throw error;
+        }
         if (original?.external) {
           if (original.id !== source || !runtimeSources.has(source)) return;
           // Vite SSR and node-resolve externalize Node built-ins by default.

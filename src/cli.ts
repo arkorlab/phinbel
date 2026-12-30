@@ -241,11 +241,23 @@ async function main() {
         phinbel({
           ...config,
           configFile: false,
-          // Trace the same graph as build but defer strict failures until we
-          // have all findings and their importer paths.
-          mode: checking && mode === 'strict' ? 'safe' : mode,
+          // An in-memory check or diagnostic retry can walk past rejected
+          // entries without ever writing an unsupported bundle.
+          mode: (checking || diagnostics) && mode === 'strict' ? 'safe' : mode,
           onFinding: (finding) => {
             if (!diagnostics) findings.push(finding);
+            else if (
+              !checking &&
+              mode === 'strict' &&
+              finding.action === 'unsupported' &&
+              !findings.some(
+                (row) =>
+                  row.source === finding.source &&
+                  row.importer === finding.importer &&
+                  row.resolved === finding.resolved,
+              )
+            )
+              findings.push(finding);
           },
         }),
         workerBuiltins(config.nodeCompat),
@@ -257,8 +269,14 @@ async function main() {
     parents = bundleParents(result.metafile, entry);
     warnings = format(result.warnings, 'warning');
   } catch (error) {
-    if (findings.some((finding) => finding.importer !== resolve(entry))) {
-      // Reproduce the graph in memory, retaining only the original diagnostics.
+    if (
+      findings.some(
+        (finding) =>
+          finding.importer !== resolve(entry) ||
+          (!checking && mode === 'strict' && finding.action === 'unsupported'),
+      )
+    ) {
+      // Retain the original build errors and recover paths and further rejections.
       await bundle(recordParents(parents)).catch(() => {});
     }
     if (error instanceof Error && 'errors' in error && Array.isArray(error.errors)) {

@@ -214,6 +214,73 @@ test('strict decompression rejects trailing bytes, while ordinary inflate report
   assert.equal(engine.bytesWritten, frame.length);
 });
 
+for (const [encode, decode] of pairs.slice(3)) {
+  test(decode + ' counts only frame bytes and handles trailing data across writes', async () => {
+    const frame = native[encode + 'Sync']('abc');
+    const sync = zlib[decode + 'Sync'];
+    const callback = promisify(zlib[decode]);
+    const create = zlib['create' + decode[0].toUpperCase() + decode.slice(1)];
+    const strict = { rejectGarbageAfterEnd: true };
+    for (const extra of [Buffer.alloc(1), Buffer.from('abc123'), Buffer.alloc(1024)]) {
+      const input = Buffer.concat([frame, extra]);
+      const { buffer, engine } = sync(input, { info: true });
+      assert.equal(buffer.toString(), 'abc');
+      assert.equal(engine.bytesWritten, frame.length);
+      const result = await callback(input, { info: true });
+      assert.deepEqual(result.buffer, buffer);
+      assert.equal(result.engine.bytesWritten, frame.length);
+      const error = { code: 'ERR_TRAILING_JUNK_AFTER_STREAM_END' };
+      assert.throws(() => sync(input, strict), error);
+      await assert.rejects(callback(input, strict), error);
+      const stream = create({ maxOutputLength: 2 });
+      stream.write(frame);
+      stream.end(extra);
+      const parts = [];
+      for await (const part of stream) parts.push(part);
+      assert.deepEqual(Buffer.concat(parts), buffer);
+      assert.equal(stream.bytesWritten, frame.length);
+      const rejecting = create(strict);
+      rejecting.write(frame);
+      rejecting.end(extra);
+      await assert.rejects(Array.fromAsync(rejecting), error);
+    }
+    for (const input of [frame.subarray(0, 3), frame.subarray(0, -1)]) {
+      assert.throws(() => sync(input), { code: 'Z_BUF_ERROR' });
+      await assert.rejects(callback(input), { code: 'Z_BUF_ERROR' });
+    }
+    await assert.rejects(callback(frame, { maxOutputLength: 2 }), { code: 'ERR_BUFFER_TOO_LARGE' });
+  });
+}
+
+test('Brotli stops at one stream and Zstandard accepts complete concatenated and skippable frames', () => {
+  const brotli = native.brotliCompressSync('abc');
+  const repeated = Buffer.concat([brotli, brotli]);
+  const options = { info: true, rejectGarbageAfterEnd: true };
+  assert.throws(() => zlib.brotliDecompressSync(repeated, options), {
+    code: 'ERR_TRAILING_JUNK_AFTER_STREAM_END',
+  });
+  assert.equal(
+    zlib.brotliDecompressSync(repeated, { info: true }).engine.bytesWritten,
+    brotli.length,
+  );
+  const first = native.zstdCompressSync('abc', {
+    params: { [native.constants.ZSTD_c_checksumFlag]: 1 },
+  });
+  const second = native.zstdCompressSync('def');
+  const skip = Buffer.from('502a4d1803000000616263', 'hex');
+  const frames = Buffer.concat([first, skip, second]);
+  const { buffer, engine } = zlib.zstdDecompressSync(frames, options);
+  assert.equal(buffer.toString(), 'abcdef');
+  assert.equal(engine.bytesWritten, frames.length);
+  assert.throws(() => zlib.zstdDecompressSync(frames.subarray(0, -1)), { code: 'Z_BUF_ERROR' });
+  const junk = Buffer.concat([frames, Buffer.of(1, 2, 3)]);
+  assert.equal(zlib.zstdDecompressSync(junk, { info: true }).engine.bytesWritten, frames.length);
+  assert.throws(() => zlib.zstdDecompressSync(junk, options), {
+    code: 'ERR_TRAILING_JUNK_AFTER_STREAM_END',
+  });
+  assert.throws(() => zlib.zstdDecompressSync(Buffer.of(0)), { code: 'ZSTD_error_prefix_unknown' });
+});
+
 test('Zstandard flushes keep a single frame across writes and own buffered input', async () => {
   for (const checksum of [0, 1]) {
     const encoder = zlib.createZstdCompress({

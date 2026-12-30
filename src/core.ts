@@ -1,11 +1,11 @@
-import fs, { readFileSync, statSync } from 'node:fs';
-import { createRequire, isBuiltin } from 'node:module';
+import fs, { readFileSync, realpathSync, statSync } from 'node:fs';
+import { createRequire, findPackageJSON, isBuiltin } from 'node:module';
 import { basename, dirname, isAbsolute, join, relative, resolve as absolute, sep } from 'node:path';
 
 import enhancedResolve from 'enhanced-resolve';
 
 import { getRegistry, getSourceRules, type CompatibilityRegistry } from './registry.js';
-import { runtimeSources } from './rules.js';
+import { awsCjsOnly, runtimeSources, xzImportOnly } from './rules.js';
 import { nativeBinding } from './runtime-bindings.js';
 import { rewriteSource, sourceFilter } from './source-rules.js';
 
@@ -261,6 +261,88 @@ function lookup(source: string, importer: string) {
   }
 }
 
+// A few published roots fail *before* the resolver sees a file. Only
+// recover the exact known metadata defects, from the importer's own copy.
+// Never fall back through an arbitrary exports map or to a parent version.
+function publishedEntry(
+  source: string,
+  importer: string,
+  kind: ImportKind | undefined,
+  dependencies?: enhancedResolve.ResolveContext,
+) {
+  if (
+    source !== 'bigint-buffer' &&
+    source !== '@aws-sdk/util-utf8-node' &&
+    source !== '@aws-sdk/util-base64-node' &&
+    !(source === 'node-liblzma' && kind === 'require')
+  )
+    return;
+  if (!fileId(importer)) return;
+  let manifest;
+  try {
+    manifest = findPackageJSON(source, importer);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ERR_MODULE_NOT_FOUND') return;
+    throw error;
+  }
+  if (!manifest || !statSync(manifest, { throwIfNoEntry: false })?.isFile()) return;
+  dependencies?.fileDependencies?.add(manifest);
+  const pkg: unknown = JSON.parse(readFileSync(manifest, 'utf8'));
+  if (!record(pkg) || pkg.name !== source || !text(pkg.version) || !text(pkg.main)) return;
+  const dir = dirname(manifest);
+  if (source === 'node-liblzma') {
+    const root = record(pkg.exports) && pkg.exports['.'];
+    if (
+      !xzImportOnly.includes(pkg.version) ||
+      pkg.type !== 'module' ||
+      pkg.main !== './lib/lzma.js' ||
+      !record(root) ||
+      root.import !== pkg.main ||
+      Object.keys(root).some((key) => key !== 'import' && key !== 'types')
+    )
+      return;
+  } else if (pkg.exports !== undefined) return;
+  else if (source === 'bigint-buffer') {
+    // The browser map omits "./" on both sides.
+    if (!['0.1.0', '0.1.2', '0.1.3'].includes(pkg.version)) return;
+    const base = pkg.version === '0.1.0' ? 'build/src/' : 'dist/';
+    if (
+      pkg.main !== base + 'node.js' ||
+      !record(pkg.browser) ||
+      pkg.browser[pkg.main] !== base + 'browser.js'
+    )
+      return;
+  } else {
+    // The SDK gamma releases advertise a module file they did not ship.
+    if (
+      !awsCjsOnly.includes(pkg.version) ||
+      pkg.main !== './dist/cjs/index.js' ||
+      pkg.module !== './dist/es/index.js'
+    )
+      return;
+    const absent = join(dir, pkg.module);
+    if (statSync(absent, { throwIfNoEntry: false })) return;
+    dependencies?.missingDependencies?.add(absent);
+  }
+  const file = join(dir, pkg.main);
+  if (!statSync(file, { throwIfNoEntry: false })?.isFile()) {
+    dependencies?.missingDependencies?.add(file);
+    return;
+  }
+  dependencies?.fileDependencies?.add(file);
+  const entry = realpathSync(file);
+  if (entry !== join(realpathSync(dir), pkg.main)) return;
+  const installed = packageAt(entry, dependencies);
+  if (
+    installed?.source !== source ||
+    installed.name !== source ||
+    installed.version !== pkg.version ||
+    installed.dir !== realpathSync(dir)
+  )
+    return;
+  return { entry, pkg: installed };
+}
+
 export function createResolver(options: Options = {}) {
   const registry = validateAndGetRegistry(options);
   const { rules, unsupported: reasons } = registry;
@@ -445,7 +527,40 @@ export function createResolver(options: Options = {}) {
     if (!file) {
       if (overrides.has(source))
         return decide(source, importer, undefined, undefined, kind, dependencies);
-      return;
+      if (options.mode === 'audit') return;
+      if (
+        source === 'node-liblzma'
+          ? !registry.builtins?.includes(source)
+          : !rules.some((r) => r.name === source && r.strategy === 'adapter')
+      )
+        return;
+      const recovered = publishedEntry(source, importer, kind, dependencies);
+      if (!recovered) return;
+      const { entry, pkg } = recovered;
+      const path = relative(pkg.dir, entry).split(sep).join('/');
+      if (source === 'node-liblzma') {
+        // Let the normal source transform handle the ESM entry and its
+        // runtime requirements, exactly as for an import.
+        if (
+          sourceRules.some(
+            (r) =>
+              r.name === source && r.versions.includes(pkg.version) && r.entries.includes(path),
+          )
+        )
+          return entry;
+        return;
+      }
+      if (
+        !rules.some(
+          (r) =>
+            r.name === source &&
+            r.version === pkg.version &&
+            r.entry === path &&
+            r.strategy === 'adapter',
+        )
+      )
+        return;
+      return decide(source, importer, entry, pkg, kind, dependencies);
     }
     if (!fileId(file)) return;
     return decide(source, importer, file, packageAt(file, dependencies), kind, dependencies);

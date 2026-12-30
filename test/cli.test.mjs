@@ -334,6 +334,25 @@ test('failed check and strict build retain importer trails through a replacement
   assert.equal(existsSync(join(root, 'out.mjs')), false);
 });
 
+test('a strict build includes unsupported files below the first rejected source transform', (t) => {
+  const { root, add, run } = project(t);
+  add('index.js', "import 'ssh2-streams'");
+  add('phinbel.json', '{"nodeCompat":false}');
+  const check = JSON.parse(run(1, 'check', '--strict', '--json'));
+  const build = JSON.parse(run(1, 'build', 'index.js', '-o', 'out.mjs', '--strict', '--json'));
+  const rejected = (report) =>
+    report.findings
+      .filter((row) => row.source === 'ssh2-streams' && row.action === 'unsupported')
+      .map((row) => row.importer.split(sep).pop());
+  assert.deepEqual(rejected(check), ['keyParser.js', 'node-fs-compat.js', 'sftp.js']);
+  assert.deepEqual(rejected(build), rejected(check));
+  const below = build.findings.find((row) => row.importer.endsWith('node-fs-compat.js'));
+  assert.equal(below.trail[0], 'index.js');
+  assert.ok(below.trail.at(-2).endsWith('sftp.js'));
+  assert.match(build.errors.join(' '), /SSH needs/);
+  assert.equal(existsSync(join(root, 'out.mjs')), false);
+});
+
 test('--strict overrides audit mode consistently for check and build', (t) => {
   const { root, add, run } = project(t);
   add('index.js', "import 'legacy'");

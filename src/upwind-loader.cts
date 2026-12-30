@@ -16,7 +16,7 @@ interface LoaderContext {
   getResolve?(options: object): (dir: string, name: string) => Promise<string | false>;
   getOptions(): {
     phinbel: string;
-    builtinImports?: boolean;
+    builtinImports?: string;
     cacheComponents?: boolean;
     resolveExtensions?: string[];
   };
@@ -81,10 +81,20 @@ function rewrite(
   const dependencies = { fileDependencies: files, missingDependencies: missing };
   let client: boolean | undefined;
   const skip = () => (client ??= boundary.isClientEntry(this.resourcePath, contents));
+  // A relative request can hide package exports from Turbopack. Keep the
+  // resolver inputs visible to the watcher, including missing candidates.
+  const watch = () => {
+    for (const file of files) {
+      if (fs.statSync(file, { throwIfNoEntry: false })?.isFile()) this.addDependency?.(file);
+    }
+    for (const file of missing) {
+      if (!fs.existsSync(file)) this.addMissingDependency?.(file);
+    }
+  };
   if (builtinImports) {
     if (skip()) return contents;
     const replace = require('./upwind-imports.cjs') as typeof import('./upwind-imports.cjs');
-    return replace(this.resourcePath, contents, resolver, resolveRoot);
+    return replace(this.resourcePath, contents, resolver, resolveRoot, dependencies).finally(watch);
   }
   const replacement = resolver.resolveEntry(this.resourcePath, () => inspect().kind, {
     dependencies,
@@ -98,15 +108,7 @@ function rewrite(
       !target && sources.sourceFilter.test(this.resourcePath) && !skip()
         ? resolver.transform(this.resourcePath, contents, dependencies)
         : undefined;
-    // A relative forwarder hides package exports from Turbopack. Register the
-    // actual resolver inputs, including higher-priority candidates that may
-    // appear later. enhanced-resolve also reports ancestor directories as files.
-    for (const file of files) {
-      if (fs.statSync(file, { throwIfNoEntry: false })?.isFile()) this.addDependency?.(file);
-    }
-    for (const file of missing) {
-      if (!fs.existsSync(file)) this.addMissingDependency?.(file);
-    }
+    watch();
     if (!target) return rewritten ?? contents;
 
     // Absolute paths in JS source are server-root URLs in Turbopack. A static

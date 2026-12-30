@@ -154,6 +154,14 @@ function xz(entry: string, file: string, code: string) {
     case 'lib/wasm/stream.js':
       if (!code.includes('export function createXz(') || !code.includes('encoderInit')) return code;
       return "export { createXz, createUnxz } from './bindings.js'\n";
+    case 'lib/wasm/decompress.js':
+      // Before 5.0.1 the public wrapper accepted options but discarded
+      // them before calling the decoder. Only change that wrapper.
+      if (!code.includes('export async function unxzAsync(buffer, _opts)')) return code;
+      return code.replace(
+        'return streamBufferDecode(input);',
+        'return streamBufferDecode(input, _opts?.memlimit);',
+      );
     case 'lib/wasm/bindings.js': {
       if (!code.includes("import('./liblzma.js')")) return code;
       const browser = adapterRequest(file, 'xz/browser.js');
@@ -171,6 +179,11 @@ function xz(entry: string, file: string, code: string) {
     return normalized
       .replace(xzLoader, () => 'import * as liblzma from ' + binding + ';')
       .replace(/^import .* from 'node:(?:os|path|url|module)';$/gm, '')
+      // In 2.0.0–5.0.0 the Node wrapper's option list ends at flushFlag.
+      .replace(
+        /(flushFlag: opts\.flushFlag \?\? liblzma\.LZMA_RUN,)(?=\s*};)/,
+        '$1 memlimit: opts.memlimit,',
+      )
       .replace('os.cpus().length', '1');
   }
 
