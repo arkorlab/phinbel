@@ -24,6 +24,8 @@ import { rollup } from 'rollup';
 import { build as vite } from 'vite';
 import webpack from 'webpack';
 
+import { request } from './workerd.mjs';
+
 async function install(dir, name, manifest, files) {
   const pkg = join(dir, 'node_modules', name);
   await mkdir(pkg, { recursive: true });
@@ -255,16 +257,25 @@ const builds = {
   },
 };
 
-test('Worker builds can load node:zlib and bare zlib without a global Buffer', async (t) => {
+test('Worker builds can load ZIP and iterable compression with both spellings and no global Buffer', async (t) => {
   const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const entry = join(root, 'worker.mjs');
   await writeFile(
     entry,
     `
-    import zlib, { gzipSync } from 'node:zlib'
-    import { gunzipSync } from 'zlib'
-    globalThis.result = [gunzipSync(gzipSync('worker')).toString(), zlib.crc32('123456789'), typeof Buffer]
+    import zlib, { gzipSync, ZipEntry, ZipBuffer } from 'node:zlib'
+    import { gunzipSync, createZipArchiveSync } from 'zlib'
+    import { pullSync, textSync } from 'stream/iter'
+    import { fromSync, bytesSync } from 'node:stream/iter'
+    import { compressGzipSync } from 'zlib/iter'
+    import { decompressGzipSync } from 'node:zlib/iter'
+    const message = bytesSync(fromSync('worker'.repeat(100)))
+    const entry = ZipEntry.createSync('message', message)
+    const zip = new ZipBuffer(bytesSync(pullSync(createZipArchiveSync([entry]))))
+    const content = zip.get('message').contentSync()
+    const decoded = textSync(pullSync(content, compressGzipSync(), decompressGzipSync()))
+    globalThis.result = [gunzipSync(gzipSync('worker')).toString(), zlib.crc32('123456789'), typeof Buffer, decoded]
   `,
   );
   for (const [name, build] of Object.entries(builds)) {
@@ -274,7 +285,14 @@ test('Worker builds can load node:zlib and bare zlib without a global Buffer', a
         onFinding: (f) => findings.push(f.source),
       });
       assert.ok(
-        findings.includes('node:zlib') && findings.includes('zlib'),
+        [
+          'node:zlib',
+          'zlib',
+          'node:zlib/iter',
+          'zlib/iter',
+          'node:stream/iter',
+          'stream/iter',
+        ].every((id) => findings.includes(id)),
         JSON.stringify(findings),
       );
       const context = {
@@ -289,7 +307,50 @@ test('Worker builds can load node:zlib and bare zlib without a global Buffer', a
         AbortSignal,
       };
       runInNewContext(code, context);
-      assert.deepEqual([...context.result], ['worker', 0xcbf43926, 'undefined']);
+      assert.deepEqual(
+        [...context.result],
+        ['worker', 0xcbf43926, 'undefined', 'worker'.repeat(100)],
+      );
+    });
+  }
+});
+
+test('native Worker bundles retain workerd codecs while loading ZIP and stream iterators', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const input = join(root, 'input.mjs');
+  await writeFile(
+    input,
+    `
+    import { ZipEntry, ZipBuffer, createZipArchiveSync, gzipSync } from 'node:zlib'
+    import {bytesSync,pullSync,textSync} from 'node:stream/iter'
+    import {compressGzipSync,decompressGzipSync} from 'node:zlib/iter'
+    globalThis.run = () => {
+      const zip = new ZipBuffer(bytesSync(createZipArchiveSync([ZipEntry.createSync('x',bytesSync('worker'))])))
+      const data = zip.get('x').contentSync()
+      return [textSync(pullSync(data,compressGzipSync(),decompressGzipSync())),
+        gzipSync===globalThis.process.getBuiltinModule('node:zlib').gzipSync]
+    }
+  `,
+  );
+  for (const name of ['webpack', 'rspack', 'rsbuild', 'rollup', 'rolldown']) {
+    await t.test(name, async () => {
+      const options = { nodeCompat: true };
+      let code;
+      if (name === 'rollup' || name === 'rolldown') {
+        const bundle =
+          name === 'rollup'
+            ? await rollup({ input, plugins: [rollupPlugin(options), nodeResolve(), commonjs()] })
+            : await rolldown({ input, plugins: [rolldownPlugin(options)] });
+        try {
+          code = (await bundle.generate({ format: 'esm' })).output[0].code;
+        } finally {
+          await bundle.close();
+        }
+      } else code = await builds[name](input, options);
+      assert.doesNotMatch(code, /zstdify|brotli-lib|pako|readable-stream/);
+      const worker = code + '\nexport default {fetch(){return Response.json(globalThis.run())}}';
+      assert.deepEqual(await request(worker), { status: 200, body: '["worker",true]' });
     });
   }
 });

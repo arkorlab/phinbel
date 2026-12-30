@@ -5,13 +5,18 @@ export const config = {
   compatibilityDate: '2025-10-01',
   compatibilityFlags: ['nodejs_compat'],
 };
-export async function request(contents, compatibilityFlags = config.compatibilityFlags) {
+export async function request(
+  contents,
+  compatibilityFlags = config.compatibilityFlags,
+  compatibilityDate = config.compatibilityDate,
+) {
   const worker = new Miniflare({
     workers: [
       {
         config: {
           ...config,
           compatibilityFlags,
+          compatibilityDate,
           manifest: { mainModule: 'index.js', modules: { 'index.js': { type: 'esm', contents } } },
         },
       },

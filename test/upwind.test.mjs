@@ -112,7 +112,7 @@ test('Turbopack checks the resolved package entry only on production server buil
   assert.equal(call(require.resolve('fast-crc32c/impls/js_crc32c.js')), 'original');
 });
 
-test('Turbopack redirects only zlib imports in eligible graphs and preserves project aliases', async (t) => {
+test('Turbopack redirects runtime imports in eligible graphs and preserves project aliases', async (t) => {
   t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
   const rule = (options = {}, aliases = {}, serverExternalPackages = []) => {
     const config = configure(options, {
@@ -123,10 +123,18 @@ test('Turbopack redirects only zlib imports in eligible graphs and preserves pro
       (r) => r.loaders?.[0].options.builtinImports,
     );
   };
-  assert.equal(rule({ nodeCompat: true }), undefined);
+  const runtime = [
+    'node:zlib',
+    'zlib',
+    'node:zlib/iter',
+    'zlib/iter',
+    'node:stream/iter',
+    'stream/iter',
+  ];
+  assert.ok(rule({ nodeCompat: true }).condition.all.some((item) => item.not === 'browser'));
   assert.equal(rule({ registry: { rules: [] } }), undefined);
-  assert.equal(rule({ exclude: ['node:zlib', 'zlib'] }), undefined);
-  assert.equal(rule({}, {}, ['node:zlib', 'zlib']), undefined);
+  assert.equal(rule({ exclude: runtime }), undefined);
+  assert.equal(rule({}, {}, runtime), undefined);
   assert.ok(rule().condition.all.includes('edge-light'));
   assert.ok(rule({ nodeCompat: false }).condition.all.some((item) => item.not === 'browser'));
   const source = `
@@ -150,6 +158,11 @@ test('Turbopack redirects only zlib imports in eligible graphs and preserves pro
       input,
     );
   };
+  const iter = "import {pull} from 'node:stream/iter'; import('zlib/iter'); require('stream/iter')";
+  const compat = await apply(rule({ nodeCompat: true }), iter + source);
+  assert.equal(compat.match(/adapters\/zlib\/native-streams\.js/g).length, 2);
+  assert.equal(compat.match(/adapters\/zlib\/native-iter\.js/g).length, 1);
+  assert.equal(compat.match(/adapters\/zlib\/native\.js/g).length, 4);
   const result = await apply(rule());
   assert.equal(result.match(/adapters\/zlib\/index\.js/g).length, 4);
   assert.ok(result.includes("return require('node:zlib')"));
@@ -942,9 +955,14 @@ for (const bundler of ['turbopack', 'webpack']) {
       };
       // Exercise both the App Router and Pages Router Edge compilers.
       const edgeCompression = `
-        import { gzipSync } from 'node:zlib'
-        import { gunzipSync } from 'zlib'
-        if (gunzipSync(gzipSync('edge')).toString() !== 'edge') throw new Error('Edge compression failed')
+        import { gzipSync, ZipEntry, ZipBuffer } from 'node:zlib'
+        import { gunzipSync, createZipArchiveSync } from 'zlib'
+        import { fromSync, pullSync, bytesSync, textSync } from 'node:stream/iter'
+        import { compressGzipSync, decompressGzipSync } from 'node:zlib/iter'
+        const entry = ZipEntry.createSync('edge', gunzipSync(gzipSync('edge')))
+        const zip = new ZipBuffer(bytesSync(fromSync(createZipArchiveSync([entry]))))
+        const stream = pullSync(zip.get('edge').contentSync(), compressGzipSync(), decompressGzipSync())
+        if (textSync(stream) !== 'edge') throw new Error('Edge compression failed')
       `;
       if (bundler === 'turbopack') {
         await mkdir(join(root, 'app/edge'), { recursive: true });

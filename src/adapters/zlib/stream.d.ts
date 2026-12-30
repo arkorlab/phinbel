@@ -1,2 +1,2 @@
 export { Buffer } from 'node:buffer';
-export { Transform } from 'node:stream';
+export { Readable, Transform, Writable } from 'node:stream';

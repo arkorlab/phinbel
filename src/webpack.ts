@@ -4,6 +4,7 @@ import type enhancedResolve from 'enhanced-resolve';
 import type { UnpluginOptions } from 'unplugin';
 
 import { createResolver, type Options } from './core.js';
+import { workerExternal } from './runtime-bindings.js';
 import { sourceFilter } from './source-rules.js';
 
 export function sourceLoader(options: Options) {
@@ -84,6 +85,14 @@ export function webpackHooks(
   return {
     name,
     webpack(compiler) {
+      if (options.nodeCompat === true && options.mode !== 'audit') {
+        const existing = compiler.options.externals ?? [];
+        compiler.options.externals = [
+          ...(Array.isArray(existing) ? existing : [existing]),
+          async ({ request, contextInfo }: ModuleRequest) =>
+            workerExternal(request, contextInfo?.issuer),
+        ];
+      }
       compiler.options.module.rules.unshift({
         ...sourceLoader(options),
         ...(skipEntry && { exclude: skipEntry }),

@@ -5,7 +5,8 @@ import type { Compiler } from '@rspack/core';
 
 import { createResolver, type Options } from './core.js';
 import { getRegistry, getSourceRules } from './registry.js';
-import { zlibRule } from './rules.js';
+import { runtimeSources } from './rules.js';
+import { workerExternal } from './runtime-bindings.js';
 import { sourceLoader } from './webpack.js';
 
 type Resolver = ReturnType<typeof createResolver>;
@@ -23,7 +24,7 @@ export function applyRspack(compiler: Compiler, resolver: Resolver, options: Opt
   if (getSourceRules(registry).length) compiler.options.module.rules.unshift(sourceLoader(options));
   const sources = new Set(
     [
-      ...zlibRule.sources,
+      ...runtimeSources.keys(),
       ...Object.keys(options.overrides ?? {}),
       ...rules.map((rule) => rule.name),
       ...Object.keys(unsupported),
@@ -99,6 +100,8 @@ export function applyRspack(compiler: Compiler, resolver: Resolver, options: Opt
     ...(Array.isArray(existing) ? existing : [existing]),
     async ({ request, context, contextInfo, dependencyType, getResolve }) => {
       const issuer = contextInfo?.issuer;
+      const binding = workerExternal(request, issuer);
+      if (binding) return binding;
       if (!request || !sources.has(request) || !issuer || !context || !getResolve) return;
       if (dependencyType !== 'esm' && dependencyType !== 'commonjs') return;
       const original = await new Promise<string | null | false>((done) => {

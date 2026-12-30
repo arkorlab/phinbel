@@ -1,4 +1,4 @@
-import * as zlib from './api.js';
+import * as zlib from './exports.js';
 
-export * from './api.js';
+export * from './exports.js';
 export default zlib;
