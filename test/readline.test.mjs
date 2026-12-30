@@ -69,7 +69,7 @@ for (const api of [rl, plain]) {
       ac.abort();
       callback.write('third\n');
       assert.deepEqual(events, ['pause', 'resume', 'answer first', 'second', 'third']);
-      assert.equal(output.read().toString(), 'ask> next> ignore> \r\n');
+      assert.equal(output.read(output.readableLength).toString(), 'ask> next> ignore> \r\n');
       const q = promisify(callback.question).call(callback, 'query> ');
       input.write('promisified\n');
       assert.equal(await q, 'promisified');
@@ -171,7 +171,7 @@ test('the callback and promises cursor APIs write ANSI commands and honor commit
   rl.cursorTo(output, 2, 3);
   await new Promise((resolve) => rl.cursorTo(output, 4, resolve));
   assert.equal(
-    output.read().toString(),
+    output.read(output.readableLength).toString(),
     '\x1b[1K\x1b[2K\x1b[0K\x1b[0J\x1b[2D\x1b[1B\x1b[4;3H\x1b[5G',
   );
   const commands = new rp.Readline(output);
@@ -184,11 +184,14 @@ test('the callback and promises cursor APIs write ANSI commands and honor commit
     .moveCursor(1, -3);
   assert.equal(output.read(), null);
   await commands.commit();
-  assert.equal(output.read().toString(), '\x1b[0K\x1b[0J\x1b[4G\x1b[1C\x1b[3A');
+  assert.equal(
+    output.read(output.readableLength).toString(),
+    '\x1b[0K\x1b[0J\x1b[4G\x1b[1C\x1b[3A',
+  );
   assert.throws(() => commands.clearLine(2), { code: 'ERR_OUT_OF_RANGE' });
   new rp.Readline(output, { autoCommit: true }).cursorTo(1);
   await Promise.resolve();
-  assert.equal(output.read().toString(), '\x1b[2G');
+  assert.equal(output.read(output.readableLength).toString(), '\x1b[2G');
 });
 
 test('readline keypresses and terminal editing handle split control sequences and history', async () => {
