@@ -58,6 +58,8 @@ function snapshot(path: PathLike, options: BlobOptions = {}) {
   return new Blob([host.readFileSync(path)], options);
 }
 
+// Node validates and opens synchronously even though success yields a
+// promise. Preserve a host throw before normalizing workerd's return value.
 function asBlob(path: PathLike, options?: BlobOptions) {
   if (!host.openAsBlob) return Promise.resolve(snapshot(path, options));
   return Promise.resolve(host.openAsBlob(path, options)).then(withTextStream);

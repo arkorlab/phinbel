@@ -478,3 +478,72 @@ test('Utf8Stream reports write errors, throws on a failed synchronous flush and 
   ])
     assert.throws(() => new Utf8Stream(options), { code });
 });
+
+test('flushSync writes only queued data while an async write is pending, like Node', async () => {
+  for (const Writer of [native.Utf8Stream, Utf8Stream]) {
+    const writes = [];
+    let release;
+    const writer = new Writer({
+      fd: 1,
+      fs: {
+        write(_fd, data, ...args) {
+          writes.push('start ' + data);
+          release = () => args.at(-1)(null, Buffer.byteLength(data));
+        },
+        writeSync(_fd, data) {
+          writes.push('sync ' + data);
+          return Buffer.byteLength(data);
+        },
+        fsyncSync() {
+          writes.push('sync file');
+        },
+        fsync(_fd, done) {
+          done(null);
+        },
+      },
+    });
+    await once(writer, 'ready');
+    writer.write('first');
+    writer.write('second');
+    writer.flushSync();
+    assert.deepEqual(writes, ['start first', 'sync second', 'sync file']);
+    const closed = once(writer, 'close');
+    writer.end();
+    release();
+    await closed;
+    assert.equal(writes.length, 3);
+  }
+});
+
+test('openAsBlob throws on invalid paths or options before returning a promise, like Node', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'phinbel-blob-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  // Node 24.10 reports ERR_INVALID_ARG_VALUE for a missing file. Newer
+  // versions report ENOENT. All three throw synchronously.
+  assert.throws(
+    () => native.openAsBlob(join(root, 'missing')),
+    (e) => ['ERR_INVALID_ARG_VALUE', 'ENOENT'].includes(e.code),
+  );
+  assert.throws(() => native.openAsBlob(import.meta.filename, { type: 42 }), {
+    code: 'ERR_INVALID_ARG_TYPE',
+  });
+  const code = await bundle(String.raw`
+    import {openAsBlob,writeFileSync} from 'fs'
+    export default {async fetch(){
+      writeFileSync('/tmp/existing','ok')
+      const outcomes=[]
+      for (const [path, options] of [['/tmp/missing'],['/tmp/existing',{type:42}],['/tmp/existing']]){
+        let result
+        try {result=openAsBlob(path,options)}
+        catch(error){outcomes.push(['throw',error.code]); continue}
+        outcomes.push(await result.then(async blob=>['promise',await blob.text()],error=>['reject',error.code]))
+      }
+      return Response.json(outcomes)
+    }}
+  `);
+  assert.deepEqual(await run(code), [
+    ['throw', 'ENOENT'],
+    ['throw', 'ERR_INVALID_ARG_TYPE'],
+    ['promise', 'ok'],
+  ]);
+});

@@ -275,6 +275,8 @@ export class Utf8Stream extends EventEmitter {
   flushSync() {
     this.#check();
     if (this.#fd < 0) throw stateError('Invalid file descriptor');
+    // As in Node, the in-flight batch belongs to the async write. Only
+    // later queued data can be flushed synchronously, possibly out of order.
     while (this.#length) this.#writeSync(this.#take());
     if (!this.fsync) {
       try {

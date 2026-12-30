@@ -194,8 +194,8 @@ export default {
 
 - `fs.mkstemp(prefix[, options], callback)` のコールバックと `fs.mkstempSync()` の戻り値は `{ path, fd }` です。`fs.promises.mkstemp()` と `node:fs/promises` では `{ path, handle }` を取得できます。文字列、Buffer、ファイル URL の接頭辞にランダムな 6 文字を加え、読み書き用のファイルを排他的に新規作成します。モードは `0600` を指定しますが、Worker の一時領域はリクエストごとに分離され、POSIX の権限ビットは適用されません。使用後はファイルを閉じて削除してください。
 - `FileHandle.readLines(options)` は実行環境の読み取りストリームを使った `readline.Interface` を返します。`encoding`、`start`、`end`（指定位置を含む）、`highWaterMark`、`signal` を利用できます。既定では読み取りの完了時にファイルを閉じます。開いたままにする場合は `autoClose: false` を指定します。
-- `node:buffer` からインポートした `Blob`、`File` とそのスライスに対して `blob.textStream()` を呼ぶと、UTF-8 テキストの読み取りストリームを取得できます。グローバルのコンストラクターやプロトタイプは書き換えません。`fs.openAsBlob()` は Promise を、`fs.openAsBlobSync()` は直接 Blob を返します。Worker ではどちらも開いた時点のスナップショットになり、その後ファイルを変更しても Blob は無効になりません。
-- `fs.Utf8Stream` は文字列やバイト列をまとめてパスまたはファイル記述子に書き込みます。`flush()`、`flushSync()`、`reopen()`、`end()`、`destroy()` を利用できます。リクエストを終了する前に `end()` を呼び、`close` イベントを待ってください。フラッシュ後も Worker の一時ファイルは永続化されません。
+- `node:buffer` からインポートした `Blob`、`File` とそのスライスに対して `blob.textStream()` を呼ぶと、UTF-8 テキストの読み取りストリームを取得できます。グローバルのコンストラクターやプロトタイプは書き換えません。`fs.openAsBlob()` は成功時に Promise を返します。ファイルが存在しない場合やオプションが不正な場合は同期的に例外が発生するため、呼び出し自体を `try`/`catch` で囲んでください。`fs.openAsBlobSync()` は直接 Blob を返します。Worker ではどちらも開いた時点のスナップショットになり、その後ファイルを変更しても Blob は無効になりません。
+- `fs.Utf8Stream` は文字列やバイト列をまとめてパスまたはファイル記述子に書き込みます。`flush()`、`flushSync()`、`reopen()`、`end()`、`destroy()` を利用できます。非同期の書き込み中に `flushSync()` を呼ぶと、後からキューに入ったデータだけが書き込まれ、順序が入れ替わることがあります。保留中の書き込みも待つには `flush(callback)` を使ってください。リクエストを終了する前に `end()` を呼び、`close` イベントを待ってください。フラッシュ後も Worker の一時ファイルは永続化されません。
 - `ReadableStreamTee(stream, true)` は 2 本目のストリーム用にチャンクを複製します。フラグを省略すると実行環境の `tee()` を使います。Web ストリームと Blob の追加機能は Node.js 互換性のない Worker でも利用できます。
 
 ### ZIP アーカイブと圧縮
