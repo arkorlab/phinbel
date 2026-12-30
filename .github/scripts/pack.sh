@@ -23,10 +23,11 @@ jq -e '.bomFormat == "CycloneDX" and .metadata.component.name == "phinbel" and
   (.components | length > 0)' "$out/sbom.cyclonedx.json"
 jq -e '.spdxVersion == "SPDX-2.3" and (.packages | length > 1)' "$out/sbom.spdx.json"
 
-# Exercise npm's tarball path without any publishing permissions.
+# Rehearse first registration and trusted publishing with the same tarball.
 cd "$out"
 dist_tag=latest
 if [[ "$version" == *-* ]]; then dist_tag=next; fi
+pnpm publish "$file" --access public --ignore-scripts --tag "$dist_tag" --dry-run --no-git-checks
 # A fresh offline cache keeps checks repeatable after this version is on npm.
 npm publish "$file" --access public --ignore-scripts --tag "$dist_tag" --dry-run \
   --offline --cache "$(mktemp -d "$RUNNER_TEMP/npm-cache.XXXXXXXX")"

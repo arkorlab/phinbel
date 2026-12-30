@@ -8,16 +8,24 @@ Some libraries choose between a native addon and JavaScript at runtime. When a b
 
 [日本語](README.ja.md) · [Built-in rules](#built-in-rules) · [Compatibility registry](#compatibility-registry) · [Next.js with Upwind](#nextjs-with-upwind) · [CLI](#cli)
 
-## Try the source build
+## Install Phinbel
 
-Use Node.js 24.10 or newer and pnpm 12.18.0. Until the first npm release, build a tarball from this checkout. The `pnpm pack` command runs `pnpm run build` automatically.
+Use Node.js 24.10 or newer. Once 0.1.1 is available on npm, run this in your application.
+
+```sh
+pnpm add -D phinbel@0.1.1
+```
+
+### Try the source build
+
+To try Phinbel before publication, run these commands with pnpm 12.18.0 at the repository root. `pnpm pack` runs `pnpm run build` automatically.
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm pack
 ```
 
-In the application, install the resulting file with `pnpm add -D --ignore-scripts /path/to/phinbel-0.1.0.tgz`. This skips install scripts for this command. On supported platforms, esbuild loads its binary from an optional dependency without running its install script. The app still needs its dependencies installed. Phinbel never installs replacements or changes the lockfile at build time.
+In the application, install the resulting file with `pnpm add -D --ignore-scripts /path/to/phinbel-0.1.1.tgz`. This skips install scripts for this command. On supported platforms, esbuild loads its binary from an optional dependency without running its install script. The app still needs its dependencies installed. Phinbel never installs replacements or changes the lockfile at build time.
 
 ## Bundlers
 
@@ -307,7 +315,7 @@ The project directory is the CLI working directory, Vite root, webpack or Rspack
 
 The default export of `phinbel/upwind` returns an `UpwindPlugin`. Add it to the `plugins` array in your existing adapter or create an adapter module in your Next.js app. Upwind handles build completion and deployment output.
 
-Use [Upwind 0.11.0](https://github.com/arkorlab/upwind/releases/tag/v0.11.0) or later in the 0.x series with Next.js 16.2 or later in the 16.x series. Upwind is optional for other bundlers. In the Next.js app, install the adapter alongside Phinbel.
+Use [Upwind 0.11.0](https://github.com/arkorlab/upwind/releases/tag/v0.11.0) or later in the 0.x series with Next.js 16.2 or later in the 16.x series. Upwind is optional for other bundlers. After you [install Phinbel](#install-phinbel) in the Next.js app, add the adapter.
 
 ```sh
 pnpm add -D @stayingupwind/adapter@0.11.0
@@ -357,8 +365,12 @@ pnpm run test:upwind
 
 The suite builds with seven bundlers and runs real CLI and Cloudflare Vite bundles in local workerd through Miniflare. The additional Upwind suite runs production Next.js builds with Turbopack and webpack. CI enables both. No Cloudflare credentials or deployment are required. Run `pnpm run test:releases` separately to test the registered npm archives in workerd.
 
-See [Contributing](CONTRIBUTING.md) for rule tests, workflow SHA pins and [releases](CONTRIBUTING.md#releasing-phinbel). Report vulnerabilities
+See [Contributing](CONTRIBUTING.md) for rule tests and workflow SHA pins. Report vulnerabilities
 privately as described in the [security policy](SECURITY.md).
+
+## Releases
+
+GitHub Actions tests and packs each signed tag before a maintainer approves publication. The first release, `0.1.1`, uses pnpm with a temporary token. Later releases use the npm CLI with Trusted Publishing. The workflow verifies the published tarball and its provenance before drafting the GitHub Release. See the [release instructions](CONTRIBUTING.md#releasing-phinbel).
 
 ## License
 

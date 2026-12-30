@@ -6,14 +6,22 @@ Phinbel は、Cloudflare Workers 向けのビルド時に npm パッケージの
 
 ## 試す
 
-Node.js 24.10 以降と pnpm 12.18.0 を用意し、リポジトリーのルートで次のコマンドを実行します。`pnpm pack` は自動で `pnpm run build` を実行し、アーカイブを作成します。
+Node.js 24.10 以降を使います。0.1.1 が npm に公開されたら、利用するアプリで次のコマンドを実行してください。
+
+```sh
+pnpm add -D phinbel@0.1.1
+```
+
+公開前に試す場合は、pnpm 12.18.0 を使い、リポジトリーのルートで次のコマンドを実行します。`pnpm pack` は自動で `pnpm run build` を実行し、アーカイブを作成します。
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm pack
 ```
 
-npm 公開前は、利用するアプリ側で `pnpm add -D --ignore-scripts /path/to/phinbel-0.1.0.tgz` を実行してください。このコマンドではインストール時のスクリプトを実行しません。esbuild は対応するプラットフォームのバイナリーをオプションの依存パッケージから読み込めます。
+利用するアプリで `pnpm add -D --ignore-scripts /path/to/phinbel-0.1.1.tgz` を実行してください。このコマンドではインストール時のスクリプトを実行しません。esbuild は対応するプラットフォームのバイナリーをオプションの依存パッケージから読み込めます。
+
+どちらの方法でインストールしても、次のように Worker を検査してビルドできます。
 
 ```sh
 pnpm exec phinbel check src/worker.ts --json
@@ -285,7 +293,7 @@ export default defineConfig({
 
 `phinbel/upwind` の `phinbel()` は `UpwindPlugin` を返します。既存のアダプターの `plugins` に追加するか、Next.js アプリに次のファイルを作成してください。ビルド完了処理と成果物の生成は Upwind が担当します。
 
-[Upwind 0.11.0](https://github.com/arkorlab/upwind/releases/tag/v0.11.0) 以降の 0.x 系と、Next.js 16.2 以降の 16.x 系に対応しています。Next.js アプリに Phinbel とあわせて次のアダプターを追加します。他のバンドラーだけで使う場合は Upwind のインストールは不要です。
+[Upwind 0.11.0](https://github.com/arkorlab/upwind/releases/tag/v0.11.0) 以降の 0.x 系と、Next.js 16.2 以降の 16.x 系に対応しています。Next.js アプリに [Phinbel をインストール](#試す)してから、次のアダプターを追加します。他のバンドラーだけで使う場合は Upwind のインストールは不要です。
 
 ```sh
 pnpm add -D @stayingupwind/adapter@0.11.0
@@ -330,7 +338,7 @@ Next.js 16.5.3 の Edge ランタイムでは、Turbopack の App Router と web
 
 ## リリース
 
-署名付きタグから GitHub Actions がテストとパッケージ作成を行い、承認後に npm へ公開します。初回の `0.1.0` は名前の登録に一時トークンを使い、以降は Trusted Publishing で認証します。初回から毎回、公開物と GitHub Actions の来歴証明（provenance）を照合してから、GitHub Release の下書きを作成します。[初回設定とリリース手順](CONTRIBUTING.md#releasing-phinbel)を参照してください。
+署名付きタグから GitHub Actions がテストとパッケージ作成を行い、承認後に npm へ公開します。初回の `0.1.1` は一時トークンで認証し、pnpm で公開します。以降は npm CLI の Trusted Publishing を使います。毎回、公開物と GitHub Actions の来歴証明（provenance）を照合してから、GitHub Release の下書きを作成します。[初回設定とリリース手順](CONTRIBUTING.md#releasing-phinbel)を参照してください。
 
 ## ライセンス
 
