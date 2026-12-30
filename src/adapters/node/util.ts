@@ -19,6 +19,9 @@ function parseFallback(config: ParseArgsConfig = {}) {
     throw invalid('config must be an object');
   if (config.allowNegative !== undefined && typeof config.allowNegative !== 'boolean')
     throw invalid('allowNegative must be a boolean');
+  // Workers do not always expose the argv arrays the backport inspects.
+  if (config.args == null && (!globalThis.process?.execArgv || !globalThis.process?.argv))
+    config = { ...config, args: globalThis.process?.argv?.slice(2) ?? [] };
   if (!config.allowNegative) return parse(config);
   if (config.tokens != null && typeof config.tokens !== 'boolean')
     throw invalid('tokens must be a boolean');

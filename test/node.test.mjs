@@ -538,6 +538,11 @@ test('type stripping retains positions, handles erased imports and rejects runti
     "import {type X, y, type Z as A} from './b';",
     'function add<T extends number>(this: Foo, x: T): T {return x as T}',
     'const val = (foo) as number satisfies T',
+    'class C { [foo]?:string; [key]?(x: string):string{return x;} #private?: number; }',
+    'class C { accessor x: string; }',
+    'import type A = require("a"); import type B = X.Y;',
+    'const x = <const>foo(a as B);',
+    'const a = (x: number)\n: number => x;',
     'declare const foo: string; export type {foo};',
     'class Foo<T> implements I { readonly a?:T; private f(b: string):void {}}',
     'const y = async <\nT>(x:T) => x;',
@@ -547,6 +552,8 @@ test('type stripping retains positions, handles erased imports and rejects runti
   ]) {
     assert.equal(strip(code), stripTypeScriptTypes(code), code);
   }
+  // Node 26 keeps async attached even when the newline follows the generic.
+  assert.equal(strip('const x = async <T>\n(a:T)=>a'), 'const x = async (  \n a  )=>a');
   assert.equal(
     strip('const x: T = 1;', { sourceUrl: 'example.ts' }),
     'const x    = 1;\n\n//# sourceURL=example.ts',

@@ -17,7 +17,7 @@ function unsupported(type: string): never {
 }
 function syntax(code: string) {
   try {
-    return parse(code, {
+    const file = parse(code, {
       sourceType: 'unambiguous',
       allowAwaitOutsideFunction: true,
       allowReturnOutsideFunction: true,
@@ -25,8 +25,14 @@ function syntax(code: string) {
       createParenthesizedExpressions: true,
       attachComment: false,
       tokens: true,
-      plugins: ['typescript', 'decorators-legacy'],
+      errorRecovery: true,
+      plugins: ['typescript', 'decorators-legacy', 'decoratorAutoAccessors'],
     });
+    // Node also erases a type-only qualified alias (import type A = B.C).
+    // That one TypeScript diagnostic is recoverable. Propagate all others.
+    const error = file.errors?.find((e) => e.reasonCode !== 'ImportAliasHasImportType');
+    if (error) throw error;
+    return file;
   } catch (error) {
     if (error instanceof SyntaxError)
       throw Object.assign(error, { code: 'ERR_INVALID_TYPESCRIPT_SYNTAX' });
@@ -44,6 +50,7 @@ function erased(node: Node): boolean {
     case 'TSNamespaceExportDeclaration':
       return true;
     case 'ImportDeclaration':
+    case 'TSImportEqualsDeclaration':
       return node.importKind === 'type';
     case 'ExportAllDeclaration':
       return node.exportKind === 'type';
@@ -113,7 +120,17 @@ export function strip(code: string, options: Options = {}) {
       case 'TSImportEqualsDeclaration':
       case 'TSExportAssignment':
       case 'TSParameterProperty':
+        unsupported(node.type);
       case 'TSTypeAssertion':
+        // The native stripper leaves the literal <const> marker in place.
+        if (
+          node.typeAnnotation.type === 'TSTypeReference' &&
+          node.typeAnnotation.typeName.type === 'Identifier' &&
+          node.typeAnnotation.typeName.name === 'const'
+        ) {
+          visit(node.expression);
+          return;
+        }
         unsupported(node.type);
       case 'TSAsExpression':
       case 'TSSatisfiesExpression':
@@ -178,32 +195,42 @@ export function strip(code: string, options: Options = {}) {
         // JavaScript disallows a line break after async or before =>.
         // Move a parenthesis into the erased span when it crosses lines.
         const type = node.returnType;
-        if (type && /[\r\n]/.test(code.slice(type.start!, type.end!))) {
-          const close = next(type.start!) - 1;
-          blank(tokens[close].start, type.end!, '', ')');
+        if (type) {
+          const close = tokens[next(type.start!) - 1];
+          if (/[\r\n\u2028\u2029]/.test(code.slice(close.end, type.end!))) {
+            blank(close.start, close.end);
+            blank(type.start!, type.end!, '', ')');
+          }
         }
         const params = node.typeParameters;
-        if (node.async && params && /[\r\n]/.test(code.slice(params.start!, params.end!))) {
-          const open = next(params.end!);
-          blank(params.start!, tokens[open].end, '(');
+        if (node.async && params) {
+          const open = tokens[next(params.end!)];
+          if (/[\r\n\u2028\u2029]/.test(code.slice(params.start!, open.start))) {
+            blank(params.start!, params.end!, '(');
+            blank(open.start, open.end);
+          }
         }
         break;
       }
     }
-    if (
-      'optional' in node &&
-      node.optional &&
-      (node.type === 'Identifier' ||
-        node.type === 'ObjectPattern' ||
-        node.type === 'ArrayPattern' ||
+    if ('optional' in node && node.optional) {
+      let at: number | undefined;
+      if (
         node.type === 'ClassProperty' ||
-        node.type === 'ClassMethod')
-    ) {
-      const at =
-        node.type === 'ClassProperty' || node.type === 'ClassMethod'
-          ? next(node.key.end!)
-          : next(node.typeAnnotation?.start ?? end) - 1;
-      if (text(at) === '?') blank(tokens[at].start, tokens[at].end);
+        node.type === 'ClassMethod' ||
+        node.type === 'ClassPrivateProperty' ||
+        node.type === 'ClassPrivateMethod'
+      ) {
+        at = next(node.key.end!);
+        if (text(at) === ']') at++;
+      } else if (
+        node.type === 'Identifier' ||
+        node.type === 'ObjectPattern' ||
+        node.type === 'ArrayPattern'
+      ) {
+        at = next(node.typeAnnotation?.start ?? end) - 1;
+      }
+      if (at !== undefined && text(at) === '?') blank(tokens[at].start, tokens[at].end);
     }
     if ('definite' in node && node.definite) {
       const id = node.type === 'VariableDeclarator' ? node.id : node;

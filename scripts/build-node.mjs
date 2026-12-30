@@ -33,6 +33,8 @@ const parsers = await Promise.all(
     const { metafile } = await build({
       ...options,
       stdin: { contents, resolveDir: process.cwd() },
+      // Older compatibility dates have globalThis but no Node global alias.
+      define: { global: 'globalThis' },
       minify: true,
       entryNames,
     });

@@ -178,7 +178,7 @@ const message = await text(note.contentIterator({ maxSize: 1024 }));
 #### 実行環境の選択
 
 - ネイティブ zlib が有効な場合は workerd の圧縮処理、ストリーム、Buffer、ファイルシステムを利用し、不足する ZIP、CRC-32C、イテレーターの API を補います。Cloudflare Vite ではビルド時の組み込みモジュール一覧から判定します。一覧に zlib があっても `no_nodejs_zlib` で無効にしている場合は `nodeCompat: false` を指定してください。
-- CLI は作業ディレクトリーに `wrangler.json`、`wrangler.jsonc`、`wrangler.toml` のいずれか 1 つがあれば、トップレベルと各環境の設定を確認します。すべての環境で Node.js 互換性が有効で、互換日付が `2024-09-23` 以降か `nodejs_zlib` が明示されていれば、ネイティブ zlib を選びます。`2026-08-04` 以降は workerd の両方の Node.js 互換モードが既定で有効です。各モードの無効化フラグと `no_nodejs_zlib` も判定に含めます。
+- CLI と `workerd` 条件を指定した esbuild は、作業ディレクトリーに `wrangler.json`、`wrangler.jsonc`、`wrangler.toml` のいずれか 1 つがあれば、トップレベルと各環境の設定を確認します。すべての環境で Node.js 互換性が有効なら、ネイティブの Buffer、イベント、ストリームを使います。zlib は個別に判定し、さらに互換日付が `2024-09-23` 以降か `nodejs_zlib` が明示されていれば、ネイティブ zlib を選びます。`2026-08-04` 以降は workerd の両方の Node.js 互換モードが既定で有効です。各モードの無効化フラグと `no_nodejs_zlib` も判定に含めます。
 - ほかのバンドラーや自動判定できない場合は `nodeCompat: true` でネイティブ実装を選択できます。明示した `nodeCompat` の値が優先されます。Phinbel が Cloudflare の設定を変更することはありません。
 - `nodeCompat: false` の場合や Node.js 互換性を確認できない場合は、Worker 向けに同梱の JavaScript 実装を使います。Upwind では既定で Edge ルートに適用し、通常の Node.js ルートでは組み込み実装を維持します。明示的な外部化、既存の互換実装、プロジェクトのエイリアスを優先します。除外する名前は `exclude: ['node:zlib', 'zlib']` のように個別に指定します。
 - どちらの実装も gzip、DEFLATE（zlib 形式と raw 形式）、形式を自動判別する `unzip`、Brotli、Zstandard で同期 API、コールバック、Transform ストリームを使えます。`crc32`、`crc32c`、`codes`、`constants` も提供します。名前付きインポートを使うと、バンドラーが使わないコーデックを除外できます。
