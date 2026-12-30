@@ -1,6 +1,6 @@
-import { customAlphabet as alphabet, customRandom as seeded } from 'nanoid';
+import { customAlphabet as alphabet, customRandom as seeded } from './web.js';
 
-export { nanoid, random, urlAlphabet } from 'nanoid';
+export { nanoid, random, urlAlphabet } from './web.js';
 
 // Before 3.3, generators always used the size supplied to the factory.
 // Keep random byte generation and alphabet sampling in Phinbel’s pinned Nano ID.

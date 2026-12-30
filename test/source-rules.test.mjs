@@ -29,6 +29,34 @@ async function build(t, code, nodeCompat = true) {
   return { code: await readFile(join(root, 'out.mjs'), 'utf8'), findings };
 }
 
+test('only the old XZ wrapper forwards its discarded memlimit', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'worker-scope-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const name = 'node-liblzma';
+  const dir = join(root, 'node_modules', name);
+  const file = join(dir, 'lib/wasm/decompress.js');
+  await mkdir(dirname(file), { recursive: true });
+  const other = 'function other(input) { return streamBufferDecode(input); }\n';
+  const wrapper =
+    'export async function unxzAsync(buffer, _opts) { const input = toUint8Array(buffer); return streamBufferDecode(input); }';
+  const resolver = createResolver();
+  await writeFile(file, other + wrapper);
+  for (const version of ['3.0.0', '5.0.0', '5.0.1']) {
+    await writeFile(join(dir, 'package.json'), JSON.stringify({ name, version }));
+    const expected =
+      version === '5.0.1'
+        ? undefined
+        : other + wrapper.replace('Decode(input)', 'Decode(input, _opts?.memlimit)');
+    assert.equal(resolver.transform(file, other + wrapper), expected);
+    if (expected) assert.equal(resolver.transform(file, expected), undefined);
+    assert.equal(resolver.transform(file, wrapper.replace('_opts', 'options') + other), undefined);
+    assert.equal(
+      resolver.transform(file, wrapper.replace('streamBufferDecode', 'custom') + other),
+      undefined,
+    );
+  }
+});
+
 test('only the installed package, verified file and version can trigger source edits', async (t) => {
   const resolver = createResolver();
   const root = await mkdtemp(join(import.meta.dirname, 'worker-scope-'));
@@ -83,6 +111,12 @@ test('Buffer and Web Crypto edits require a verified version, entry and original
     ['bcryptjs', '3.0.3', 'index.js', 'import nodeCrypto from "crypto";'],
     ['bcryptjs', '3.0.3', 'umd/index.js', 'factory(exports, require("crypto"));'],
     ['crypto-random-string', '5.0.0', 'index.js', "import {randomBytes} from 'node:crypto';"],
+    [
+      'crypto-random-string',
+      '5.0.0',
+      'browser.js',
+      'createAsyncStringGenerator(specialRandomBytes, getRandomValues)',
+    ],
     ['ulid', '2.4.0', 'dist/index.esm.js', 'const nodeCrypto = require("crypto");'],
   ];
   for (const [name, version, entry, loader] of cases) {

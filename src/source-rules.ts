@@ -154,6 +154,13 @@ function xz(entry: string, file: string, code: string) {
     case 'lib/wasm/stream.js':
       if (!code.includes('export function createXz(') || !code.includes('encoderInit')) return code;
       return "export { createXz, createUnxz } from './bindings.js'\n";
+    case 'lib/wasm/decompress.js':
+      // Before 5.0.1 the public wrapper accepted options but discarded
+      // them before calling the decoder. Only change that wrapper.
+      return code.replace(
+        /(export async function unxzAsync\(buffer, _opts\) \{[^{}]*?return streamBufferDecode\(input)\);/,
+        '$1, _opts?.memlimit);',
+      );
     case 'lib/wasm/bindings.js': {
       if (!code.includes("import('./liblzma.js')")) return code;
       const browser = adapterRequest(file, 'xz/browser.js');
@@ -171,6 +178,11 @@ function xz(entry: string, file: string, code: string) {
     return normalized
       .replace(xzLoader, () => 'import * as liblzma from ' + binding + ';')
       .replace(/^import .* from 'node:(?:os|path|url|module)';$/gm, '')
+      // In 2.0.0–5.0.0 the Node wrapper's option list ends at flushFlag.
+      .replace(
+        /(flushFlag: opts\.flushFlag \?\? liblzma\.LZMA_RUN,)(?=\s*};)/,
+        '$1 memlimit: opts.memlimit,',
+      )
       .replace('os.cpus().length', '1');
   }
 
@@ -216,7 +228,19 @@ export function rewriteSource(
       .replace(byte, 'nodeCrypto.getRandomValues(new Uint8Array(1))[0]');
   }
   if (name === 'bcryptjs') return bcryptjs(entry, code);
-  if (name === 'crypto-random-string') return randomString(file, code);
+  if (name === 'crypto-random-string') {
+    if (entry !== 'browser.js') return randomString(file, code);
+    // v5 passes a synchronous hex/base64 callback to both factories. Keep
+    // the synchronous generator and all byte generation as published.
+    if (
+      !code.includes('export default createStringGenerator(specialRandomBytes, getRandomValues);')
+    )
+      return code;
+    return code.replace(
+      'export const cryptoRandomStringAsync = createAsyncStringGenerator(specialRandomBytes, getRandomValues);',
+      'export const cryptoRandomStringAsync = createAsyncStringGenerator(async (...args) => specialRandomBytes(...args), getRandomValues);',
+    );
+  }
   if (name === 'node-liblzma') return xz(entry, file, code);
   if (name === '@upstash/qstash') return qstash(code);
   if (name === 'ssh2-sftp-client') {

@@ -149,6 +149,10 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
               // Keep watching missing candidates even when no override resolves yet.
               const text = error instanceof Error ? error.message : String(error);
               errors = [{ text, detail: error }];
+              // esbuild ignores watchFiles on an empty resolution. Attach
+              // the error to the original file when one was selected.
+              if (!original.path) return { errors };
+              path = original.path;
             }
             if (!path && !errors) return;
             // enhanced-resolve also records ancestor directories up to the filesystem
@@ -261,13 +265,31 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
         }
         const probe = { source, importer, handled: false };
         const options = { ...context, skipSelf: true };
-        const original = await host.resolve(
-          source,
-          importer,
-          meta.framework === 'rollup' && !kind
-            ? { ...options, custom: { ...edge.custom, [rollupProbe]: probe } }
-            : options,
-        );
+        let original;
+        try {
+          original = await host.resolve(
+            source,
+            importer,
+            meta.framework === 'rollup' && !kind
+              ? { ...options, custom: { ...edge.custom, [rollupProbe]: probe } }
+              : options,
+          );
+        } catch (error) {
+          // Vite throws instead of returning null for an import-only root.
+          // Leave other host errors, and releases we don't recognize, intact.
+          if (
+            meta.framework === 'vite' &&
+            source === 'node-liblzma' &&
+            kind === 'require' &&
+            error instanceof Error &&
+            error.message.includes('rolldown:vite-resolve') &&
+            error.message.includes('"." is not exported under the conditions')
+          ) {
+            const entry = resolver.resolve(source, importer, null, kind);
+            if (entry) return entry;
+          }
+          throw error;
+        }
         if (original?.external) {
           if (original.id !== source || !runtimeSources.has(source)) return;
           // Vite SSR and node-resolve externalize Node built-ins by default.

@@ -202,7 +202,7 @@ test('SDK adapters preserve padding rules, byte offsets, UTF-8 BOM and string ov
   const early = adapter('@aws-sdk/util-base64-node', '3.29.0');
   const strict = adapter('@aws-sdk/util-base64-node', '3.32.0');
   const smithy = adapter('@smithy/util-base64', '2.2.0');
-  for (const data of ['YQ', 'Y Q==', '_w==', 'YQ==more']) {
+  for (const data of ['YQ', 'Y Q==', '_w==', 'YQ==more', '====', 'YQ==Zg==']) {
     assert.deepEqual(early.fromBase64(data), new Uint8Array(Buffer.from(data, 'base64')));
     assert.throws(() => strict.fromBase64(data), TypeError);
     assert.throws(() => smithy.fromBase64(data), TypeError);
@@ -229,6 +229,20 @@ test('get-random-values keeps the 1.2 return-value boundary and Web Crypto quota
   assert.throws(() => current(new Uint8Array(65537)), { name: 'QuotaExceededError' });
 });
 
+test('sse4_crc32 6 and 7 validate the native calculate argument list', () => {
+  for (const version of ['6.0.0', '6.0.1', '7.0.0']) {
+    const { calculate } = adapter('sse4_crc32', version);
+    assert.equal(calculate(), 0);
+    assert.equal(calculate('abc'), 910901175);
+    assert.equal(calculate('abc', 0), 910901175);
+    assert.equal(calculate('abc', 1), 2466950601);
+    for (const seed of [undefined, null, '1', false])
+      assert.throws(() => calculate('abc', seed), TypeError);
+    assert.throws(() => calculate('abc', 0, 1), TypeError);
+    assert.throws(() => calculate(undefined), TypeError);
+  }
+});
+
 test('Nano ID 3 keeps the exported alphabet and generator size behavior of each entry', () => {
   const early = adapter('nanoid', '3.0.0');
   const middle = adapter('nanoid', '3.1.27');
@@ -250,6 +264,19 @@ test('Nano ID 3 keeps the exported alphabet and generator size behavior of each 
   }
   assert.equal(flexible.customRandom('abcdef', 8, random)(5), 'fedcb');
   assert.equal(flexible.customAlphabet('x', 8)(5), 'xxxxx');
+  for (const row of rules.filter(
+    (r) => r.name === 'nanoid' && r.strategy === 'adapter' && parseInt(r.version) >= 3,
+  )) {
+    const { customRandom } = require('../dist/' + row.replacement);
+    const browser = row.entry.includes('.browser.');
+    const requested = [];
+    const generate = customRandom('0123456789', 10, (size) => {
+      requested.push(size);
+      return Uint8Array.from({ length: size }, (_, i) => i % 10);
+    });
+    assert.equal(generate(), browser ? '4321098765' : '3210987654', row.entry);
+    assert.deepEqual(requested, [browser ? 25 : 24]);
+  }
 });
 
 test('callable Nano ID releases retain lengths and alphabets without a Node random pool', () => {
