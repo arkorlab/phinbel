@@ -10,15 +10,15 @@ Some libraries choose between a native addon and JavaScript at runtime. When a b
 
 ## Install Phinbel
 
-Use Node.js 24.10 or newer. Once 0.1.1 is available on npm, run this in your application.
+Use Node.js 24.10 or newer. Run this in your application to install [Phinbel from npm](https://www.npmjs.com/package/phinbel).
 
 ```sh
-pnpm add -D phinbel@0.1.1
+pnpm add -D phinbel
 ```
 
 ### Try the source build
 
-To try Phinbel before publication, run these commands with pnpm 12.18.0 at the repository root. `pnpm pack` runs `pnpm run build` automatically.
+To try changes on `main` before their release, run these commands with pnpm 12.18.0 at the repository root. `pnpm pack` runs `pnpm run build` automatically.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -133,6 +133,8 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 Phinbel flags `bcrypt`, `better-sqlite3` and `sharp` for application-specific review. Unknown packages pass through. Check the APIs your Worker uses on a real request.
 
 ### Buffer, utilities, modules and readline
+
+These adapters are on `main` and will ship in the next release. To try them now, [build from source](#try-the-source-build).
 
 Keep the usual Node imports. The CLI and plugins recognize the names below with and without `node:`, including CommonJS calls and literal dynamic imports. No `phinbel add` or project overrides are needed. Each row can be selected independently in `registry.builtins` using its `node:` name.
 
@@ -387,7 +389,7 @@ privately as described in the [security policy](SECURITY.md).
 
 ## Releases
 
-GitHub Actions tests and packs each signed tag before a maintainer approves publication. The first release, `0.1.1`, uses pnpm with a temporary token. Later releases use the npm CLI with Trusted Publishing. The workflow verifies the published tarball and its provenance before drafting the GitHub Release. See the [release instructions](CONTRIBUTING.md#releasing-phinbel).
+GitHub Actions tests and packs each signed tag before a maintainer approves publication. Releases after [0.1.1](https://github.com/arkorlab/phinbel/releases/tag/v0.1.1) use npm Trusted Publishing. The workflow verifies the published tarball and its provenance before drafting the GitHub Release. See the [release instructions](CONTRIBUTING.md#releasing-phinbel).
 
 ## License
 

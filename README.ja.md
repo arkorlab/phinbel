@@ -6,13 +6,13 @@ Phinbel は、Cloudflare Workers 向けのビルド時に npm パッケージの
 
 ## 試す
 
-Node.js 24.10 以降を使います。0.1.1 が npm に公開されたら、利用するアプリで次のコマンドを実行してください。
+Node.js 24.10 以降を使います。利用するアプリで次のコマンドを実行し、[npm から Phinbel をインストール](https://www.npmjs.com/package/phinbel)してください。
 
 ```sh
-pnpm add -D phinbel@0.1.1
+pnpm add -D phinbel
 ```
 
-公開前に試す場合は、pnpm 12.18.0 を使い、リポジトリーのルートで次のコマンドを実行します。`pnpm pack` は自動で `pnpm run build` を実行し、アーカイブを作成します。
+`main` の未公開の変更を試す場合は、pnpm 12.18.0 を使い、リポジトリーのルートで次のコマンドを実行します。`pnpm pack` は自動で `pnpm run build` を実行し、アーカイブを作成します。
 
 ```sh
 pnpm install --frozen-lockfile
@@ -130,6 +130,8 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 `bcrypt`、`better-sqlite3`、`sharp` は要確認として報告します。未登録のパッケージはそのまま通します。実際に Worker にリクエストを送り、利用する API の動作を確認してください。
 
 ### Buffer、ユーティリティー、モジュール、行の読み取り
+
+この節のアダプターは次のリリースで提供します。今すぐ試すには [`main` のソースからビルド](#試す)してください。
 
 アプリや依存パッケージのインポートはそのまま使えます。CLI とプラグインは `node:` 付きの名前と省略した名前の両方を認識し、CommonJS の `require()` と文字列リテラルの動的な `import()` にも対応します。`phinbel add` や `overrides` は不要です。`registry.builtins` では以下のモジュールを `node:` 付きの名前で個別に選べます。
 
@@ -355,7 +357,7 @@ Next.js 16.5.3 の Edge ランタイムでは、Turbopack の App Router と web
 
 ## リリース
 
-署名付きタグから GitHub Actions がテストとパッケージ作成を行い、承認後に npm へ公開します。初回の `0.1.1` は一時トークンで認証し、pnpm で公開します。以降は npm CLI の Trusted Publishing を使います。毎回、公開物と GitHub Actions の来歴証明（provenance）を照合してから、GitHub Release の下書きを作成します。[初回設定とリリース手順](CONTRIBUTING.md#releasing-phinbel)を参照してください。
+署名付きタグから GitHub Actions がテストとパッケージ作成を行い、承認後に npm へ公開します。[0.1.1](https://github.com/arkorlab/phinbel/releases/tag/v0.1.1) の次のリリースからは npm Trusted Publishing を使います。毎回、公開物と GitHub Actions の来歴証明（provenance）を照合してから、GitHub Release の下書きを作成します。[リリース手順](CONTRIBUTING.md#releasing-phinbel)を参照してください。
 
 ## ライセンス
 
