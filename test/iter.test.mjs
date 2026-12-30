@@ -97,7 +97,13 @@ test('iterable runtime rules are independent and preserve unrelated subpaths, ex
     'stream/promises',
     'node:buffer',
   ])
-    assert.equal(createResolver({ nodeCompat: true }).resolve(source, importer), undefined);
+    assert.equal(
+      createResolver({
+        nodeCompat: true,
+        registry: { builtins: ['node:zlib/iter', 'node:stream/iter'] },
+      }).resolve(source, importer),
+      undefined,
+    );
 });
 
 test('iterable transforms round-trip with the native codecs and accept empty and fragmented input', async () => {

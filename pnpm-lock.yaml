@@ -248,12 +248,18 @@ importers:
       '@aws-sdk/util-utf8-node':
         specifier: 3.259.0
         version: 3.259.0
+      '@babel/types':
+        specifier: 7.29.20
+        version: 7.29.20
       '@chainsafe/fast-crc32c':
         specifier: 4.2.0
         version: 4.2.0
       '@cloudflare/vite-plugin':
         specifier: ^2.2.3
         version: 2.2.3(@types/node@24.19.5)(bufferutil@4.3.0)(utf-8-validate@6.2.0)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4))(workerd@1.20261217.1)
+      '@jridgewell/sourcemap-codec':
+        specifier: 1.6.0
+        version: 1.6.0
       '@lukeed/csprng':
         specifier: 1.1.0
         version: 1.1.0
@@ -266,6 +272,9 @@ importers:
       '@owncoral/fast-crc32c':
         specifier: 2.0.0
         version: 2.0.0
+      '@pkgjs/parseargs':
+        specifier: 0.11.0
+        version: 0.11.0
       '@rollup/plugin-commonjs':
         specifier: ^29.1.2
         version: 29.1.2(rollup@5.2.1)
@@ -368,6 +377,9 @@ importers:
       oxfmt:
         specifier: ^0.85.0
         version: 0.85.0
+      phinbel-events:
+        specifier: npm:events@3.3.0
+        version: events@3.3.0
       random-bytes:
         specifier: 1.0.0
         version: 1.0.0
@@ -1694,6 +1706,10 @@ packages:
     engines: {node: ^20.19.0 || >=22.12.0}
     cpu: [x64]
     os: [win32]
+
+  '@pkgjs/parseargs@0.11.0':
+    resolution: {integrity: sha512-+1VkjdD0QBLPodGrJUeqarH8VAIvQODIbwh9XpP5Syisf7YoQgsJKPNFoqqLQlu+VQ/tVSshMR6loPMn8U+dPg==}
+    engines: {node: '>=14'}
 
   '@poppinss/colors@4.1.6':
     resolution: {integrity: sha512-H9xkIdFswbS8n1d6vmRd8+c10t2Qe+rZITbbDHHkQixH5+2x1FDGmi/0K+WgWiqQFKPSlIYB7jlH6Kpfn6Fleg==}
@@ -4409,6 +4425,8 @@ snapshots:
 
   '@oxfmt/binding-win32-x64-msvc@0.85.0':
     optional: true
+
+  '@pkgjs/parseargs@0.11.0': {}
 
   '@poppinss/colors@4.1.6':
     dependencies:

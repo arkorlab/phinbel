@@ -14,7 +14,7 @@ async function replace(
   resolver: ReturnType<typeof core.createResolver>,
   resolve?: Resolve,
 ) {
-  const imports: { start: number; end: number; source: string }[] = [];
+  const imports: { start: number; end: number; source: string; commonjs: boolean }[] = [];
   const tree = boundary.parseModule(file, contents);
   traverse.default(tree, {
     'StringLiteral|TemplateLiteral'({ node, parent, scope, parentPath }) {
@@ -55,7 +55,12 @@ async function replace(
         default:
           return;
       }
-      imports.push({ start: node.start, end: node.end, source });
+      imports.push({
+        start: node.start,
+        end: node.end,
+        source,
+        commonjs: parent.type === 'CallExpression' || parent.type === 'TSExternalModuleReference',
+      });
     },
   });
 
@@ -63,7 +68,7 @@ async function replace(
   // Keep installed bare shims. Turbopack sometimes returns the project
   // directory for an external, so check that it actually selected a file.
   const shims = new Map<string, boolean>();
-  for (const { start, end, source } of imports.reverse()) {
+  for (const { start, end, source, commonjs } of imports.reverse()) {
     if (resolve && !source.startsWith('node:')) {
       if (!shims.has(source)) {
         const original = await resolve(dir, source).catch(() => undefined);
@@ -75,7 +80,7 @@ async function replace(
       }
       if (shims.get(source)) continue;
     }
-    const target = resolver.resolve(source, file, null);
+    const target = resolver.resolve(source, file, null, commonjs ? 'require' : 'import');
     if (!target) continue;
     const request = './' + path.relative(dir, target).split(path.sep).join('/');
     contents = contents.slice(0, start) + JSON.stringify(request) + contents.slice(end);

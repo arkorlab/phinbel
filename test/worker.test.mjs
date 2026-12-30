@@ -118,12 +118,14 @@ test('Cloudflare Vite and CLI bundles run transitive JS fallbacks in workerd', a
   await builder.buildApp();
   assert.deepEqual([...new Set(found)].sort(), [
     '@chainsafe/fast-crc32c',
+    'buffer',
     'bufferutil',
     'crc-universal',
     'fast-crc32c',
     'keccak',
     'safe-buffer',
     'utf-8-validate',
+    'util',
   ]);
   const bundle = await readFile(
     join(root, '.cloudflare/output/v1/workers/default/bundle/index.js'),

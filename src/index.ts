@@ -10,6 +10,7 @@ import { runtimeSources } from './rules.js';
 import { nativeBinding } from './runtime-bindings.js';
 import { sourceFilter } from './source-rules.js';
 import { webpackHooks } from './webpack.js';
+import { wranglerTarget } from './wrangler.js';
 
 export { createResolver, validateOptions, type Finding, type Options } from './core.js';
 export { sourceRules } from './rules.js';
@@ -87,7 +88,15 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
       name,
       esbuild: {
         setup(build) {
-          const resolver = createResolver(loadOptions(inline, build.initialOptions.absWorkingDir));
+          const { absWorkingDir = process.cwd(), conditions } = build.initialOptions;
+          const options = loadOptions(inline, absWorkingDir);
+          const resolver = createResolver(options);
+          // The CLI sets the workerd condition. A local Wrangler config can
+          // provide Node built-ins while independently disabling native zlib.
+          const worker =
+            options.nodeCompat === undefined && conditions?.includes('workerd')
+              ? wranglerTarget(absWorkingDir)
+              : undefined;
           build.onLoad({ filter: sourceFilter, namespace: 'file' }, ({ path, suffix }) => {
             if (suffix) return;
             const files = new Set<string>();
@@ -132,6 +141,9 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
                 original.errors.length ? null : original.path,
                 kind,
                 { fileDependencies: inputs, missingDependencies: inputs },
+                worker
+                  ? worker.zlib || runtimeSources.get(args.path)?.host !== 'node:zlib'
+                  : undefined,
               );
             } catch (error) {
               // Keep watching missing candidates even when no override resolves yet.
@@ -187,7 +199,7 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
     },
     resolveId: {
       // Cloudflare's Rolldown plugin marks built-ins external in a pre
-      // hook. Run in that phase too so ZIP can augment the native module.
+      // hook. Run in that phase too so we can supplement native modules.
       ...(meta.framework === 'vite' ? { order: 'pre' as const } : {}),
       async handler(source, importer, context) {
         const { resolver, options: settings } = (state ??= initialize());
@@ -233,7 +245,9 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
         const provides = (id: string) =>
           vite?.builtins?.some((name) => (typeof name === 'string' ? name === id : name.test(id)));
         const portable = workerd && !provides(source);
-        const native = settings.nodeCompat ?? !!(workerd && provides('node:zlib'));
+        const native =
+          settings.nodeCompat ??
+          (workerd ? !!provides(runtimeSources.get(source)!.host) : undefined);
         // Cloudflare Vite registers a warning and externalizes the import even
         // on a probe when Node support is off. Its environment already lists the
         // built-ins workerd will provide. Respect native iterator modules if

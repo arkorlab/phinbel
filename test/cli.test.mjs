@@ -165,7 +165,12 @@ test('check distinguishes the safe-buffer fallback from keccak’s global Buffer
     assert.ok(safe[0].replacement.endsWith(join('adapters', 'safe-buffer.cjs')));
     assert.ok(safe[0].trail.some((file) => file.endsWith(join('keccak', 'js.js'))));
     assert.ok(safe[0].importer.endsWith(join('string_decoder', 'lib', 'string_decoder.js')));
-    return findings.filter((row) => row.source !== 'safe-buffer');
+    const builtins = findings.filter((row) => row.version === 'builtin');
+    assert.ok(
+      builtins.length &&
+        builtins.every((row) => row.source === 'buffer' && row.action === 'replace'),
+    );
+    return findings.filter((row) => row.source !== 'safe-buffer' && row.version !== 'builtin');
   };
   assert.deepEqual(check(0), []);
   add('phinbel.json', '{"nodeCompat":false}');
@@ -393,7 +398,7 @@ test('check and build reuse nodejs_compat from a local Wrangler project and hono
 });
 
 test('Wrangler inference needs one unambiguous local configuration', async (t) => {
-  const { wranglerNodeCompat } = await import('../dist/wrangler.js');
+  const { wranglerTarget } = await import('../dist/wrangler.js');
   for (const [file, data, expected] of [
     [
       'wrangler.toml',
@@ -448,11 +453,11 @@ test('Wrangler inference needs one unambiguous local configuration', async (t) =
   ]) {
     const { root, add } = project(t);
     add(file, data);
-    assert.equal(wranglerNodeCompat(root), expected);
+    assert.equal(wranglerTarget(root)?.zlib ?? false, expected);
     mkdirSync(join(root, 'app'));
-    assert.equal(wranglerNodeCompat(join(root, 'app')), false);
+    assert.equal(wranglerTarget(join(root, 'app')), undefined);
     add(file === 'wrangler.jsonc' ? 'wrangler.json' : 'wrangler.jsonc', '{}');
-    assert.equal(wranglerNodeCompat(root), false);
+    assert.equal(wranglerTarget(root), undefined);
   }
 });
 
@@ -479,5 +484,41 @@ test('CLI native zlib inference follows the effective codec flag on the selected
     const output = readFileSync(join(root, 'out.js'), 'utf8');
     assert.equal(/from ["']node:zlib/.test(output), native);
     assert.deepEqual(await request(output, compatibility_flags, date), { status: 200, body: 'ok' });
+  }
+});
+
+test('a Worker can use native Buffer and readline without native zlib or global process arguments', async (t) => {
+  const { request } = await import('./workerd.mjs');
+  const { add, run, root } = project(t);
+  add(
+    'worker.js',
+    String.raw`
+    import { Buffer } from 'node:buffer';
+    import { createRequire } from 'node:module';
+    import { parseArgs } from 'node:util';
+    import { createInterface } from 'node:readline';
+    export default { async fetch() {
+      const load = createRequire('file:///tmp/worker.js');
+      const bytes = Buffer.copyBytesFrom(new Uint8Array([97,10]));
+      const lines = [];
+      for await (const line of createInterface({input:[bytes]})) lines.push(line);
+      return Response.json([Buffer.from === load('node:buffer').Buffer.from, parseArgs(), lines]);
+    }};
+  `,
+  );
+  for (const [date, flags] of [
+    ['2024-09-22', ['nodejs_compat']],
+    ['2025-10-01', ['nodejs_compat_v2']],
+    ['2026-08-04', ['no_nodejs_zlib']],
+  ]) {
+    add('wrangler.json', JSON.stringify({ compatibility_date: date, compatibility_flags: flags }));
+    run(0, 'build', 'worker.js', '--strict', '-o', 'out.js');
+    const code = readFileSync(join(root, 'out.js'), 'utf8');
+    assert.match(code, /from ["']node:buffer/);
+    assert.match(code, /from ["']node:events/);
+    assert.doesNotMatch(code, /phinbel-buffer|phinbel-events|node_modules\/events\//);
+    const result = await request(code, flags, date);
+    assert.equal(result.status, 200, result.body);
+    assert.deepEqual(JSON.parse(result.body), [true, { values: {}, positionals: [] }, ['a']]);
   }
 });

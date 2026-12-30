@@ -417,7 +417,7 @@ export function createResolver(options: Options = {}) {
     resolved?: string | null,
     kind?: ImportKind,
     dependencies?: enhancedResolve.ResolveContext,
-    native = options.nodeCompat === true,
+    native = options.nodeCompat,
   ) {
     if (!has(source)) return;
     const builtin = builtins.get(source);
@@ -425,7 +425,16 @@ export function createResolver(options: Options = {}) {
       // Respect shims, virtual modules and browser mappings selected by the host.
       if (resolved != null && !builtin.sources.includes(resolved)) return;
       if (nativeBinding(builtin.name, importer)) return;
-      const replacement = join(import.meta.dirname, native ? builtin.native : builtin.portable);
+      // With no target hint, keep the requirement of an existing node: import
+      // for native-only supplements. A known plain Worker cannot load them.
+      const useNative = native ?? !builtin.portable;
+      const entry = useNative ? builtin.native : builtin.portable;
+      if (!entry) return;
+      const replacement = join(
+        import.meta.dirname,
+        kind === 'require' && builtin.commonjs ? entry.replace(/\.js$/, '.cjs') : entry,
+      );
+
       dependencies?.fileDependencies?.add(replacement);
       if (
         notify({
@@ -433,7 +442,7 @@ export function createResolver(options: Options = {}) {
           importer,
           version: 'builtin',
           action: 'replace',
-          reason: native ? builtin.nativeReason : builtin.reason,
+          reason: useNative ? builtin.nativeReason : builtin.reason!,
           replacement,
         })
       )

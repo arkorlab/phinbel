@@ -1,13 +1,15 @@
 import { basename, dirname, join, normalize } from 'node:path';
 
-// Restrict native imports to the generated facades. Otherwise the zlib rule
+// Restrict native imports to the generated facades. Otherwise a runtime rule
 // redirects its own imports recursively and bundles host stubs.
-const nativeDir = join(import.meta.dirname, 'adapters/zlib');
+const nativeDirs = new Set(
+  ['zlib', 'node'].map((dir) => join(import.meta.dirname, 'adapters', dir)),
+);
 export function nativeBinding(source: string, importer: string) {
   return (
     source.startsWith('node:') &&
     /^native(?:-[\w-]+)?\.js$/.test(basename(importer)) &&
-    normalize(dirname(importer)) === nativeDir
+    nativeDirs.has(normalize(dirname(importer)))
   );
 }
 

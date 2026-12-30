@@ -315,21 +315,38 @@ test('Worker builds can load ZIP and iterable compression with both spellings an
   }
 });
 
-test('native Worker bundles retain workerd codecs while loading ZIP and stream iterators', async (t) => {
+test('native Worker bundles retain host modules and supply missing Node APIs', async (t) => {
   const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const input = join(root, 'input.mjs');
+  await writeFile(
+    join(root, 'consumer.cjs'),
+    "module.exports = [require('module'),require('node:readline/promises')]",
+  );
   await writeFile(
     input,
     `
     import { ZipEntry, ZipBuffer, createZipArchiveSync, gzipSync } from 'node:zlib'
     import {bytesSync,pullSync,textSync} from 'node:stream/iter'
     import {compressGzipSync,decompressGzipSync} from 'node:zlib/iter'
-    globalThis.run = () => {
+    import {Buffer, isLatin1} from 'node:buffer'
+    import {parseArgs, format} from 'node:util'
+    import Module, {SourceMap} from 'node:module'
+    import {promises} from 'readline'
+    import {createInterface} from 'node:readline/promises'
+    import legacy from './consumer.cjs'
+    globalThis.run = async () => {
       const zip = new ZipBuffer(bytesSync(createZipArchiveSync([ZipEntry.createSync('x',bytesSync('worker'))])))
       const data = zip.get('x').contentSync()
+      const lines = []
+      for await (const line of createInterface({input:['one\\ntwo']})) lines.push(line)
+      const source = new SourceMap({version:3,sources:['original.ts'],names:[],mappings:'AAAA'})
       return [textSync(pullSync(data,compressGzipSync(),decompressGzipSync())),
-        gzipSync===globalThis.process.getBuiltinModule('node:zlib').gzipSync]
+        gzipSync===globalThis.process.getBuiltinModule('node:zlib').gzipSync,
+        Buffer.stringLength(data), isLatin1('café'), source.findEntry(0, 0).originalSource,
+        format===globalThis.process.getBuiltinModule('node:util').format,
+        parseArgs({args:['--ok'],options:{ok:{type:'boolean'}}}).values.ok, lines,
+        legacy[0]===Module,legacy[1]===promises]
     }
   `,
   );
@@ -349,8 +366,23 @@ test('native Worker bundles retain workerd codecs while loading ZIP and stream i
         }
       } else code = await builds[name](input, options);
       assert.doesNotMatch(code, /zstdify|brotli-lib|pako|readable-stream/);
-      const worker = code + '\nexport default {fetch(){return Response.json(globalThis.run())}}';
-      assert.deepEqual(await request(worker), { status: 200, body: '["worker",true]' });
+      const worker =
+        code + '\nexport default {async fetch(){return Response.json(await globalThis.run())}}';
+      assert.deepEqual(await request(worker), {
+        status: 200,
+        body: JSON.stringify([
+          'worker',
+          true,
+          6,
+          true,
+          'original.ts',
+          true,
+          true,
+          ['one', 'two'],
+          true,
+          true,
+        ]),
+      });
     });
   }
 });

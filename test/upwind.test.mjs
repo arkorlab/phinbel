@@ -124,6 +124,16 @@ test('Turbopack redirects runtime imports in eligible graphs and preserves proje
     );
   };
   const runtime = [
+    'node:buffer',
+    'buffer',
+    'node:util',
+    'util',
+    'node:module',
+    'module',
+    'node:readline',
+    'readline',
+    'node:readline/promises',
+    'readline/promises',
     'node:zlib',
     'zlib',
     'node:zlib/iter',
@@ -159,6 +169,27 @@ test('Turbopack redirects runtime imports in eligible graphs and preserves proje
     );
   };
   const iter = "import {pull} from 'node:stream/iter'; import('zlib/iter'); require('stream/iter')";
+  const nodes =
+    "import {isLatin1} from 'node:buffer'; export {debounce} from 'util'; require('node:module'); import('readline/promises')";
+  const native = await apply(rule({ nodeCompat: true }), nodes);
+  for (const file of [
+    'native-buffer.js',
+    'native-util.js',
+    'native-module.cjs',
+    'native-readline-promises.js',
+  ])
+    assert.ok(native.includes('adapters/node/' + file), native);
+  for (const settings of [rule(), rule({ nodeCompat: false })]) {
+    const plain = await apply(settings, nodes);
+    assert.ok(plain.includes('adapters/node/buffer.js'));
+    assert.ok(plain.includes('adapters/node/readline-promises.js'));
+    assert.ok(plain.includes("require('node:module')"));
+    assert.ok(plain.includes("export {debounce} from 'util'"));
+    const imports = "import 'node:util'; import('module'); require('util'); import 'node:module'";
+    assert.equal(await apply(settings, imports), imports);
+    assert.equal(settings.condition.all.find((x) => x.content).content.test(imports), false);
+  }
+  assert.equal(rule({ registry: { builtins: ['node:util', 'node:module'] } }), undefined);
   const compat = await apply(rule({ nodeCompat: true }), iter + source);
   assert.equal(compat.match(/adapters\/zlib\/native-streams\.js/g).length, 2);
   assert.equal(compat.match(/adapters\/zlib\/native-iter\.js/g).length, 1);
@@ -984,6 +1015,9 @@ for (const bundler of ['turbopack', 'webpack']) {
       // Exercise both the App Router and Pages Router Edge compilers.
       const edgeCompression = `
         import { gzipSync, ZipEntry, ZipBuffer } from 'node:zlib'
+        import { isLatin1, Buffer as Bytes } from 'node:buffer'
+        import { createInterface, promises } from 'node:readline'
+        import { createInterface as question } from 'node:readline/promises'
         import { gunzipSync, createZipArchiveSync } from 'zlib'
         import { fromSync, pullSync, bytesSync, textSync } from 'node:stream/iter'
         import { compressGzipSync, decompressGzipSync } from 'node:zlib/iter'
@@ -991,6 +1025,8 @@ for (const bundler of ['turbopack', 'webpack']) {
         const zip = new ZipBuffer(bytesSync(fromSync(createZipArchiveSync([entry]))))
         const stream = pullSync(zip.get('edge').contentSync(), compressGzipSync(), decompressGzipSync())
         if (textSync(stream) !== 'edge') throw new Error('Edge compression failed')
+        if (!isLatin1('é') || Bytes.stringLength(Bytes.from('🍵')) !== 2) throw new Error('Edge Buffer failed')
+        if (promises.createInterface !== question || !createInterface) throw new Error('Edge readline failed')
       `;
       if (bundler === 'turbopack') {
         await mkdir(join(root, 'app/edge'), { recursive: true });

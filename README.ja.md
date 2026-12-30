@@ -28,7 +28,7 @@ pnpm exec phinbel check src/worker.ts --json
 pnpm exec phinbel build src/worker.ts -o dist/worker.mjs --strict
 ```
 
-`check` はアプリを実行せずに、置換後の依存関係をメモリー上で解析します。`build` は ES モジュールを生成します。どちらも作業ディレクトリーの設定を自動で読み込みます。`--strict` を指定すると設定ファイルのモードより優先されます。CLI は `events` などの組み込みモジュール名について、インストール済みの互換パッケージと `browser` 設定を先に確認します。既定では `node:zlib`、`node:zlib/iter`、`node:stream/iter` を除き、明示的な `node:` の読み込みを実行環境に委ねます。デプロイは行いません。
+`check` はアプリを実行せずに、置換後の依存関係をメモリー上で解析します。`build` は ES モジュールを生成します。どちらも作業ディレクトリーの設定を自動で読み込みます。`--strict` を指定すると設定ファイルのモードより優先されます。CLI は `events` などの組み込みモジュール名について、インストール済みの互換パッケージと `browser` 設定を先に確認します。有効な組み込みルールの対象外となる明示的な `node:` の読み込みは実行環境に委ねます。デプロイは行いません。
 
 Node.js 互換性のない Worker には `nodeCompat: false` を指定します。使えない Node.js 組み込みモジュールの静的な ES インポートは CLI がビルド時にエラーにします。`require()` や動的な `import()` は呼び出したときに失敗するため、依存ライブラリーがエラーを捕捉して JavaScript 実装に切り替えられます。
 
@@ -129,6 +129,39 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 
 `bcrypt`、`better-sqlite3`、`sharp` は要確認として報告します。未登録のパッケージはそのまま通します。実際に Worker にリクエストを送り、利用する API の動作を確認してください。
 
+### Buffer、ユーティリティー、モジュール、行の読み取り
+
+アプリや依存パッケージのインポートはそのまま使えます。CLI とプラグインは `node:` 付きの名前と省略した名前の両方を認識し、CommonJS の `require()` と文字列リテラルの動的な `import()` にも対応します。`phinbel add` や `overrides` は不要です。`registry.builtins` では以下のモジュールを `node:` 付きの名前で個別に選べます。
+
+| モジュール               | Worker で使える機能                                                                                                                                                                                                                                   |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `node:buffer`            | `Buffer.copyBytesFrom(view, offset, length)` は指定したビューの範囲を要素単位でコピーします。`Buffer.stringLength(bytes, encoding)` はデコード後の UTF-16 コード単位数を返します。`isLatin1(string)` はすべてのコード単位が U+00FF 以下か判定します。 |
+| `node:util`              | トークンと否定形の真偽値オプションに対応した `parseArgs`、`isPartialDeepStrictEqual`、`markPromiseAsHandled`、`debounce`、`throttle`。後者の 2 つはキャンセルや待機中の呼び出しの確認に対応します。                                                   |
+| `node:module`            | 組み込みモジュールの一覧と判定、`Module` のメタデータ、組み込みモジュールの `createRequire().resolve()`、`findPackageJSON`、`SourceMap` の `findEntry()` と `findOrigin()`、strip モードの `stripTypeScriptTypes`。                                   |
+| `node:readline`          | `createInterface`、行イベント、非同期反復、プロンプト、コールバック方式の質問、一時停止と再開、履歴、主なキー入力、ANSI カーソル操作。                                                                                                                |
+| `node:readline/promises` | Promise 方式の質問と、`commit()` と `rollback()` が使える `Readline` のカーソル操作。`readline.promises` からも利用できます。                                                                                                                         |
+
+次の例ではリクエストボディーをストリームで読みながら行数を数えます。Worker 向けのアダプターは Web ストリームと、文字列やバイト列を返す反復可能オブジェクトも受け付けます。
+
+```js
+import { createInterface } from 'node:readline';
+
+export default {
+  async fetch(request) {
+    if (!request.body) return new Response('Missing body', { status: 400 });
+    const lines = createInterface({ input: request.body, crlfDelay: Infinity });
+    let count = 0;
+    for await (const line of lines) count++;
+    return Response.json({ count });
+  },
+};
+```
+
+- Buffer と readline の両モジュールは Node.js 互換性のない Worker でも使えます。追加の静的メソッドを使う場合はモジュールから `Buffer` をインポートしてください。グローバルは書き換えません。実行環境の Buffer とイベント機能を優先し、必要な場合に同梱の実装を使います。文字コード変換と Blob URL の解決は実行環境の対応に依存します。Worker にはシステム端末がないため、端末編集とキー操作の対応は代表的な入力に限られます。
+- `node:util` と `node:module` の追加機能には `nodejs_compat` が必要です。既存の実装を維持し、workerd で呼び出すと例外になる `parseArgs` などを補います。`nodeCompat: false` の場合、この 2 モジュールはバンドラーの解決に委ねます。Upwind で Next.js の Edge ルートをビルドするときは、`nodeCompat: true` の場合に限りこの 2 つのアダプターを有効にします。名前付きインポートを使えば、引数や TypeScript のパーサーなど使わないコードをバンドルから除けます。
+- `createRequire` は読み込みを workerd に委ねます。動的な要求は実行環境のモジュールを参照します。`findPackageJSON` は Worker の仮想ファイルシステム内に存在するファイルや `node_modules` を探索します。バンドル時に各パッケージのマニフェストが自動で配置されることはありません。ソースマップは渡したデータから検索できます。実行環境が読み込んだソースマップの一覧、任意のディスク上のモジュールの読み込み、Node.js のローダーフックは利用できません。
+- 型除去にはプロジェクトで使用している Babel パーサーを使い、除去可能な型注釈の位置を維持します。`enum` やコンストラクターのパラメータープロパティーなど、実行時の変換が必要な構文はエラーになります。構文の解釈や診断は Node.js と異なる場合があります。入力したコードは実行しません。
+
 ### ZIP アーカイブと圧縮
 
 Worker とその依存パッケージで `node:zlib`、`node:zlib/iter`、`node:stream/iter` を利用できます。`node:` を省いた `zlib`、`zlib/iter`、`stream/iter` も対象です。静的な `import`、文字列リテラルによる動的な `import()`、CommonJS の `require()` に対応し、追加のインストールは不要です。
@@ -153,7 +186,7 @@ const message = await text(note.contentIterator({ maxSize: 1024 }));
 #### 実行環境の選択
 
 - ネイティブ zlib が有効な場合は workerd の圧縮処理、ストリーム、Buffer、ファイルシステムを利用し、不足する ZIP、CRC-32C、イテレーターの API を補います。Cloudflare Vite ではビルド時の組み込みモジュール一覧から判定します。一覧に zlib があっても `no_nodejs_zlib` で無効にしている場合は `nodeCompat: false` を指定してください。
-- CLI は作業ディレクトリーに `wrangler.json`、`wrangler.jsonc`、`wrangler.toml` のいずれか 1 つがあれば、トップレベルと各環境の設定を確認します。すべての環境で Node.js 互換性が有効で、互換日付が `2024-09-23` 以降か `nodejs_zlib` が明示されていれば、ネイティブ zlib を選びます。`2026-08-04` 以降は workerd の両方の Node.js 互換モードが既定で有効です。各モードの無効化フラグと `no_nodejs_zlib` も判定に含めます。
+- CLI と `workerd` 条件を指定した esbuild は、作業ディレクトリーに `wrangler.json`、`wrangler.jsonc`、`wrangler.toml` のいずれか 1 つがあれば、トップレベルと各環境の設定を確認します。すべての環境で Node.js 互換性が有効なら、ネイティブの Buffer、イベント、ストリームを使います。zlib は個別に判定し、さらに互換日付が `2024-09-23` 以降か `nodejs_zlib` が明示されていれば、ネイティブ zlib を選びます。`2026-08-04` 以降は workerd の両方の Node.js 互換モードが既定で有効です。各モードの無効化フラグと `no_nodejs_zlib` も判定に含めます。
 - ほかのバンドラーや自動判定できない場合は `nodeCompat: true` でネイティブ実装を選択できます。明示した `nodeCompat` の値が優先されます。Phinbel が Cloudflare の設定を変更することはありません。
 - `nodeCompat: false` の場合や Node.js 互換性を確認できない場合は、Worker 向けに同梱の JavaScript 実装を使います。Upwind では既定で Edge ルートに適用し、通常の Node.js ルートでは組み込み実装を維持します。明示的な外部化、既存の互換実装、プロジェクトのエイリアスを優先します。除外する名前は `exclude: ['node:zlib', 'zlib']` のように個別に指定します。
 - どちらの実装も gzip、DEFLATE（zlib 形式と raw 形式）、形式を自動判別する `unzip`、Brotli、Zstandard で同期 API、コールバック、Transform ストリームを使えます。`crc32`、`crc32c`、`codes`、`constants` も提供します。名前付きインポートを使うと、バンドラーが使わないコーデックを除外できます。

@@ -5,7 +5,7 @@ import { parse as parseJSONC, type ParseError } from 'jsonc-parser';
 import { parse as parseTOML } from 'smol-toml';
 
 function enabled(flags: unknown = [], date: unknown) {
-  if (!Array.isArray(flags) || flags.includes('no_nodejs_zlib')) return false;
+  if (!Array.isArray(flags)) return;
   const value = date instanceof Date ? date.toISOString() : date;
   const valid =
     typeof value === 'string' &&
@@ -18,18 +18,24 @@ function enabled(flags: unknown = [], date: unknown) {
     flags.includes('nodejs_compat') || (byDefault && !flags.includes('no_nodejs_compat'));
   const v2 =
     flags.includes('nodejs_compat_v2') || (byDefault && !flags.includes('no_nodejs_compat_v2'));
+  if (!compat && !v2) return;
   // On older dates even v2 can expose zlib stubs that throw on first use.
-  return (compat || v2) && (flags.includes('nodejs_zlib') || (valid && value >= '2024-09-23'));
+  // Buffer, events and the other built-ins still use the native runtime.
+  return {
+    zlib:
+      !flags.includes('no_nodejs_zlib') &&
+      (flags.includes('nodejs_zlib') || (valid && value >= '2024-09-23')),
+  };
 }
 
 // The CLI builds a single Worker and has no --env selection. Infer a native
 // target only from one local, declarative config whose environments agree.
 // Avoid importing project code or looking in a parent workspace.
-export function wranglerNodeCompat(root: string) {
+export function wranglerTarget(root: string) {
   const files = ['wrangler.json', 'wrangler.jsonc', 'wrangler.toml']
     .map((file) => join(root, file))
     .filter((file) => existsSync(file));
-  if (files.length !== 1) return false;
+  if (files.length !== 1) return;
   const [path] = files;
   try {
     const data = readFileSync(path, 'utf8');
@@ -37,19 +43,21 @@ export function wranglerNodeCompat(root: string) {
     const config = path.endsWith('.toml')
       ? parseTOML(data)
       : parseJSONC(data, errors, { allowTrailingComma: true });
-    if (errors.length || !enabled(config?.compatibility_flags, config?.compatibility_date))
-      return false;
-    return Object.values(config.env ?? {}).every(
-      (env) =>
-        env &&
-        typeof env === 'object' &&
-        enabled(
-          'compatibility_flags' in env ? env.compatibility_flags : config.compatibility_flags,
-          'compatibility_date' in env ? env.compatibility_date : config.compatibility_date,
-        ),
-    );
+    if (errors.length) return;
+    const target = enabled(config?.compatibility_flags, config?.compatibility_date);
+    if (!target) return;
+    for (const env of Object.values(config.env ?? {})) {
+      if (!env || typeof env !== 'object') return;
+      const local = enabled(
+        'compatibility_flags' in env ? env.compatibility_flags : config.compatibility_flags,
+        'compatibility_date' in env ? env.compatibility_date : config.compatibility_date,
+      );
+      if (!local) return;
+      target.zlib &&= local.zlib;
+    }
+    return target;
   } catch {
     // Wrangler is optional. Leave its validation and diagnostics to Wrangler.
-    return false;
+    return;
   }
 }
