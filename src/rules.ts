@@ -4,11 +4,60 @@ function patches(minor: string, first: number, last: number) {
   return Array.from({ length: last - first + 1 }, (_, i) => minor + '.' + (first + i));
 }
 
-// Runtime modules have no package version. With nodejs_compat we only
-// supplement missing APIs and delegate all compression to the host.
-export const runtimeRules = [
+// Runtime modules have no package version. A rule without a portable path
+// requires an existing Node module and only supplements its missing APIs.
+interface RuntimeRule {
+  name: string;
+  sources: string[];
+  host: string;
+  native: string;
+  nativeReason: string;
+  commonjs?: boolean;
+  portable?: string;
+  reason?: string;
+}
+export const runtimeRules: RuntimeRule[] = [
+  {
+    name: 'node:buffer',
+    host: 'node:buffer',
+    commonjs: true,
+    sources: ['node:buffer', 'buffer'],
+    portable: 'adapters/node/buffer.js',
+    native: 'adapters/node/native-buffer.js',
+    reason: 'Use the bundled Buffer with byte copying, string length and Latin-1 checks.',
+    nativeReason: 'Keep native buffers and supply missing byte and string helpers.',
+  },
+  {
+    name: 'node:util',
+    host: 'node:util',
+    commonjs: true,
+    sources: ['node:util', 'util'],
+    native: 'adapters/node/native-util.js',
+    nativeReason:
+      'Keep native utilities and supply argument parsing, comparison and async helpers.',
+  },
+  {
+    name: 'node:module',
+    host: 'node:module',
+    commonjs: true,
+    sources: ['node:module', 'module'],
+    native: 'adapters/node/native-module.js',
+    nativeReason:
+      'Keep the native loader and supplement built-in resolution, package lookup, source maps and type stripping.',
+  },
+  ...['readline', 'readline/promises'].map((id) => ({
+    name: 'node:' + id,
+    host: 'node:events',
+    commonjs: true,
+    sources: ['node:' + id, id],
+    portable: 'adapters/node/' + id.replace('/', '-') + '.js',
+    native: 'adapters/node/native-' + id.replace('/', '-') + '.js',
+    reason: 'Read lines from Worker streams with the bundled event emitter.',
+    nativeReason: 'Use native events for the missing readline interface.',
+  })),
   {
     name: 'node:zlib',
+    host: 'node:zlib',
     sources: ['node:zlib', 'zlib'],
     portable: 'adapters/zlib/index.js',
     native: 'adapters/zlib/native.js',
@@ -17,6 +66,7 @@ export const runtimeRules = [
   },
   {
     name: 'node:zlib/iter',
+    host: 'node:zlib',
     sources: ['node:zlib/iter', 'zlib/iter'],
     portable: 'adapters/zlib/iter-index.js',
     native: 'adapters/zlib/native-iter.js',
@@ -25,6 +75,7 @@ export const runtimeRules = [
   },
   {
     name: 'node:stream/iter',
+    host: 'node:stream',
     sources: ['node:stream/iter', 'stream/iter'],
     portable: 'adapters/zlib/streams-index.js',
     native: 'adapters/zlib/native-streams.js',

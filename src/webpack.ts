@@ -85,7 +85,7 @@ export function webpackHooks(
   return {
     name,
     webpack(compiler) {
-      if (options.nodeCompat === true && options.mode !== 'audit') {
+      if (options.nodeCompat !== false && options.mode !== 'audit') {
         const existing = compiler.options.externals ?? [];
         compiler.options.externals = [
           ...(Array.isArray(existing) ? existing : [existing]),

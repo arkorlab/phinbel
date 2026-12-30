@@ -124,6 +124,39 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 
 Phinbel flags `bcrypt`, `better-sqlite3` and `sharp` for application-specific review. Unknown packages pass through. Check the APIs your Worker uses on a real request.
 
+### Buffer, utilities, modules and readline
+
+Keep the usual Node imports. The CLI and plugins recognize the names below with and without `node:`, including CommonJS calls and literal dynamic imports. No `phinbel add` or project overrides are needed. Each row can be selected independently in `registry.builtins` using its `node:` name.
+
+| Module                   | Worker support                                                                                                                                                                                                  |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `node:buffer`            | `Buffer.copyBytesFrom(view, offset, length)` copies elements from the selected view. `Buffer.stringLength(bytes, encoding)` counts decoded UTF-16 units. `isLatin1(string)` checks for code units up to U+00FF. |
+| `node:util`              | `parseArgs` with tokens and negative boolean flags, `isPartialDeepStrictEqual`, `markPromiseAsHandled`, `debounce` and `throttle`. Both timing helpers support cancellation and expose pending calls.           |
+| `node:module`            | Built-in names and checks, `Module` metadata, `createRequire().resolve()` for built-ins, `findPackageJSON`, `SourceMap.findEntry()` and `findOrigin()`, and `stripTypeScriptTypes` in strip mode.               |
+| `node:readline`          | `createInterface`, line events, async iteration, prompts, callback questions, pause/resume, history, common keypresses and ANSI cursor helpers.                                                                 |
+| `node:readline/promises` | Promise-based questions and `Readline` cursor commands with `commit()` and `rollback()`. Also available as `readline.promises`.                                                                                 |
+
+For example, count lines in a streaming request body. The Worker adapter also accepts Web streams and iterables of strings or byte chunks.
+
+```js
+import { createInterface } from 'node:readline';
+
+export default {
+  async fetch(request) {
+    if (!request.body) return new Response('Missing body', { status: 400 });
+    const lines = createInterface({ input: request.body, crlfDelay: Infinity });
+    let count = 0;
+    for await (const line of lines) count++;
+    return Response.json({ count });
+  },
+};
+```
+
+- Buffer and both readline entries work on plain Workers. Import `Buffer` from the module to use its extra statics. Phinbel leaves globals untouched. It uses host buffers and events when available, with bundled implementations for plain Workers. Transcoding and blob URL lookup depend on runtime support. Workers have no system terminal. Terminal editing and key handling cover common sequences.
+- The utility and module additions require `nodejs_compat`. Phinbel keeps the host implementations and fills gaps such as workerd's throwing `parseArgs` stub. Set `nodeCompat: false` to leave these two modules to the host resolver. Use named imports to omit unused code, especially the argument and TypeScript parsers.
+- `createRequire` delegates loading to workerd. Dynamic requests see the runtime modules. `findPackageJSON` searches real files in the Worker virtual filesystem, including `node_modules` directories present there. Bundling does not add package manifests to that filesystem. Source maps can be queried from a supplied payload. Workers do not provide a registry of loaded maps, arbitrary disk module loading or Node loader hooks.
+- Type stripping uses the project's Babel parser and preserves positions for erasable annotations. The adapter rejects TypeScript constructs that need runtime transforms, including enums and constructor parameter properties. Parsing and diagnostics can differ from Node. Stripping types does not execute code.
+
 ### ZIP and compression
 
 Use `node:zlib`, `node:zlib/iter` and `node:stream/iter` in your Worker or in a dependency. Phinbel also recognizes the bare names `zlib`, `zlib/iter` and `stream/iter`. Static imports, literal dynamic imports and CommonJS calls work without an extra installation.
@@ -241,7 +274,7 @@ pnpm exec phinbel build src/worker.ts -o dist/worker.mjs --strict
 ```
 
 - `check` builds the reachable graph in memory, following replacements, without executing the application. Omit the entry to look for `src/index` or `index` in JS or TS. The JSON report includes findings, one importer trail per finding, warnings and errors. If a build fails without a dependency graph, the CLI can make a second pass in memory to recover the trails. The reported diagnostics come from the original build.
-- `build` uses esbuild to write an ES module. By default it leaves Worker APIs and explicit `node:` imports other than `node:zlib`, `node:zlib/iter` and `node:stream/iter` for the runtime. For bare built-in names such as `events`, it first checks installed shims and browser mappings. It does not deploy, inject Wrangler polyfills or change your compatibility flags.
+- `build` uses esbuild to write an ES module. It leaves Worker APIs and explicit `node:` imports outside the enabled built-in rules for the runtime. For bare built-in names such as `events`, it first checks installed shims and browser mappings. It does not deploy, inject Wrangler polyfills or change your compatibility flags.
 - Both accept `--config path/to/file.ts`, `--json` and `--strict`. The flag `--strict` takes precedence over the configured mode for both commands. Exit codes are 0 for success, 1 for a failed check, build or installation and 2 for invalid arguments or configuration.
 
 Set `nodeCompat: false` for a Worker without Node.js compatibility. The CLI rejects static ES imports of unavailable Node built-ins. A CommonJS `require()` or dynamic `import()` fails only when called, so a dependency can catch the error and load a JavaScript fallback. An unconditional call still fails at runtime.

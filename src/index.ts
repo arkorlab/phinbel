@@ -187,7 +187,7 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
     },
     resolveId: {
       // Cloudflare's Rolldown plugin marks built-ins external in a pre
-      // hook. Run in that phase too so ZIP can augment the native module.
+      // hook. Run in that phase too so we can supplement native modules.
       ...(meta.framework === 'vite' ? { order: 'pre' as const } : {}),
       async handler(source, importer, context) {
         const { resolver, options: settings } = (state ??= initialize());
@@ -233,7 +233,9 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
         const provides = (id: string) =>
           vite?.builtins?.some((name) => (typeof name === 'string' ? name === id : name.test(id)));
         const portable = workerd && !provides(source);
-        const native = settings.nodeCompat ?? !!(workerd && provides('node:zlib'));
+        const native =
+          settings.nodeCompat ??
+          (workerd ? !!provides(runtimeSources.get(source)!.host) : undefined);
         // Cloudflare Vite registers a warning and externalizes the import even
         // on a probe when Node support is off. Its environment already lists the
         // built-ins workerd will provide. Respect native iterator modules if

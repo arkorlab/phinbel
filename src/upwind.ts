@@ -112,7 +112,10 @@ function installTurbopack(
   }
   // Built-ins have no on-disk entry to load. Inspect only candidate importers
   // in Edge routes, and Node routes explicitly targeting a Worker.
-  const runtime = runtimeRules.filter((rule) => registry.builtins?.includes(rule.name));
+  const runtime = runtimeRules.filter(
+    (rule) =>
+      registry.builtins?.includes(rule.name) && (options.nodeCompat !== false || rule.portable),
+  );
   if (runtime.length) {
     const sources = runtime.flatMap((rule) => rule.sources);
     const exclude = sources.filter(
@@ -122,6 +125,11 @@ function installTurbopack(
         config.turbopack?.resolveAlias?.[id] !== undefined,
     );
     if (exclude.length < sources.length) {
+      // Only the shipped built-in names (letters, colons and slashes) enter
+      // this pattern. Exclusions and app aliases cannot add patterns.
+      const enabled = sources.filter((id) => !exclude.includes(id));
+      const quote = /["'`]/.source;
+      const content = new RegExp(quote + '(?:' + enabled.join('|') + ')' + quote);
       const target =
         options.nodeCompat !== undefined ? { not: 'browser' as const } : ('edge-light' as const);
       const settings: Options = {
@@ -132,12 +140,7 @@ function installTurbopack(
       };
       merged['*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}'] ??= {
         condition: {
-          all: [
-            'production',
-            target,
-            { not: { path: '**/node_modules/next/**' } },
-            { content: /["'`](?:node:)?(?:zlib(?:\/iter)?|stream\/iter)["'`]/ },
-          ],
+          all: ['production', target, { not: { path: '**/node_modules/next/**' } }, { content }],
         },
         loaders: [
           {

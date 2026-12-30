@@ -1,15 +1,8 @@
+import { deferred } from '../../deferred.js';
+export { deferred };
+
 export function invalidState(message: string) {
   return Object.assign(new TypeError(message), { code: 'ERR_INVALID_STATE' });
-}
-
-export function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason: unknown) => void;
-  const promise = new Promise<T>((yes, no) => {
-    resolve = yes;
-    reject = no;
-  });
-  return { promise, resolve, reject };
 }
 
 const encode = new TextEncoder();

@@ -165,7 +165,12 @@ test('check distinguishes the safe-buffer fallback from keccak’s global Buffer
     assert.ok(safe[0].replacement.endsWith(join('adapters', 'safe-buffer.cjs')));
     assert.ok(safe[0].trail.some((file) => file.endsWith(join('keccak', 'js.js'))));
     assert.ok(safe[0].importer.endsWith(join('string_decoder', 'lib', 'string_decoder.js')));
-    return findings.filter((row) => row.source !== 'safe-buffer');
+    const builtins = findings.filter((row) => row.version === 'builtin');
+    assert.ok(
+      builtins.length &&
+        builtins.every((row) => row.source === 'buffer' && row.action === 'replace'),
+    );
+    return findings.filter((row) => row.source !== 'safe-buffer' && row.version !== 'builtin');
   };
   assert.deepEqual(check(0), []);
   add('phinbel.json', '{"nodeCompat":false}');
