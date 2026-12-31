@@ -2,6 +2,7 @@ import { dartSass } from './dart-source.js';
 import { standardFonts, svgFonts } from './document-source.js';
 import { esbuildWasm } from './esbuild-source.js';
 import { instrumentationRules, instrumentationSource } from './instrumentation-source.js';
+import { kuromojin } from './japanese-source.js';
 import { moduleRules, moduleSource } from './modules-source.js';
 import { napiRules, napiSource } from './napi-source.js';
 import { optionalRules, optionalSource } from './optional-source.js';
@@ -15,6 +16,48 @@ import { watchRules, watchSource } from './watch-source.js';
 
 type Row = [string, string | string[], string | string[], string, boolean?];
 const files: Row[] = [
+  [
+    'lindera',
+    '7.5.0',
+    'index.js',
+    'Run Unicode normalization and mapping CharacterFilters with original UTF-8 byte offsets. Native analyzers are unavailable.',
+    true,
+  ],
+  [
+    'tokenizers',
+    '1.0.1',
+    'index.js',
+    'Use the Hugging Face JS tokenizer with local tokenizer.json 1.0 models.',
+    true,
+  ],
+  [
+    '@huggingface/transformers',
+    '4.4.0',
+    'dist/transformers.web.js',
+    'Initialize the default random stream and cache file randomness during use, inside a request.',
+    true,
+  ],
+  [
+    'kuromojin',
+    '3.1.0',
+    ['lib/analyzer/loader/platform.js', 'lib/kuromojin.js'],
+    'Link the compact IPADIC dictionary and isolate all input text and token caches.',
+    true,
+  ],
+  [
+    'kuromoji',
+    '0.1.2',
+    'src/TokenizerBuilder.js',
+    'Tokenize against the matching compact IPADIC dictionary through kuromojin without XMLHttpRequest.',
+    true,
+  ],
+  [
+    'kuroshiro-analyzer-kuromoji',
+    '1.1.0',
+    ['lib/index.js', 'src/index.js'],
+    'Resolve the default dictionary from the bundled tokenizer without a runtime package lookup.',
+    true,
+  ],
   [
     'sass',
     '2.3.0',
@@ -887,6 +930,56 @@ export function packageSource(
   const assets = packageAssets(file, entry, track);
   const bundled = '/bundle/node_modules/' + name + '/' + entry;
   switch (name) {
+    case 'lindera':
+      return code.includes('module.exports.CharacterFilter = nativeBinding.CharacterFilter')
+        ? 'module.exports = require(' + adapterRequest(file, 'nlp/filters.js') + ');'
+        : code;
+    case 'tokenizers':
+      return code.includes('module.exports.Tokenizer = nativeBinding.Tokenizer')
+        ? 'module.exports = require(' + adapterRequest(file, 'nlp/tokenizers.js') + ');'
+        : code;
+    case '@huggingface/transformers': {
+      if (
+        !code.includes('var _default = new Random();') ||
+        !code.includes('var rng = new Random();')
+      )
+        return code;
+      return code
+        .replace('var _default = new Random();', 'var _default;')
+        .replace(
+          /_default\.(seed|random|gauss|shuffle|choices)\.bind\(_default\)/g,
+          '(...args)=>(_default??=new Random()).$1(...args)',
+        )
+        .replace('var rng = new Random();', 'var rng;')
+        .replace('rng._int32()', '(rng??=new Random())._int32()');
+    }
+    case 'kuromojin':
+      return kuromojin(entry, code, assets);
+    case 'kuromoji': {
+      const start = code.indexOf('var loader = new DictionaryLoader(this.dic_path);');
+      const end = code.indexOf('\n};', start);
+      if (
+        start < 0 ||
+        end <= start ||
+        !code.includes('TokenizerBuilder.prototype.build = function')
+      )
+        return code;
+      return (
+        code
+          .slice(0, start)
+          .replace('var DictionaryLoader = require("./loader/NodeDictionaryLoader");', '')
+          .replace('var Tokenizer = require("./Tokenizer");', '') +
+        'require(' +
+        adapterRequest(file, 'nlp/tokenizer.cjs') +
+        ')(this.dic_path,callback);' +
+        code.slice(end)
+      );
+    }
+    case 'kuroshiro-analyzer-kuromoji':
+      return code.replace(
+        'require.resolve("kuromoji").replace(/src(?!.*src).*/, "dict/")',
+        '"node_modules/kuromoji/dict/"',
+      );
     case 'sass':
       return dartSass(code);
     case 'sass-embedded':

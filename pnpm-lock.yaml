@@ -193,6 +193,9 @@ importers:
       '@esm.sh/oxide-wasm':
         specifier: 0.2.0
         version: 0.2.0
+      '@huggingface/tokenizers':
+        specifier: 0.3.0
+        version: 0.3.0
       '@jridgewell/remapping':
         specifier: 2.3.5
         version: 2.3.5
@@ -268,6 +271,9 @@ importers:
       jsonc-parser:
         specifier: 3.3.1
         version: 3.3.1
+      kuromojin:
+        specifier: 3.1.0
+        version: 3.1.0
       lightningcss-wasm:
         specifier: 1.33.0
         version: 1.33.0
@@ -740,6 +746,15 @@ importers:
       konva:
         specifier: 10.14.0
         version: 10.14.0(@napi-rs/canvas@1.2.1)(canvas@3.2.5)(skia-canvas@4.0.2(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2))
+      kuromoji:
+        specifier: 0.1.2
+        version: 0.1.2
+      kuroshiro:
+        specifier: 1.2.1
+        version: 1.2.1
+      kuroshiro-analyzer-kuromoji:
+        specifier: 1.1.0
+        version: 1.1.0
       later:
         specifier: 1.2.0
         version: 1.2.0
@@ -761,6 +776,9 @@ importers:
       lightningcss:
         specifier: 1.33.0
         version: 1.33.0
+      lindera:
+        specifier: 7.5.0
+        version: 7.5.0
       liquid-node:
         specifier: 3.0.1
         version: 3.0.1
@@ -1043,6 +1061,9 @@ importers:
       tinypool:
         specifier: 2.2.0
         version: 2.2.0
+      tokenizers:
+        specifier: 1.0.1
+        version: 1.0.1
       ts-json-schema-generator:
         specifier: 3.0.0
         version: 3.0.0
@@ -2339,6 +2360,9 @@ packages:
     engines: {node: '>=22.12.0'}
     peerDependencies:
       hono: ^4 || ^5.0.0-0
+
+  '@huggingface/tokenizers@0.3.0':
+    resolution: {integrity: sha512-QcDF5ptcpX7hy2UBY2cMfNXnixwlvnIfEb8KQQU+UrrpPJZ9DCCuD5aBYfhrAQB0Q/IL7R3aOOXKoCWEUUJkUA==}
 
   '@img/colour@1.1.0':
     resolution: {integrity: sha512-Td76q7j57o/tLVdgS746cYARfSyxk8iEfRxewL9h4OMzYhbW4TAcppl0mT4eyqXddh6L/jwoM75mo7ixa/pCeQ==}
@@ -6924,6 +6948,9 @@ packages:
   async-worker@2.0.2:
     resolution: {integrity: sha512-ycF/0HC2eP9L14Hd5qU8xAW8sx0cKTRetWs5DfCedP91Jz8FmZD/FRb+7giwJwWDPH9euEIKDN+MpJchAK/0/Q==}
 
+  async@2.6.4:
+    resolution: {integrity: sha512-mzo5dfJYwAn29PeiJ0zvwTo04zj8HDJj0Mn8TD7sno7q12prdbnasKJHhkm2c1LgrhlJ0teaea8860oxi51mGA==}
+
   asynckit@0.4.0:
     resolution: {integrity: sha512-Oei9OH4tRh0YqU3GxhX79dM/mwVgvbZJaSNaRk+bshkj0S5cfHcgYakreBjrHwatXKbz+IoIdYLxrKim2MjW0Q==}
 
@@ -7843,6 +7870,9 @@ packages:
 
   double-ended-queue@2.1.0-0:
     resolution: {integrity: sha512-+BNfZ+deCo8hMNpDqDnvT+c0XpJ5cUa6mqYq89bho2Ifze4URTqRkcwR399hWoTrTkbZ/XJYDgP6rc7pRgffEQ==}
+
+  doublearray@0.0.2:
+    resolution: {integrity: sha512-aw55FtZzT6AmiamEj2kvmR6BuFqvYgKZUkfQ7teqVRNqD5UE0rw8IeW/3gieHNKQ5sPuDKlljWEn4bzv5+1bHw==}
 
   dtrace-provider@0.8.8:
     resolution: {integrity: sha512-b7Z7cNtHPhH9EJhNNbbeqTcXB8LGFFZhq1PGgEvpeHlzd36bhbdTWoE/Ba/YguqpBSlAPKnARWhVlhunCMwfxg==}
@@ -9083,6 +9113,19 @@ packages:
       skia-canvas:
         optional: true
 
+  kuromoji@0.1.2:
+    resolution: {integrity: sha512-V0dUf+C2LpcPEXhoHLMAop/bOht16Dyr+mDiIE39yX3vqau7p80De/koFqpiTcL1zzdZlc3xuHZ8u5gjYRfFaQ==}
+
+  kuromojin@3.1.0:
+    resolution: {integrity: sha512-czp55A9IINhX8uGjD5zE9IKr+/oy4q8mUtUQi/xUkUkE93ER3COB92PONzX0CHiY4mrzjyuPeTg2swn7mUWEkg==}
+
+  kuroshiro-analyzer-kuromoji@1.1.0:
+    resolution: {integrity: sha512-BSJFhpsQdPwfFLfjKxfLA9iL+/PC6LCR9vgwgb5Jc7jZwk9ilX8SAV6CwhAQZY611tiuhbB52ONYKDO8hgY1bA==}
+
+  kuroshiro@1.2.1:
+    resolution: {integrity: sha512-2DgCSINzhAhPrWQ3QpgkQPic5PZ003rI1ksLMqG2O6CSPpQJrXmUin9sZpgJb3a+C7alMr8G9wZmZjzMQ2MmRg==}
+    engines: {node: '>=6.5.0'}
+
   later@1.2.0:
     resolution: {integrity: sha512-Gi4c6JariwTigfAQLFCyWKKtyY5yzMZOdJdUH9Ori4FqQxQYDREvDRTu5N+jBM7hcnyEDMeYjhmRUTwLIjEMqA==}
     deprecated: Please upgrade to the maintained and new drop-in replacement @breejs/later at https://github.com/breejs/later 🚀 Thanks and happy hacking! 🚀  @niftylettuce
@@ -9267,6 +9310,48 @@ packages:
   lilconfig@3.1.5:
     resolution: {integrity: sha512-aRAOI9Ia43ygL4o1EOmC/sc/0OFxrm7qcQngiIyWaqVnSnz932ybJ07zyCcgMNGSDP8Yxaf88Xj1zHEXmvQ4SA==}
     engines: {node: '>=14'}
+
+  lindera-darwin-arm64@7.5.0:
+    resolution: {integrity: sha512-ymc7x7GSagJizLTgscwLKtK7FSj+w1Cs+YSPGGeOIQPUTVuCXgVHBb3pA8Ui2A7zl7No1x/XzgCH1RQVcPUCig==}
+    engines: {node: ^22.13.0 || >= 23.5.0}
+    cpu: [arm64]
+    os: [darwin]
+
+  lindera-darwin-x64@7.5.0:
+    resolution: {integrity: sha512-dPK//5FnY4ZlAwS9+/wzarZ44oB2gjlp9jSJvsW1vOC3A9eoOY5temSkkZdqn3GSBAfFW9Pi+zmvi+ZBIZOmLQ==}
+    engines: {node: ^22.13.0 || >= 23.5.0}
+    cpu: [x64]
+    os: [darwin]
+
+  lindera-linux-arm64-gnu@7.5.0:
+    resolution: {integrity: sha512-wNRAv8CKZiE8FZEV0dB7CZtQEFA2JGoq8PmicQo5ewJyA7PwypU4BJiakYVCWuTJQYUn/SBqLZs0xOrdWSUcfA==}
+    engines: {node: ^22.13.0 || >= 23.5.0}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
+  lindera-linux-x64-gnu@7.5.0:
+    resolution: {integrity: sha512-/z1OlByIzr8t1VguKxYiQbvV92V0fptHNKN8DljRFe28Eo0QifymD2l0WKL2sibp9gED6m4iwe/RNZi5wnamuA==}
+    engines: {node: ^22.13.0 || >= 23.5.0}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+  lindera-win32-arm64-msvc@7.5.0:
+    resolution: {integrity: sha512-Eldn0AvB2kGWHJnO+CAPh9EFv9k02G5Y+0f6yi2B+31QEYr0fcEuzMg4hqKxOojn4G7xJmXhnAnR65g8f/3UlA==}
+    engines: {node: ^22.13.0 || >= 23.5.0}
+    cpu: [arm64]
+    os: [win32]
+
+  lindera-win32-x64-msvc@7.5.0:
+    resolution: {integrity: sha512-cIbsqP9nIf2tFvuA3udwhIlhRkNeQyaZrBC5okNGAs2wLRD5ijAOEDEhn1H1C8NuVmEkpMPsH5jXOrWOqMdnFQ==}
+    engines: {node: ^22.13.0 || >= 23.5.0}
+    cpu: [x64]
+    os: [win32]
+
+  lindera@7.5.0:
+    resolution: {integrity: sha512-OlD0vYoZvtANW3MHzjODjJ7woJX0lVQtoIjQaMSQeMbdF63JOJfQJ41I6OdVAuTim8sXyr99LSu+kBj9ZAyRTQ==}
+    engines: {node: ^22.13.0 || >= 23.5.0}
 
   linebreak@1.1.0:
     resolution: {integrity: sha512-MHp03UImeVhB7XZtjd0E4n6+3xr5Dq/9xI/5FptGk5FrbDR3zagPa2DS6U8ks/3HjbKWG9Q1M2ufOzxV2qLYSQ==}
@@ -11917,6 +12002,10 @@ packages:
     resolution: {integrity: sha512-NKp83p861xYP2DLeZ64ZLr2sAge8ihIGMyt6f1Z5StZO52URrNN094/jATTFRWxJ/sIHnV2hhfitEZ83kgHYdA==}
     engines: {node: '>=14.16'}
 
+  tokenizers@1.0.1:
+    resolution: {integrity: sha512-9+B7tj16L3wfs8KY3jse11BZZH/H9Hkwc6CKRaK0Z7GI+z2wGff8Ff2z/+32hhaWK6T9caLhx/C9H2HG4ysC1g==}
+    engines: {node: '>= 22'}
+
   toposort-class@1.0.1:
     resolution: {integrity: sha512-OsLcGGbYF3rMjPUf8oKktyvCiUxSbqMMS39m33MAjLTC1DVIH6x3WSt63/M77ihI09+Sdfk1AXvfhCEeUmC7mg==}
 
@@ -12710,6 +12799,9 @@ packages:
 
   zlib-sync@0.1.10:
     resolution: {integrity: sha512-t7/pYg5tLBznL1RuhmbAt8rNp5tbhr+TSrJFnMkRtrGIaPJZ6Dc0uR4u3OoQI2d6cGlVI62E3Gy6gwkxyIqr/w==}
+
+  zlibjs@0.3.1:
+    resolution: {integrity: sha512-+J9RrgTKOmlxFSDHo0pI1xM6BLVUv+o0ZT9ANtCxGkjIVCCUdx9alUF8Gm+dGLKbkkkidWIHFDZHDMpfITt4+w==}
 
   zod@4.6.6:
     resolution: {integrity: sha512-4UmzQUF5fxvfcYHlbjBmejU+w+hbDnWFx4aS8kBx7nPBHcO2SqPbpAG8snbdg+Xse4pRefR98hgjFgIMCI/UhA==}
@@ -13655,6 +13747,8 @@ snapshots:
   '@hono/node-server@2.2.0(hono@5.0.6)':
     dependencies:
       hono: 5.0.6
+
+  '@huggingface/tokenizers@0.3.0': {}
 
   '@img/colour@1.1.0': {}
 
@@ -17104,6 +17198,10 @@ snapshots:
       anyworker: 1.2.1
       eev: 0.1.5
 
+  async@2.6.4:
+    dependencies:
+      lodash: 4.18.1
+
   asynckit@0.4.0: {}
 
   atob@2.1.2: {}
@@ -18050,6 +18148,8 @@ snapshots:
   dottie@2.0.7: {}
 
   double-ended-queue@2.1.0-0: {}
+
+  doublearray@0.0.2: {}
 
   dtrace-provider@0.8.8:
     dependencies:
@@ -19444,6 +19544,22 @@ snapshots:
       canvas: 3.2.5
       skia-canvas: 4.0.2(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)
 
+  kuromoji@0.1.2:
+    dependencies:
+      async: 2.6.4
+      doublearray: 0.0.2
+      zlibjs: 0.3.1
+
+  kuromojin@3.1.0: {}
+
+  kuroshiro-analyzer-kuromoji@1.1.0:
+    dependencies:
+      kuromoji: 0.1.2
+
+  kuroshiro@1.2.1:
+    dependencies:
+      '@babel/runtime': 7.29.20
+
   later@1.2.0: {}
 
   layerr@3.0.0: {}
@@ -19624,6 +19740,33 @@ snapshots:
       lightningcss-win32-x64-msvc: 1.33.0
 
   lilconfig@3.1.5: {}
+
+  lindera-darwin-arm64@7.5.0:
+    optional: true
+
+  lindera-darwin-x64@7.5.0:
+    optional: true
+
+  lindera-linux-arm64-gnu@7.5.0:
+    optional: true
+
+  lindera-linux-x64-gnu@7.5.0:
+    optional: true
+
+  lindera-win32-arm64-msvc@7.5.0:
+    optional: true
+
+  lindera-win32-x64-msvc@7.5.0:
+    optional: true
+
+  lindera@7.5.0:
+    optionalDependencies:
+      lindera-darwin-arm64: 7.5.0
+      lindera-darwin-x64: 7.5.0
+      lindera-linux-arm64-gnu: 7.5.0
+      lindera-linux-x64-gnu: 7.5.0
+      lindera-win32-arm64-msvc: 7.5.0
+      lindera-win32-x64-msvc: 7.5.0
 
   linebreak@1.1.0:
     dependencies:
@@ -22685,6 +22828,8 @@ snapshots:
       '@tokenizer/token': 1.0.0
       ieee754: 1.2.1
 
+  tokenizers@1.0.1: {}
+
   toposort-class@1.0.1: {}
 
   toposort@2.0.2: {}
@@ -23510,6 +23655,8 @@ snapshots:
   zlib-sync@0.1.10:
     dependencies:
       nan: 2.30.0
+
+  zlibjs@0.3.1: {}
 
   zod@4.6.6: {}
 
