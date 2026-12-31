@@ -1,11 +1,12 @@
 import { standardFonts, svgFonts } from './document-source.js';
 import { esbuildWasm } from './esbuild-source.js';
+import { instrumentationRules, instrumentationSource } from './instrumentation-source.js';
 import { moduleRules, moduleSource } from './modules-source.js';
 import { napiRules, napiSource } from './napi-source.js';
 import { optionalRules, optionalSource } from './optional-source.js';
 import { adapterRequest, packageAssets } from './package-assets.js';
 import { pdfReader, pdfWorker, pdfFiles } from './pdf-source.js';
-import { templates } from './swagger-source.js';
+import { swaggerPath, templates } from './swagger-source.js';
 import { taskRules, taskSource } from './task-source.js';
 import { declarations } from './typescript-source.js';
 import { wasmRules, wasmSource } from './wasm-source.js';
@@ -13,6 +14,68 @@ import { watchRules, watchSource } from './watch-source.js';
 
 type Row = [string, string | string[], string | string[], string, boolean?];
 const files: Row[] = [
+  [
+    'sqlite3',
+    '5.1.7',
+    'lib/sqlite3.js',
+    'Run the sqlite3 callback API on request-local SQLite databases. Connections cannot be cached across requests.',
+    true,
+  ],
+  [
+    '@mapbox/mbtiles',
+    '0.12.1',
+    'lib/mbtiles.js',
+    'Bundle the tile schema from the matched MBTiles installation.',
+    true,
+  ],
+  [
+    'iconv-lite',
+    '0.4.25',
+    'lib/index.js',
+    'Use the installed stream codecs even when their browser mapping is disabled.',
+    true,
+  ],
+  [
+    'dtrace-provider',
+    '0.8.8',
+    'dtrace-provider.js',
+    'Use the built-in optional DTrace fallback without probing native addons.',
+    true,
+  ],
+  [
+    'later',
+    '1.2.0',
+    'index.js',
+    'Load the published scheduler without instrumented test files or global assignments.',
+  ],
+  [
+    'swagger-ui-dist',
+    '5.36.0',
+    'absolute-path.js',
+    'Materialize the shipped Swagger UI static assets on the request filesystem.',
+    true,
+  ],
+  [
+    'swagger-ui-express',
+    '5.0.1',
+    'index.js',
+    'Defer static assets until Express serves a request.',
+    true,
+  ],
+  [
+    'typeorm',
+    '1.1.4',
+    'browser/index.js',
+    'Use the installed server-side TypeORM implementations for Node database drivers.',
+    true,
+  ],
+  [
+    'app-root-path',
+    '3.1.0',
+    'browser-shim.js',
+    'Derive the application root from the Workers bundle when require.main is missing.',
+    true,
+  ],
   [
     'swagger-typescript-api',
     '13.15.0',
@@ -676,6 +739,7 @@ const files: Row[] = [
   ],
 ];
 export const packageRules = [
+  ...instrumentationRules,
   ...taskRules,
   ...watchRules,
   ...napiRules,
@@ -699,6 +763,12 @@ export function packageSource(
   code: string,
   track?: (file: string) => void,
 ) {
+  if (
+    instrumentationRules.some(
+      (r) => r.name === name && r.versions.includes(version) && r.entries.includes(entry),
+    )
+  )
+    return instrumentationSource(name, code);
   const task = taskRules.find(
     (r) => r.name === name && r.versions.includes(version) && r.entries.includes(entry),
   );
@@ -728,6 +798,70 @@ export function packageSource(
   const assets = packageAssets(file, entry, track);
   const bundled = '/bundle/node_modules/' + name + '/' + entry;
   switch (name) {
+    case 'sqlite3': {
+      const start = code.indexOf('sqlite3.cached = {');
+      const end = code.indexOf('const Database = sqlite3.Database;');
+      const binding = "require('./sqlite3-binding.js')";
+      if (start < 0 || end <= start || !code.includes(binding)) return code;
+      const head = code
+        .slice(0, start)
+        .replace(binding, () => 'require(' + adapterRequest(file, 'sqlite/async.cjs') + ')');
+      return (
+        head +
+        'sqlite3.cached={Database:function(...args){return new Database(...args);}};\n' +
+        code.slice(end)
+      );
+    }
+    case '@mapbox/mbtiles':
+      return code.replace("fs.readFileSync(path.join(__dirname, './schema.sql'), 'utf8')", () =>
+        assets.text('lib/schema.sql'),
+      );
+    case 'iconv-lite': {
+      if (
+        !code.includes('require("./streams")(iconv);') ||
+        !code.includes('require("./extend-node")(iconv);')
+      )
+        return code;
+      for (const name of ['streams', 'extend-node']) {
+        const text = assets.read('lib/' + name + '.js').toString('utf8');
+        if (!text.includes('module.exports = function')) return code;
+        code = code.replace(
+          'require("./' + name + '")(iconv);',
+          () => '(function(module){\n' + text + '\nreturn module.exports;})({})(iconv);',
+        );
+      }
+      return code;
+    }
+    case 'dtrace-provider': {
+      const start = code.indexOf("var builds = ['Release', 'default', 'Debug'];");
+      const end = code.indexOf('if (!DTraceProvider) {');
+      if (start < 0 || end <= start || !code.includes('DTraceProvider = DTraceProviderStub;'))
+        return code;
+      return (
+        code.slice(0, start) +
+        'var err = new Error("DTrace probes require a native DTrace provider");\n' +
+        code.slice(end)
+      );
+    }
+    case 'later':
+      if (!code.includes('require(process.env[\'LATER_COV\'] ? "./later-cov" : "./later");'))
+        return code;
+      return assets
+        .read('later.js')
+        .toString('utf8')
+        .replace(/^later = function/, 'module.exports = function');
+    case 'swagger-ui-dist':
+      return swaggerPath(code, assets);
+    case 'swagger-ui-express':
+      return code.replace(
+        'return express.static(getAbsoluteSwaggerFsPath(), opts)',
+        'return (req,res,next)=>express.static(getAbsoluteSwaggerFsPath(),opts)(req,res,next)',
+      );
+    case 'typeorm':
+      if (!code.includes('require("./data-source/DataSource")')) return code;
+      return code.replaceAll('require("./', 'require("../');
+    case 'app-root-path':
+      return code.replace("require('path').dirname(require.main.filename)", '"/bundle"');
     case 'swagger-typescript-api':
       return templates(code, entry, assets);
     case 'ts-json-schema-generator':

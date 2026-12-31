@@ -55,3 +55,37 @@ export function templates(code: string, entry: string, assets: ReturnType<typeof
     map
   );
 }
+
+// These are the static files referenced by the two HTML entrypoints and the
+// Express middleware. Do not include .map files or any user paths.
+export function swaggerPath(code: string, assets: ReturnType<typeof packageAssets>) {
+  if (!code.includes('return require("path").resolve(__dirname)')) return code;
+  const names = [
+    'index.html',
+    'index.css',
+    'swagger-ui.css',
+    'swagger-initializer.js',
+    'swagger-ui-bundle.js',
+    'swagger-ui-standalone-preset.js',
+    'swagger-ui-bundle.js.LICENSE.txt',
+    'swagger-ui-standalone-preset.js.LICENSE.txt',
+    'oauth2-redirect.html',
+    'oauth2-redirect.js',
+    'favicon-16x16.png',
+    'favicon-32x32.png',
+    'NOTICE',
+    'LICENSE',
+  ];
+  const files = names.map(
+    (name) => JSON.stringify(name) + ':' + assets.bytes(name, 3 * 1024 * 1024),
+  );
+  return (
+    'module.exports=function getAbsoluteFSPath(){' +
+    'const fs=require("node:fs"),dir=fs.mkdtempSync("/tmp/swagger-ui-");' +
+    'const files={' +
+    files.join(',') +
+    '};' +
+    'for(const [name,data] of Object.entries(files))fs.writeFileSync(dir+"/"+name,new Uint8Array(data));' +
+    'return dir;};'
+  );
+}

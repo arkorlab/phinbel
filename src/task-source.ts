@@ -57,6 +57,7 @@ export function taskSource(rule: (typeof taskRules)[number], file: string, code:
   const path = (id: string) => adapterRequest(file, 'tasks/' + id + '.js');
   switch (rule.name) {
     case 'paralleljs':
+      if (code.includes('const _supports = false;')) return code;
       // The upstream implementation already has a single-threaded path.
       return code
         .replace(/const isNode = .+;/, 'const isNode = false;')

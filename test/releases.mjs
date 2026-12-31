@@ -15,6 +15,8 @@ import { extract } from 'tar';
 import { packageRules } from '../dist/package-source.js';
 import { request } from './workerd.mjs';
 import './server-entries.test.mjs';
+import './server-packages.test.mjs';
+import './metrics.test.mjs';
 import './worker-files.test.mjs';
 import './watch.test.mjs';
 import './level.test.mjs';
