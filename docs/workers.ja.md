@@ -1,0 +1,84 @@
+# Workers 向けの対応範囲と制約
+
+[English](workers.md) · [インストール](../README.ja.md#試す) · [ルールの切り替え](../README.ja.md#compatibility-registry-の切り替え)
+
+Phinbel は Worker のビルド時に、**インストール済みのバージョンと実際に選択されたファイル** を照合します。ファイル自体は書き換えません。間接依存だけが変わることもあります。`phinbel check --json` で適用理由と依存経路を確認できます。ビルドが成功しても、使いたい API が実行できるかは別途確認してください。
+
+## 一つの操作を試す
+
+ソースから作成した Phinbel とアプリの依存パッケージをインストールします。たとえば `better-sqlite3@13.2.0` を使う場合は、次の内容を `src/worker.mjs` に保存します。
+
+```js
+import Database from 'better-sqlite3';
+
+export default {
+  fetch(request) {
+    const db = new Database(':memory:');
+    try {
+      const input = new URL(request.url).searchParams.get('name') ?? 'Worker';
+      const row = db.prepare('select upper(?) as name').get(input);
+      return Response.json(row);
+    } finally {
+      db.close();
+    }
+  },
+};
+```
+
+出力先には空のディレクトリーを使ってください。以下の `wrangler.jsonc` は CLI が生成するエントリーと、同じディレクトリーに出力される Wasm を読み込みます。検証に使った互換性日付 `2026-12-17` は Node.js 互換機能が既定で有効です。古い日付では `nodejs_compat` の指定や組み込み API ごとの対応が必要になる場合があります。Phinbel は実行時のフラグを変更しません。
+
+```json
+{
+  "name": "phinbel-worker",
+  "main": "compiled/worker.mjs",
+  "compatibility_date": "2026-12-17",
+  "no_bundle": true,
+  "find_additional_modules": true,
+  "rules": [{ "type": "CompiledWasm", "globs": ["**/*.wasm"], "fallthrough": true }]
+}
+```
+
+```sh
+pnpm exec phinbel check src/worker.mjs --strict --json
+pnpm exec phinbel build src/worker.mjs -o compiled/worker.mjs --strict
+pnpm exec wrangler deploy --dry-run --outdir .worker-check
+pnpm exec wrangler dev --local
+```
+
+`/?name=cloud` にアクセスすると `{"name":"CLOUD"}` が返ります。ドライランでは公開せずに配布ファイルを確認できます。古いモジュールが混入しないよう、`compiled/` には今回のビルド結果だけを置きます。
+
+## 実行できる操作の例
+
+同じライブラリーでも、ここに挙げた範囲を超える API には Node.js や OS 固有の機能が必要な場合があります。利用するバージョン、引数、戻り値を個別に確認してください。
+
+| 分野                 | 対応する操作と制約                                                                                                                                                                                                                                                                                                                                             |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 動的コード生成       | 対象のスキーマ検証、シリアライズ、構文解析、テンプレート処理には JavaScript インタープリターを使います。信頼できるスキーマ、テンプレート、ヘルパー、生成コードだけを渡してください。グローバルの `eval` や `Function` は変更しません。                                                                                                                         |
+| 読み込みとビルド     | 対象のローダーは Worker のファイルシステムで依存先を解決します。明示的なローダー登録は現在の処理内で有効です。esbuild、SWC、Lightning CSS、RE2、Rollup、Tree-sitter は組み込んだエンジンで対象の変換を行います。TypeScript 7 の単一ファイル処理には同梱の TypeScript 6 JavaScript 版を使います。常駐サーバーは起動しません。                                   |
+| SQL                  | `better-sqlite3`、`sqlite3`、libSQL のローカル操作では、メモリー上または一時ファイルの SQLite を使います。パラメーター、コールバック、トランザクションは対応メソッドを確認してください。ネイティブ拡張、暗号化データベース、レプリケーションには対応しません。Prisma Client はビルド前に生成します。                                                           |
+| その他のデータベース | PGlite は PostgreSQL の Wasm 版を使い、初期バッファーを縮小して拡張を同梱します。DuckDB は同期 Wasm エンジンを使用します。Node 向けアダプターは基本型の Arrow 列とパラメーター付きクエリーを扱います。Level と LMDB は独自スナップショットを使う一時ストアで、ネイティブ形式の既存ファイルは開けません。Polars は基本型の列の即時処理と集計に対応します。      |
+| ファイル             | `/bundle` は読み取り専用、`/tmp` はリクエストごとの一時領域です。監視にはポーリングを使い、処理後に閉じます。`fs-ext` を直接読み込むモジュールから開いた、パスが変わらないファイルの `flock` に対応します。同一処理内で共有・排他ロックを調整し、同期処理の競合には `EAGAIN` を返します。リクエストをまたぐロック、`fcntl`、`seek`、`statVFS` は扱えません。   |
+| 画像・文書           | `sharp` は PNG、JPEG、画素バッファーのリサイズ、切り抜き、アルファ、グレースケールなどに対応します。Canvas と resvg は CPU 描画、PDFium はテキスト抽出とページの画像化に使います。Office、Parquet、SVG、HTML、XML は一部の読み書きや整形に対応します。出力は libvips、ImageMagick、Poppler、ネイティブ XML 処理系と異なる場合があります。                      |
+| 言語・機械学習       | 日本語の分かち書きは軽量版 IPADIC を使います。Tesseract は Wasm と英語データ、または手元の学習データを使います。ONNX と TensorFlow.js は CPU 実行です。モデル、中間データ、入力を含めたメモリー使用量を確認してください。GPU、独自のネイティブ演算子、外部 OCR サービスは使いません。                                                                          |
+| アーカイブ・メディア | 対象のラッパーから 7-Zip、FFmpeg、FFprobe を Worker 内で実行します。入出力をメモリーに保持する場合があります。インストーラーの戻り値は対応ラッパー内のコマンドを識別します。任意の実行ファイル、シェルパイプ、常駐プロセスは使えません。再配布前に各エンジンのライセンスを確認してください。                                                                   |
+| サーバー             | サーバーのテスト用クライアントは Worker のローカル HTTP ブリッジを使います。`@grpc/grpc-js` 1.14.7 は TLS なしのループバックにバインドし、バイナリー形式の gRPC-Web で元のハンドラー、シリアライザー、インターセプターを動かします。クライアントの送信データは書き込み終了まで保持されます。同時双方向通信、TCP 待ち受け、TLS、HTTP/2 サーバーは提供しません。 |
+| パスワード処理・圧縮 | 対象の bcrypt、Argon2 はライブラリーの形式を維持しながら JavaScript で処理します。圧縮には JavaScript または Wasm を使います。入力サイズや計算コストが Worker の制限に収まるかを確認してください。                                                                                                                                                             |
+
+### タスク、コマンド、コールバック
+
+- プールやスレッドを使うパッケージは **同じ isolate 内** で協調的にタスクを実行します。CPU の並列化や権限の分離はありません。CLI はエントリーで静的に記述された対象のジョブファイルを取り込めます。動的に計算される任意の読み込み先は解決できません。リクエストを終える前に処理を完了するか閉じてください。
+- 対象のコマンド実行ラッパーでは、信頼できる同期スクリプト、`node --version`、`-e`、`-p`、`-c`、ローカルファイル、標準入力を扱えます。`which('node')` が返すことのある `phinbel:/bin/node` はラッパー専用の仮想識別子です。引数、環境変数、出力は呼び出しごとに分かれます。プロセスの隔離、シェル展開、非同期スクリプト、OS の PID は提供しません。`node:child_process` を直接読み込むコードは変更しません。
+- Git は isomorphic-git を使い、ローカルリポジトリーの一部の操作に対応します。バージョン確認ではこの実装の版を返します。ホストの Git、SSH エージェント、システム設定、リモート用ヘルパーは使えません。
+- `deasync` 0.1.33 は同期で完了するエラーファーストコールバックを扱えます。CLI のエントリー内では、ラッパーのすべての呼び出しを直接追跡できる場合と `deasync.sleep(ms)` に限り、**既存の async 関数** を中断して完了を待てます。待機中にほかの処理も進みます。同期関数や同期・非同期で共有するラッパーではタイマーや I/O を同期的に待てません。ブロックが必要なときは `ENOTSUP` を返します。
+
+### 取得できない指標
+
+Workers はホストの CPU カウンター、物理メモリー量、プロセス一覧を公開しません。`pidusage` は非対応として報告し、厳格モードで検査を止めます。`os-utils` と `systeminformation` は取得できない CPU またはメモリーの照会にエラーを返します。`node-os-utils` は失敗を示すモニター結果を返します。isolate のメモリー上限をホストの実測値には使いません。`@sentry/profiling-node` はサンプリング無効の初期化に対応し、CPU 計測を有効にすると `ENOTSUP` を返します。
+
+## バンドルと検証
+
+CLI は ES モジュールと必要なコンパイル済み `.wasm` を出力します。ほかのバンドラーを使う場合は、`WebAssembly.Module` を読み込める Workers 向けの設定が必要です。esbuild にローダーを明示していればその指定を維持します。CLI による静的なリソース URL やジョブファイルの取り込みは、パッケージ本体の変換とは別の処理です。CLI の結果だけでは Next.js、ブラウザービルド、ほかのバンドラーでの動作は判断できません。
+
+対象アカウントの [Cloudflare の制限](https://developers.cloudflare.com/workers/platform/limits/) を確認してください。検証時点では **非圧縮で 64 MiB**、JavaScript と Wasm を合わせて isolate あたり 128 MB、起動時間は 1 秒が上限です。生成したすべてのモジュールと資産を含めてサイズを確認し、重い処理はハンドラー内に置いてください。入出力のサイズに上限を設け、並行リクエストもテストします。Miniflare でのローカル実行では本番の起動時間、CPU、メモリー、デプロイ可否は保証できません。
+
+[テスト](../test) では、生成物、エラー処理、繰り返しのリクエストも確認しています。先に `pnpm run build` を実行してください。[データベース](../test/analytics.test.mjs)、[コマンド](../test/commands.test.mjs)、[コールバック](../test/callbacks.test.mjs)、[gRPC](../test/grpc.test.mjs)、[ファイルロック](../test/flock.test.mjs)、[メディア](../test/media.test.mjs)、[取得できないホスト情報](../test/worker-limits.test.mjs) の実行例があります。

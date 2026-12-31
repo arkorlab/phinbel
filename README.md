@@ -6,11 +6,11 @@ Some libraries choose between a native addon and JavaScript at runtime. When a b
 
 **Phin** comes from Oddphin, Arkor’s mascot. **Phinbel** combines Phin and Babel.
 
-[日本語](README.ja.md) · [Built-in rules](#built-in-rules) · [Compatibility registry](#compatibility-registry) · [Next.js with Upwind](#nextjs-with-upwind) · [CLI](#cli)
+[日本語](README.ja.md) · [Worker APIs and limits](docs/workers.md) · [Built-in rules](#built-in-rules) · [Compatibility registry](#compatibility-registry) · [Next.js with Upwind](#nextjs-with-upwind) · [CLI](#cli)
 
 ## Install Phinbel
 
-Use Node.js 24.10 or newer. Once 0.1.1 is available on npm, run this in your application.
+Use Node.js 24.10 or newer. For the adapters in [the Worker guide](docs/workers.md), use the source build below. An npm release of the same version may predate these changes. To select the registry release explicitly, run
 
 ```sh
 pnpm add -D phinbel@0.1.1
@@ -18,7 +18,7 @@ pnpm add -D phinbel@0.1.1
 
 ### Try the source build
 
-To try Phinbel before publication, run these commands with pnpm 12.18.0 at the repository root. `pnpm pack` runs `pnpm run build` automatically.
+To build the current checkout, run these commands with pnpm 12.18.0 at the repository root. `pnpm pack` runs `pnpm run build` automatically.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -130,7 +130,15 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 - `nanoid` 0–2 keeps its callable CommonJS API, default lengths and URL alphabet. Through 5.1.7, `customRandom` preserves the selected entry’s batch size. For example, 10 digits from a 10-character alphabet request 24 bytes on the Node entry and 25 in the browser. Before 3.3 the generator size is fixed at creation. The invalid exports map in 3.1.14 prevents resolution, so that release is excluded. Each Web Crypto call is limited to 65,536 bytes.
 - Enable `nodejs_compat` to provide global `Buffer` for the three `fast-crc32c` packages, `bufferutil` 1–2, `utf-8-validate` 2–3 and `keccak`. `keccak` also needs Node built-ins used by `readable-stream` and `sse4_crc32` 6–7 needs `node:stream`. We test with compatibility date 2025-10-01. Set `nodeCompat: false` to report unmet requirements on other targets. Phinbel leaves Cloudflare settings unchanged.
 
-Phinbel flags `bcrypt`, `better-sqlite3` and `sharp` for application-specific review. Unknown packages pass through. Check the APIs your Worker uses on a real request.
+### Running libraries inside a Worker
+
+`bcrypt` 6.0.0 uses a JS binding, `better-sqlite3` 12.11.1 and 13.2.0 use SQLite in memory or in request-local files, and `sharp` 0.35.6 supports a subset of the PNG, JPEG and raw pixel pipeline. Other versions of those three packages still trigger a review finding. Unknown packages pass through.
+
+The [Worker guide](docs/workers.md) covers these and other adapters, including JS compilers, Wasm, local tasks, files, images, documents and media. It explains how to package binary modules with Wrangler and how to test a real operation. Check the entry selected for each importer with `phinbel check --json`. A successful check cannot establish full API support.
+
+- The CLI can emit **multiple files**. Keep the emitted `.wasm` files next to the entry and deploy them as compiled Wasm. Use a clean output directory.
+- Only run trusted templates, modules, job scripts and commands. They share the Worker's privileges and CPU. There is no shell, subprocess, thread isolation or durable local disk.
+- `pidusage` produces an unsupported finding. Workers cannot report host process statistics. The Sentry profiling integration can be constructed with sampling disabled.
 
 ### Older package entry points
 

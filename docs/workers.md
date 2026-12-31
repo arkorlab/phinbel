@@ -1,0 +1,84 @@
+# Worker APIs and limits
+
+[日本語](workers.ja.md) · [Installation](../README.md#try-the-source-build) · [Registry](../README.md#compatibility-registry)
+
+Phinbel changes the Worker build. It leaves the sources and packages on disk intact. A rule targets the **installed version and selected entry**. A transitive dependency can be the only file that changes. Use `phinbel check --json` to see the reason and importer chain. A successful check only confirms that the graph builds.
+
+## Try one operation
+
+Install the source build and the application dependencies. For example, install `better-sqlite3@13.2.0` in a Worker project and put this in `src/worker.mjs`.
+
+```js
+import Database from 'better-sqlite3';
+
+export default {
+  fetch(request) {
+    const db = new Database(':memory:');
+    try {
+      const input = new URL(request.url).searchParams.get('name') ?? 'Worker';
+      const row = db.prepare('select upper(?) as name').get(input);
+      return Response.json(row);
+    } finally {
+      db.close();
+    }
+  },
+};
+```
+
+Use a fresh output directory. This `wrangler.jsonc` targets the CLI output and includes any Wasm siblings. The examples use compatibility date `2026-12-17`, where Node.js compatibility is enabled by default. Older dates may require `nodejs_compat` and support for specific built-ins. Phinbel never changes runtime flags.
+
+```json
+{
+  "name": "phinbel-worker",
+  "main": "compiled/worker.mjs",
+  "compatibility_date": "2026-12-17",
+  "no_bundle": true,
+  "find_additional_modules": true,
+  "rules": [{ "type": "CompiledWasm", "globs": ["**/*.wasm"], "fallthrough": true }]
+}
+```
+
+```sh
+pnpm exec phinbel check src/worker.mjs --strict --json
+pnpm exec phinbel build src/worker.mjs -o compiled/worker.mjs --strict
+pnpm exec wrangler deploy --dry-run --outdir .worker-check
+pnpm exec wrangler dev --local
+```
+
+Request `/?name=cloud`. The response should be `{"name":"CLOUD"}`. The dry run checks the deployment layout without publishing. Keep only the current build's files in `compiled/`. A stale module can otherwise be uploaded too.
+
+## What changes at runtime
+
+These are examples of supported operations. Check the exact release, arguments and result you need. A package can expose other functions that still require Node or a host OS.
+
+| Area                      | Operations and boundaries                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Generated code            | Selected schema validators, serializers, parsers and templates use a JS interpreter. Keep schemas, templates, helpers and generated code trusted. No global `eval` or `Function` patch.                                                                                                                                                                                                   |
+| Loading and builds        | Selected loaders resolve files in the Worker filesystem. Explicit loader registrations use the current operation. esbuild, SWC, Lightning CSS, RE2, Rollup and Tree-sitter use linked engines for supported transforms. TypeScript 7 single-file calls use the bundled TypeScript 6 JS compiler. No resident compiler service.                                                            |
+| SQL                       | `better-sqlite3`, `sqlite3` and local libSQL operations use SQLite in memory or temporary files. Check the available binding, callback and transaction methods. No native extensions, encrypted databases or replication. Generate Prisma clients before bundling.                                                                                                                        |
+| Other databases           | PGlite uses PostgreSQL Wasm with smaller startup buffers and bundled extensions. DuckDB uses its blocking Wasm engine. The DuckDB Node adapter reads primitive Arrow columns and bound queries. Level and LMDB adapters use local stores with their own snapshots. They cannot open native database files. Polars supports eager primitive columns and aggregates.                        |
+| Files                     | `/bundle` is read-only. `/tmp` belongs to a request. Watchers poll and must be closed. `fs-ext` supports advisory `flock` on stable paths opened by a module directly importing the verified add-on. Shared and exclusive locks coordinate within the operation. A synchronous conflict throws `EAGAIN`. No cross-request locking, `fcntl`, `seek` or `statVFS`.                          |
+| Images and documents      | `sharp` handles PNG, JPEG and raw pixel buffers, with resize, crop, alpha and grayscale operations. Canvas and resvg render with CPU engines. PDFium handles text extraction and page rasterization. Office, Parquet, SVG, HTML and XML adapters support selected readers, writers and formatting options. Results can differ from libvips, ImageMagick, Poppler or native XML libraries. |
+| Language and ML           | Japanese tokenization uses compact IPADIC. Tesseract uses linked Wasm with English data or a supplied local model. ONNX and TensorFlow.js use CPU execution. Budget memory for the specific model, activations and input. No GPU, native custom operators or external OCR service.                                                                                                        |
+| Archives and media        | Supported wrappers run 7-Zip, FFmpeg and FFprobe inside the Worker. Inputs and outputs can be buffered in memory. Installer paths identify local commands for compatible wrappers. Arbitrary executable paths, shell pipelines and long-running processes are unavailable. Review the engine licenses before redistribution.                                                              |
+| Services                  | Server test clients use the local Worker HTTP bridge. `@grpc/grpc-js` 1.14.7 accepts insecure loopback bindings with binary gRPC-Web transport. The original handlers, serializers and interceptors run in the Worker. A client buffers requests until half-close. No live bidirectional transport, TCP listener, TLS or HTTP/2 server.                                                   |
+| Passwords and compression | Selected bcrypt and Argon2 wrappers keep their library formats and use JS implementations. Compression adapters use JS or linked Wasm. Check the real input sizes and cost parameters against the Worker budget.                                                                                                                                                                          |
+
+### Tasks, commands and callbacks
+
+- Pool and thread wrappers schedule work cooperatively in **the same isolate**. They offer neither parallel CPU execution nor a security boundary. The CLI can link a supported job specified by a static file path in the entry. It cannot discover arbitrary computed imports. Finish or close jobs before leaving the request.
+- Selected spawn wrappers handle trusted synchronous Node-style scripts, `node --version`, `-e`, `-p`, `-c`, local files and stdin. `which('node')` can return `phinbel:/bin/node`, a virtual identifier for these wrappers. The interpreter has per-invocation arguments, environment and output. It cannot provide process isolation, shell expansion, asynchronous script execution or an OS PID. Direct `node:child_process` imports stay with the host.
+- Git integration supports a subset of local operations through isomorphic-git. A version query reports the JS backend. No host Git installation, SSH agent, system configuration or remote helper is provided.
+- `deasync` 0.1.33 accepts immediately completed error-first callbacks. In the CLI entry, the linker can suspend **an existing async function** at directly traceable, non-escaping wrapper calls and `deasync.sleep(ms)`. Other requests can run while it waits. Sync callers and mixed-use wrappers cannot wait for timers or I/O. The adapter rejects a blocking wait with `ENOTSUP`.
+
+### Measurements that Workers cannot provide
+
+Workers do not expose host CPU counters, physical RAM or a PID table. `pidusage` is reported as unsupported, including in strict mode. `os-utils` and `systeminformation` reject unavailable CPU or RAM probes. `node-os-utils` reports a failed monitor result. An isolate's memory limit is not a measurement of host RAM. `@sentry/profiling-node` can construct the integration with sampling off. Enabling CPU sampling throws `ENOTSUP`.
+
+## Bundles and verification
+
+The CLI emits ES modules and any required precompiled `.wasm` files. For a custom bundler, use its Workers integration for imports of `WebAssembly.Module`. Keep an explicit esbuild loader if you already have one. The CLI also recognizes selected literal package resource URLs and task files. Those entry rewrites are separate from package source rules. Support for a CLI example does not imply identical results in Next.js, a browser build or another bundler.
+
+Use the [Cloudflare limits](https://developers.cloudflare.com/workers/platform/limits/) for the target account. At verification the size ceiling was 64 MiB **uncompressed**, the memory budget was 128 MB per isolate including JS and Wasm, and the startup limit was one second. Count all emitted modules and other assets. Keep expensive work inside the handler, bound input and output sizes, and test concurrent requests. Miniflare exercises local workerd. It cannot guarantee production startup, CPU, memory or deployment acceptance.
+
+The executable examples in [the tests](../test) check real outputs, errors and repeated requests. Run `pnpm run build` first. For focused examples see [databases](../test/analytics.test.mjs), [commands](../test/commands.test.mjs), [callbacks](../test/callbacks.test.mjs), [gRPC](../test/grpc.test.mjs), [file locks](../test/flock.test.mjs), [media](../test/media.test.mjs) and [unavailable host APIs](../test/worker-limits.test.mjs).
