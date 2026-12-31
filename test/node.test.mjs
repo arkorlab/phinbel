@@ -28,7 +28,16 @@ async function project(t) {
 
 test('runtime supplements are independent and preserve shims, subpaths and explicit settings', () => {
   const importer = import.meta.filename;
-  for (const id of ['buffer', 'util', 'module', 'readline', 'readline/promises']) {
+  for (const id of [
+    'buffer',
+    'fs',
+    'fs/promises',
+    'stream/web',
+    'util',
+    'module',
+    'readline',
+    'readline/promises',
+  ]) {
     const name = 'node:' + id;
     assert.ok(defaultRegistry.builtins.includes(name));
     const filename = id.replace('/', '-');
@@ -63,7 +72,9 @@ test('runtime supplements are independent and preserve shims, subpaths and expli
       const portable = createResolver({ nodeCompat: false }).resolve(source, importer);
       assert.equal(
         portable,
-        id === 'module' || id === 'util' ? undefined : join(dir, filename + '.js'),
+        ['module', 'util', 'fs', 'fs/promises'].includes(id)
+          ? undefined
+          : join(dir, filename + '.js'),
       );
     }
   }
@@ -323,6 +334,8 @@ const worker = String.raw`
   import promises from 'node:readline/promises'
   import {Readable,PassThrough} from 'node:stream'
   import fs from 'node:fs'
+  import files from 'node:fs/promises'
+  import web from 'node:stream/web'
   import cjs from 'consumer'
 
   export default {async fetch(){
@@ -369,6 +382,14 @@ const worker = String.raw`
     const response=await answer
     questions.close()
     const dynamic=await import('readline/promises')
+    const {path,handle}=await files.mkstemp('/tmp/test-')
+    await handle.writeFile('hello\nworker')
+    const fromFile=[]
+    for await(const line of handle.readLines({start:0}))fromFile.push(line)
+    const body=fs.openAsBlobSync(path)
+    const streamed=[]
+    for await(const chunk of body.textStream())streamed.push(chunk)
+    fs.unlinkSync(path)
     return Response.json({
       buffer:[copy.toString('hex'),Buffer.isBuffer(copy),copy instanceof native.Buffer,invalid,empty,
         Buffer.stringLength(Buffer.from('🌐')),(await import('node:buffer')).Buffer===buffer.Buffer,
@@ -383,6 +404,8 @@ const worker = String.raw`
         findPackageJSON('@scope/pkg/sub','/tmp/src/app.js'),findSourceMap('/tmp/missing.js')===undefined,
         sm.findOrigin(2,3),stripped,unsupported],
       lines:[lines,response,r instanceof process.getBuiltinModule('node:events').EventEmitter,dynamic.createInterface===promises.createInterface,readline.promises===promises],
+      fs:[fromFile,streamed.join(''),files===fs.promises,cjs.fs===fs,cjs.files===files,
+        body instanceof buffer.Blob,cjs.web===web,typeof web.ReadableStreamTee],
       commonjs:[cjs.module===m,cjs.buffer===buffer,cjs.debounce===debounce,cjs.readline===readline,cjs.promises===promises]
     })
   }}
@@ -422,6 +445,7 @@ const expected = {
     'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX',
   ],
   lines: [['first', 'second🌐', 'last'], 'yes', true, true, true],
+  fs: [['hello', 'worker'], 'hello\nworker', true, true, true, true, true, 'function'],
   commonjs: [true, true, true, true, true],
 };
 async function fixture(t) {
@@ -433,7 +457,8 @@ async function fixture(t) {
     join(consumer, 'index.cjs'),
     `
     module.exports={module:require('module'), buffer:require('buffer'), debounce:require('util').debounce,
-      readline:require('readline'),promises:require('readline/promises')}
+      readline:require('readline'),promises:require('readline/promises'),
+      fs:require('fs'),files:require('fs/promises'),web:require('stream/web')}
   `,
   );
   await writeFile(join(root, 'worker.js'), worker);

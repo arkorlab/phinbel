@@ -10,6 +10,7 @@ import { loadOptions } from './config.js';
 import type { Finding } from './core.js';
 import { browserProbe } from './esbuild-browser.js';
 import { defaultRegistry, defineRegistry } from './registry.js';
+import { filesystem, wranglerTarget } from './wrangler.js';
 
 const help = `Phinbel for Cloudflare Workers
 
@@ -48,11 +49,13 @@ function defaultEntry() {
 
 // An external require() in an ES module becomes a dynamic require shim that
 // cannot run on Workers. Bridge static CommonJS calls with a real ESM import.
-const workerBuiltins = (nodeCompat = true): Plugin => ({
+const workerBuiltins = (nodeCompat = true, fs = nodeCompat): Plugin => ({
   name: 'phinbel-worker-builtins',
   setup(ctx) {
     const unavailable = (id: string) =>
-      `${id} is unavailable with nodeCompat: false. Enable nodejs_compat and set nodeCompat to true, or use a browser shim.`;
+      nodeCompat
+        ? `${id} requires the Worker filesystem. Enable nodejs_compat with compatibility date 2025-09-15 or later, or enable_nodejs_fs_module.`
+        : `${id} is unavailable with nodeCompat: false. Enable nodejs_compat and set nodeCompat to true, or use a browser shim.`;
     ctx.onResolve({ filter: /^[a-z_]/ }, async ({ path, pluginData, ...context }) => {
       if (pluginData === browserProbe) return;
       let id = path;
@@ -64,7 +67,7 @@ const workerBuiltins = (nodeCompat = true): Plugin => ({
         if (!browser.errors.length) return;
         id = 'node:' + path;
       }
-      if (!nodeCompat && id.startsWith('node:')) {
+      if ((!nodeCompat && id.startsWith('node:')) || (!fs && filesystem(id))) {
         // Preserve optional dependencies: throw only if a guarded call runs.
         if (context.kind === 'require-call' || context.kind === 'dynamic-import')
           return { path: id, namespace: 'phinbel-unavailable' };
@@ -253,7 +256,7 @@ async function main() {
           mode: (checking || diagnostics) && mode === 'strict' ? 'safe' : mode,
           onFinding: (finding) => report.push(finding),
         }),
-        workerBuiltins(config.nodeCompat),
+        workerBuiltins(config.nodeCompat, config.nodeCompat ?? wranglerTarget(process.cwd())?.fs),
       ],
     });
   }

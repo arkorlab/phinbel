@@ -322,7 +322,7 @@ test('native Worker bundles retain host modules and supply missing Node APIs', a
   const input = join(root, 'input.mjs');
   await writeFile(
     join(root, 'consumer.cjs'),
-    "module.exports = [require('module'),require('node:readline/promises')]",
+    "module.exports = [require('module'),require('node:readline/promises'),require('fs'),require('fs/promises')]",
   );
   await writeFile(
     input,
@@ -335,19 +335,30 @@ test('native Worker bundles retain host modules and supply missing Node APIs', a
     import Module, {SourceMap} from 'node:module'
     import {promises} from 'readline'
     import {createInterface} from 'node:readline/promises'
+    import fs from 'node:fs'
+    import {mkstemp} from 'node:fs/promises'
+    import {ReadableStreamTee} from 'node:stream/web'
     import legacy from './consumer.cjs'
     globalThis.run = async () => {
       const zip = new ZipBuffer(bytesSync(createZipArchiveSync([ZipEntry.createSync('x',bytesSync('worker'))])))
       const data = zip.get('x').contentSync()
       const lines = []
       for await (const line of createInterface({input:['one\\ntwo']})) lines.push(line)
+      const {path,handle}=await mkstemp('/tmp/bundler-')
+      await handle.writeFile('three')
+      for await (const line of handle.readLines({start:0})) lines.push(line)
+      const blob = fs.openAsBlobSync(path)
+      fs.unlinkSync(path)
+      const [left,right]=ReadableStreamTee(blob.textStream(),true)
+      const copy=await right.getReader().read()
+      await left.cancel()
       const source = new SourceMap({version:3,sources:['original.ts'],names:[],mappings:'AAAA'})
       return [textSync(pullSync(data,compressGzipSync(),decompressGzipSync())),
         gzipSync===globalThis.process.getBuiltinModule('node:zlib').gzipSync,
         Buffer.stringLength(data), isLatin1('café'), source.findEntry(0, 0).originalSource,
         format===globalThis.process.getBuiltinModule('node:util').format,
         parseArgs({args:['--ok'],options:{ok:{type:'boolean'}}}).values.ok, lines,
-        legacy[0]===Module,legacy[1]===promises]
+        legacy[0]===Module,legacy[1]===promises,legacy[2]===fs,legacy[3]===fs.promises,copy.value]
     }
   `,
   );
@@ -379,9 +390,12 @@ test('native Worker bundles retain host modules and supply missing Node APIs', a
           'original.ts',
           true,
           true,
-          ['one', 'two'],
+          ['one', 'two', 'three'],
           true,
           true,
+          true,
+          true,
+          'three',
         ]),
       });
     });

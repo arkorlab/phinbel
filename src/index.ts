@@ -10,7 +10,7 @@ import { runtimeSources } from './rules.js';
 import { nativeBinding } from './runtime-bindings.js';
 import { sourceFilter } from './source-rules.js';
 import { webpackHooks } from './webpack.js';
-import { wranglerTarget } from './wrangler.js';
+import { provides as workerProvides, wranglerTarget } from './wrangler.js';
 
 export { createResolver, validateOptions, type Finding, type Options } from './core.js';
 export { sourceRules } from './rules.js';
@@ -92,7 +92,7 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
           const options = loadOptions(inline, absWorkingDir);
           const resolver = createResolver(options);
           // The CLI sets the workerd condition. A local Wrangler config can
-          // provide Node built-ins while independently disabling native zlib.
+          // provide Node built-ins while independently disabling fs or zlib.
           const worker =
             options.nodeCompat === undefined && conditions?.includes('workerd')
               ? wranglerTarget(absWorkingDir)
@@ -141,9 +141,7 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
                 original.errors.length ? null : original.path,
                 kind,
                 { fileDependencies: inputs, missingDependencies: inputs },
-                worker
-                  ? worker.zlib || runtimeSources.get(args.path)?.host !== 'node:zlib'
-                  : undefined,
+                workerProvides(worker, runtimeSources.get(args.path)?.host),
               );
             } catch (error) {
               // Keep watching missing candidates even when no override resolves yet.

@@ -563,3 +563,66 @@ test('a Worker can use native Buffer and readline without native zlib or global 
     assert.deepEqual(JSON.parse(result.body), [true, { values: {}, positionals: [] }, ['a']]);
   }
 });
+
+test('CLI respects independent filesystem flags, keeps optional loads and traces both fs entries', async (t) => {
+  const { request } = await import('./workerd.mjs');
+  const { root, add, run } = project(t);
+  add('worker.js', "import worker from 'consumer'; export default worker");
+  add('node_modules/consumer/package.json', '{"name":"consumer","main":"index.cjs"}');
+  add(
+    'node_modules/consumer/index.cjs',
+    `
+    module.exports = {async fetch(){
+      try {
+        const fs = require('fs');
+        const p = await import('node:fs/promises');
+        const {path,handle} = await p.mkstemp('/tmp/cli-');
+        try {
+          await handle.writeFile('worker');
+          return new Response(fs.readFileSync(path,'utf8'));
+        } finally {
+          await handle.close();
+          fs.unlinkSync(path);
+        }
+      } catch(e) {
+        if(e.code !== 'MODULE_NOT_FOUND') throw e;
+        return new Response('optional');
+      }
+    }};
+  `,
+  );
+  for (const [date, flags, available] of [
+    ['2025-09-14', ['nodejs_compat'], false],
+    ['2025-10-01', [], false],
+    ['2025-09-15', ['nodejs_compat'], true],
+    ['2025-04-01', ['nodejs_compat', 'enable_nodejs_fs_module'], true],
+    ['2025-10-01', ['nodejs_compat', 'disable_nodejs_fs_module'], false],
+    ['2025-10-01', ['nodejs_compat_v2'], false],
+    ['2026-08-04', [], true],
+    ['2026-08-04', ['no_nodejs_compat'], false],
+  ]) {
+    add('wrangler.json', JSON.stringify({ compatibility_date: date, compatibility_flags: flags }));
+    const report = JSON.parse(run(0, 'build', 'worker.js', '--strict', '-o', 'out.js', '--json'));
+    assert.deepEqual(
+      report.findings.map((f) => f.source).sort(),
+      available ? ['fs', 'node:fs/promises'] : [],
+    );
+    for (const f of report.findings) assert.match(f.trail.at(-1), /index\.cjs$/);
+    const code = readFileSync(join(root, 'out.js'), 'utf8');
+    assert.equal(/from ["']node:fs/.test(code), available);
+    const result = await request(code, flags, date);
+    assert.equal(result.status, 200, result.body);
+    assert.equal(result.body, available ? 'worker' : 'optional');
+  }
+  add(
+    'wrangler.json',
+    JSON.stringify({
+      compatibility_date: '2025-10-01',
+      compatibility_flags: ['nodejs_compat'],
+      env: { legacy: { compatibility_date: '2025-09-14' } },
+    }),
+  );
+  add('worker.js', "import {mkstemp} from 'node:fs/promises'; export default mkstemp");
+  const report = JSON.parse(run(1, 'check', 'worker.js', '--strict', '--json'));
+  assert.match(report.errors.join('\n'), /enable_nodejs_fs_module/);
+});

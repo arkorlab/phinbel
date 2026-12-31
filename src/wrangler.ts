@@ -18,10 +18,15 @@ function enabled(flags: unknown = [], date: unknown) {
     flags.includes('nodejs_compat') || (byDefault && !flags.includes('no_nodejs_compat'));
   const v2 =
     flags.includes('nodejs_compat_v2') || (byDefault && !flags.includes('no_nodejs_compat_v2'));
-  if (!compat && !v2) return;
+  if (!compat && !v2) return valid ? { node: false, fs: false, zlib: false } : undefined;
   // On older dates even v2 can expose zlib stubs that throw on first use.
   // Buffer, events and the other built-ins still use the native runtime.
   return {
+    node: true,
+    // The filesystem is implied by nodejs_compat, not by v2 alone.
+    fs:
+      !flags.includes('disable_nodejs_fs_module') &&
+      (flags.includes('enable_nodejs_fs_module') || (compat && valid && value >= '2025-09-15')),
     zlib:
       !flags.includes('no_nodejs_zlib') &&
       (flags.includes('nodejs_zlib') || (valid && value >= '2024-09-23')),
@@ -53,6 +58,8 @@ export function wranglerTarget(root: string) {
         'compatibility_date' in env ? env.compatibility_date : config.compatibility_date,
       );
       if (!local) return;
+      target.node &&= local.node;
+      target.fs &&= local.fs;
       target.zlib &&= local.zlib;
     }
     return target;
@@ -60,4 +67,16 @@ export function wranglerTarget(root: string) {
     // Wrangler is optional. Leave its validation and diagnostics to Wrangler.
     return;
   }
+}
+
+// Only the exact fs entries depend on the separately gated VFS.
+export function filesystem(id?: string) {
+  return id === 'node:fs' || id === 'node:fs/promises';
+}
+
+export function provides(target: ReturnType<typeof wranglerTarget>, host?: string) {
+  if (!target) return;
+  if (filesystem(host)) return target.fs;
+  if (host === 'node:zlib') return target.zlib;
+  return target.node;
 }
