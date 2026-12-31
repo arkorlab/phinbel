@@ -16,10 +16,16 @@ pnpm add -D phinbel
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm pack
+pnpm pack --out phinbel-local.tgz
 ```
 
-利用するアプリで `pnpm add -D --ignore-scripts /path/to/phinbel-0.1.1.tgz` を実行してください。このコマンドではインストール時のスクリプトを実行しません。esbuild は対応するプラットフォームのバイナリーをオプションの依存パッケージから読み込めます。
+利用するアプリで、`/path/to/phinbel` を Phinbel のリポジトリーのルートへのパスに置き換えて、次のコマンドを実行してください。
+
+```sh
+pnpm add -D --ignore-scripts "/path/to/phinbel/phinbel-local.tgz"
+```
+
+このコマンドではインストール時のスクリプトを実行しません。esbuild は対応するプラットフォームのバイナリーをオプションの依存パッケージから読み込めます。
 
 どちらの方法でインストールしても、次のように Worker を検査してビルドできます。
 

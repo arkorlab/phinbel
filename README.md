@@ -22,10 +22,16 @@ To try changes on `main` before their release, run these commands with pnpm 12.1
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm pack
+pnpm pack --out phinbel-local.tgz
 ```
 
-In the application, install the resulting file with `pnpm add -D --ignore-scripts /path/to/phinbel-0.1.1.tgz`. This skips install scripts for this command. On supported platforms, esbuild loads its binary from an optional dependency without running its install script. The app still needs its dependencies installed. Phinbel never installs replacements or changes the lockfile at build time.
+In your application, replace `/path/to/phinbel` with the path to your Phinbel checkout and run the following command.
+
+```sh
+pnpm add -D --ignore-scripts "/path/to/phinbel/phinbel-local.tgz"
+```
+
+This skips install scripts for this command. On supported platforms, esbuild loads its binary from an optional dependency without running its install script. The app still needs its dependencies installed. Phinbel never installs replacements or changes the lockfile at build time.
 
 ## Bundlers
 
