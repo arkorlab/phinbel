@@ -20,6 +20,13 @@ import { watchRules, watchSource } from './watch-source.js';
 type Row = [string, string | string[], string | string[], string, boolean?];
 const files: Row[] = [
   [
+    'fs-ext',
+    '2.1.1',
+    'fs-ext.js',
+    'Coordinate advisory locks on stable paths opened by the same module in this request. Synchronous conflicts throw. No OS locks, fcntl, seek or statVFS.',
+    true,
+  ],
+  [
     'nodejs-polars',
     '0.26.2',
     'bin/native-polars.js',
@@ -1289,6 +1296,11 @@ export function packageSource(
   const assets = packageAssets(file, entry, track);
   const bundled = '/bundle/node_modules/' + name + '/' + entry;
   switch (name) {
+    case 'fs-ext':
+      return code.replace(
+        "require('./build/Release/fs_ext.node')",
+        'require(' + adapterRequest(file, 'node/locks.js') + ')',
+      );
     case 'nodejs-polars':
       return code.includes('module.exports = nativeBinding;')
         ? 'module.exports = require(' + adapterRequest(file, 'polars.cjs') + ');'

@@ -363,6 +363,32 @@ export function createResolver(options: Options = {}) {
   for (const name of options.exclude ?? []) names.delete(name);
   const has = (source: string) => names.has(source);
 
+  // Worker fstat reports the same inode for every file. Track descriptors
+  // at open time only if this importer actually consumes the known add-on.
+  function usesFlock(importer: string, dependencies?: enhancedResolve.ResolveContext) {
+    if (!has('fs-ext') || overrides.has('fs-ext') || !fileId(importer)) return false;
+    try {
+      const contents = readFileSync(importer, 'utf8');
+      if (!contents.includes('fs-ext')) return false;
+      const collect = createRequire(import.meta.url)(
+        './static-imports.cjs',
+      ) as typeof import('./static-imports.cjs');
+      if (!collect(importer, contents, (id) => id === 'fs-ext').length) return false;
+      const entry = lookup('fs-ext', importer);
+      if (!entry) return false;
+      const addOn = packageAt(entry, dependencies);
+      if (!addOn || addOn.name !== 'fs-ext' || addOn.source !== 'fs-ext') return false;
+      return sourceRules.some(
+        (r) =>
+          r.name === addOn.name &&
+          r.versions.includes(addOn.version) &&
+          r.entries.includes(relative(addOn.dir, entry).split(sep).join('/')),
+      );
+    } catch {
+      return false;
+    }
+  }
+
   function notify(finding: Finding) {
     const { action, source, version, importer, reason } = finding;
     options.onFinding?.(finding);
@@ -537,6 +563,7 @@ export function createResolver(options: Options = {}) {
       // Respect shims, virtual modules and browser mappings selected by the host.
       if (resolved != null && !builtin.sources.includes(resolved)) return;
       if (nativeBinding(builtin.name, importer)) return;
+      if (builtin.name === 'fs-ext' && !usesFlock(importer, dependencies)) return;
       // With no target hint, keep the requirement of an existing node: import
       // for native-only supplements. A known plain Worker cannot load them.
       const useNative = native ?? !builtin.portable;

@@ -29,6 +29,7 @@ import './git.test.mjs';
 import './media.test.mjs';
 import './ml.test.mjs';
 import './commands.test.mjs';
+import './flock.test.mjs';
 import './ocr.test.mjs';
 import './analytics.test.mjs';
 import './archives.test.mjs';

@@ -1,8 +1,7 @@
 import fs = require('node:fs');
 import path = require('node:path');
-import traverse = require('@babel/traverse');
+import collect = require('./static-imports.cjs');
 import core = require('./core.js');
-import boundary = require('./next-boundary.js');
 
 type Resolve = (dir: string, name: string) => Promise<string | false>;
 
@@ -15,56 +14,7 @@ async function replace(
   resolve?: Resolve,
   dependencies?: Parameters<typeof resolver.resolve>[4],
 ) {
-  const imports: { start: number; end: number; source: string; commonjs: boolean }[] = [];
-  const tree = boundary.parseModule(file, contents);
-  traverse.default(tree, {
-    'StringLiteral|TemplateLiteral'({ node, parent, scope, parentPath }) {
-      const source =
-        node.type === 'StringLiteral'
-          ? node.value
-          : node.type === 'TemplateLiteral' && !node.expressions.length
-            ? node.quasis[0].value.cooked
-            : undefined;
-      if (!source || !resolver.has(source) || node.start == null || node.end == null) return;
-      switch (parent.type) {
-        case 'ImportDeclaration':
-          if (parent.importKind === 'type') return;
-          break;
-        case 'ExportNamedDeclaration':
-        case 'ExportAllDeclaration':
-          if (parent.exportKind === 'type') return;
-          break;
-        case 'ImportExpression':
-          if (parent.source !== node) return;
-          break;
-        case 'TSExternalModuleReference':
-          if (
-            parentPath?.parent.type === 'TSImportEqualsDeclaration' &&
-            parentPath.parent.importKind === 'type'
-          )
-            return;
-          break;
-        case 'CallExpression':
-          if (
-            parent.callee.type !== 'Identifier' ||
-            parent.callee.name !== 'require' ||
-            parent.arguments.length !== 1 ||
-            scope.getBinding('require')
-          )
-            return;
-          break;
-        default:
-          return;
-      }
-      imports.push({
-        start: node.start,
-        end: node.end,
-        source,
-        commonjs: parent.type === 'CallExpression' || parent.type === 'TSExternalModuleReference',
-      });
-    },
-  });
-
+  const imports = collect(file, contents, resolver.has);
   const dir = path.dirname(file);
   // Keep installed bare shims. Turbopack sometimes returns the project
   // directory for an external, so check that it actually selected a file.

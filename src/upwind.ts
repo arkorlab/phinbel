@@ -156,7 +156,9 @@ function installTurbopack(
   }
   const runtime = runtimeRules.filter(
     (rule) =>
-      registry.builtins?.includes(rule.name) && (options.nodeCompat === true || rule.portable),
+      registry.builtins?.includes(rule.name) &&
+      (options.nodeCompat === true || rule.portable) &&
+      (rule.name !== 'fs-ext' || !skipImport(rule.name)),
   );
   const sources = runtime.flatMap((rule) => rule.sources);
   const exclude = sources.filter(skipImport);
@@ -168,7 +170,7 @@ function installTurbopack(
     const content = new RegExp(quote + '(?:' + enabled.join('|') + ')' + quote);
     inspectImports(
       '*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}',
-      runtime.map((r) => r.name),
+      [...new Set(runtime.map((r) => r.name))],
       content,
       options.nodeCompat === undefined,
       exclude,

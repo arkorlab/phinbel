@@ -20,6 +20,17 @@ interface RuntimeRule {
   reason?: string;
 }
 export const runtimeRules: RuntimeRule[] = [
+  // Activated only for direct, verified users of fs-ext. Keep other fs
+  // imports external, including in projects that merely install fs-ext.
+  ...['fs', 'fs/promises'].map((id) => ({
+    name: 'fs-ext',
+    host: 'node:fs',
+    commonjs: true,
+    sources: ['node:' + id, id],
+    native: 'adapters/node/native-' + id.replace('/', '-') + '.js',
+    nativeReason:
+      'Remember paths of files opened in this module for request-local fs-ext advisory locks.',
+  })),
   {
     name: 'node:buffer',
     host: 'node:buffer',
