@@ -1,14 +1,88 @@
 import { standardFonts, svgFonts } from './document-source.js';
+import { esbuildWasm } from './esbuild-source.js';
 import { moduleRules, moduleSource } from './modules-source.js';
 import { napiRules, napiSource } from './napi-source.js';
 import { optionalRules, optionalSource } from './optional-source.js';
 import { adapterRequest, packageAssets } from './package-assets.js';
 import { pdfReader, pdfWorker, pdfFiles } from './pdf-source.js';
+import { templates } from './swagger-source.js';
+import { taskRules, taskSource } from './task-source.js';
+import { declarations } from './typescript-source.js';
 import { wasmRules, wasmSource } from './wasm-source.js';
 import { watchRules, watchSource } from './watch-source.js';
 
 type Row = [string, string | string[], string | string[], string, boolean?];
 const files: Row[] = [
+  [
+    'swagger-typescript-api',
+    '13.15.0',
+    ['dist/src-Cs9OY0NY.cjs', 'dist/src-YyqMa2Ky.mjs'],
+    'Include the installed API templates so trusted OpenAPI documents can be converted without a host filesystem.',
+    true,
+  ],
+  [
+    'ts-json-schema-generator',
+    '3.0.0',
+    'dist/factory/generator.js',
+    'Generate schemas with the JS TypeScript compiler and the 2.10 generator without spawning a compiler process.',
+    true,
+  ],
+  [
+    '@typescript/twoslash',
+    '3.1.0',
+    ['dist/twoslash.esm.js', 'dist/twoslash.cjs.development.js'],
+    'Use Worker paths, TypeScript and LZ-String without browser stubs.',
+    true,
+  ],
+  [
+    '@typescript/vfs',
+    '1.3.5',
+    ['dist/vfs.esm.js', 'dist/vfs.cjs.development.js'],
+    'Find declaration libraries via the active compiler’s system and resolve Node built-ins statically.',
+    true,
+  ],
+  [
+    'typescript',
+    '7.1.2',
+    ['dist/api/sync/api.js', 'dist/api/async/api.js'],
+    'Run single-file TypeScript 7 API requests with the TypeScript 6 JavaScript compiler. Server features require an explicit transport.',
+    true,
+  ],
+  [
+    'rollup-plugin-dts',
+    '6.5.1',
+    ['dist/rollup-plugin-dts.mjs', 'dist/rollup-plugin-dts.cjs'],
+    'Statically link the project’s compiler or the TypeScript 6 JavaScript fallback.',
+    true,
+  ],
+  [
+    'esbuild-runner',
+    '2.2.2',
+    'lib/cache.js',
+    'Avoid reusing cached output between requests with identical filenames and timestamps.',
+    true,
+  ],
+  [
+    '@esbuild-kit/core-utils',
+    '3.3.2',
+    'dist/index.js',
+    'Transform source without a background disk cache or startup timer.',
+    true,
+  ],
+  [
+    'esbuild-wasm',
+    '0.28.2',
+    ['lib/browser.js', 'lib/main.js', 'esm/browser.js'],
+    'Execute esbuild using its linked Go Wasm and the request filesystem, without a background Worker.',
+    true,
+  ],
+  [
+    'esbuild',
+    ['0.18.20', '0.25.12', '0.28.2'],
+    'lib/main.js',
+    'Run synchronous and asynchronous builds and transforms with esbuild-wasm 0.28.2 instead of an external process.',
+    true,
+  ],
   [
     'lmdb',
     '3.5.12',
@@ -116,7 +190,7 @@ const files: Row[] = [
   ],
   [
     'rollup',
-    '5.2.1',
+    ['4.71.1', '5.2.1'],
     'dist/native.js',
     'Use Rollup’s matching WebAssembly parser with its published AST decoder.',
     true,
@@ -602,6 +676,7 @@ const files: Row[] = [
   ],
 ];
 export const packageRules = [
+  ...taskRules,
   ...watchRules,
   ...napiRules,
   ...moduleRules,
@@ -624,6 +699,10 @@ export function packageSource(
   code: string,
   track?: (file: string) => void,
 ) {
+  const task = taskRules.find(
+    (r) => r.name === name && r.versions.includes(version) && r.entries.includes(entry),
+  );
+  if (task) return taskSource(task, file, code);
   if (
     watchRules.some(
       (r) => r.name === name && r.versions.includes(version) && r.entries.includes(entry),
@@ -649,6 +728,68 @@ export function packageSource(
   const assets = packageAssets(file, entry, track);
   const bundled = '/bundle/node_modules/' + name + '/' + entry;
   switch (name) {
+    case 'swagger-typescript-api':
+      return templates(code, entry, assets);
+    case 'ts-json-schema-generator':
+      return code.includes('const ownsProgram = !config.tsProgram;')
+        ? 'module.exports = require(' + adapterRequest(file, 'compilers/schema.cjs') + ');'
+        : code;
+    case '@typescript/twoslash':
+      if (!code.includes('require(pa + "th")')) return code;
+      return code
+        .replace('require(pa + "th")', 'require("node:path")')
+        .replace(
+          'target: ts.ScriptTarget.ES2016,',
+          'target: ts.ScriptTarget.ES2016, ...(ts.versionMajorMinor.split(".")[0]==="6"?{ignoreDeprecations:"6.0"}:{}),',
+        )
+        .replace(
+          'require("lz-string")',
+          () => 'require(' + adapterRequest(file, 'compilers/lz-string.cjs') + ')',
+        )
+        .replace(
+          'require("typescript")',
+          () => 'require(' + adapterRequest(file, 'compilers/ts6.cjs') + ')',
+        );
+    case '@typescript/vfs':
+      return code
+        .replace('require(String.fromCharCode(112, 97, 116, 104))', 'require("node:path")')
+        .replace('require(String.fromCharCode(102, 115))', 'require("node:fs")')
+        .replace(
+          'var tsLib = path.dirname(require.resolve("typescript"));',
+          'var tsLib=path.dirname(ts.sys.getExecutingFilePath());',
+        );
+    case 'rollup-plugin-dts':
+      if (
+        !code.includes('function loadTypeScript() {') ||
+        !code.includes('ts = require$1("typescript");')
+      )
+        return code;
+      return code
+        .replace('ts = require$1("typescript");', 'ts = require("typescript");')
+        .replace(
+          'return require$1("@typescript/typescript6");',
+          () => 'return require(' + adapterRequest(file, 'compilers/ts6.cjs') + ');',
+        );
+    case 'esbuild-runner': {
+      const start = code.indexOf('if (!fs_1.default.existsSync(tmpPath))');
+      const end = code.indexOf('exports.default = { get: get, clear: clear, tmpPath: tmpPath };');
+      if (start < 0 || end <= start || !code.includes('function get(filename, transpiler)'))
+        return code;
+      return (
+        code.slice(0, start) +
+        'function get(_, transpiler) {return transpiler()} function clear(){}\n' +
+        code.slice(end)
+      );
+    }
+    case '@esbuild-kit/core-utils':
+      return code.replace('process.env.ESBK_DISABLE_CACHE?new Map:new SA', '{get(){},set(){}}');
+    case 'esbuild':
+      return code.includes('var esbuildCommandAndArgs = ') &&
+        code.includes('require("child_process")')
+        ? 'module.exports=require(' + adapterRequest(file, 'compilers/esbuild.cjs') + ');'
+        : code;
+    case 'esbuild-wasm':
+      return esbuildWasm(entry, file, code, track);
     case 'node-lmdb':
       return code.includes("require('node-gyp-build')(__dirname)")
         ? 'module.exports = require(' + adapterRequest(file, 'level/node-lmdb.cjs') + ');'
@@ -824,7 +965,12 @@ export function packageSource(
         : code;
     case 'rollup':
       return code.includes('module.exports.parseAsync = parseAsync;')
-        ? 'module.exports=require(' + adapterRequest(file, 'compilers/rollup.cjs') + ');\n'
+        ? 'module.exports=require(' +
+            adapterRequest(
+              file,
+              version === '4.71.1' ? 'compilers/rollup-4.cjs' : 'compilers/rollup.cjs',
+            ) +
+            ');\n'
         : code;
     case '@swc/core':
       if (!code.includes('fallbackBindings = require("@swc/wasm");')) return code;
@@ -1366,12 +1512,24 @@ export function packageSource(
     case 'write-file-atomic':
       return code.replace(/(MurmurHash3|\.update)\(__filename\)/, '$1("' + bundled + '")');
     case 'typescript':
+      if (version === '7.1.2') {
+        const client = entry.includes('/async/') ? 'createClient' : 'new Client';
+        const create = 'this.client = ' + client + '(options);';
+        return code.includes(create)
+          ? 'import { localCompiler as phinbelCompiler } from ' +
+              adapterRequest(file, 'compilers/ts7.js') +
+              ';\n' +
+              code.replace(create, 'this.client = ' + client + '(phinbelCompiler(options));')
+          : code;
+      }
+    // Fall through to the system host in TypeScript 5 and 6.
     case '@ts-morph/common': {
       // Keep the compiler's own sys implementation. Its browser field disables
       // bare built-ins even when the runtime provides nodejs_compat.
       const path =
         'const executingFilePath = __filename.endsWith("sys.js") ? _path.join(_path.dirname(__dirname), "__fake__.js") : __filename;';
       if (!code.includes(path) || !code.includes('const _os = require("os");')) return code;
+      if (name === 'typescript') code = declarations(code, assets, bundled);
       return code
         .replace(path, 'const executingFilePath = ' + JSON.stringify(bundled) + ';')
         .replace('swapCase(__filename)', 'swapCase(' + JSON.stringify(bundled) + ')')

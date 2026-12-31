@@ -55,6 +55,8 @@ minimumReleaseAgeExclude:
 # loaders pull in a variety of mutually incompatible emnapi peer versions.
 # The Worker loader imports the pinned runtime directly.
 overrides:
+  # The test fixture uses its optional plugin's JS compiler, not the native tsc.
+  'unbuild@3.6.1>typescript': '-'
   '@napi-rs/image-wasm32-wasi@1.17.1>@napi-rs/wasm-runtime': '-'
   '@napi-rs/pinyin-wasm32-wasi@1.8.0>@napi-rs/wasm-runtime': '-'
   '@napi-rs/wasm-tools-wasm32-wasi@1.1.2>@napi-rs/wasm-runtime': '-'

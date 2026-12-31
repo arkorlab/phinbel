@@ -346,3 +346,27 @@ test('the installed Node XZ wrapper drains small buffers and retains its stream 
     body: JSON.stringify([false, true, true, 4, 147456, 2, 2, true, true, true, 9, 6, 8, 8]),
   });
 });
+
+test('a repeated dist manifest must agree with the installed package and version', async (t) => {
+  const dir = await mkdtemp(join(import.meta.dirname, 'worker-scope-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const name = 'ts-json-schema-generator';
+  const version = '3.0.0';
+  const pkg = join(dir, 'node_modules', name);
+  const nested = join(pkg, 'dist/package.json');
+  const file = join(pkg, 'dist/factory/generator.js');
+  await mkdir(dirname(file), { recursive: true });
+  const source =
+    'exports.createGenerator = createGenerator; function createGenerator(config){const ownsProgram = !config.tsProgram;}';
+  await writeFile(file, source);
+  await writeFile(join(pkg, 'package.json'), JSON.stringify({ name, version }));
+  const resolver = createResolver();
+  for (const patch of [{ name: 'unrelated' }, { version: '3.0.1' }, {}]) {
+    await writeFile(nested, JSON.stringify({ name, version, ...patch }));
+    const result = resolver.transform(file, source);
+    if (Object.keys(patch).length) assert.equal(result, undefined);
+    else assert.match(result, /compilers\/schema.cjs/);
+  }
+  await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: 'alias', version }));
+  assert.equal(resolver.transform(file, source), undefined);
+});

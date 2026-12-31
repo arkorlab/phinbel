@@ -7,6 +7,7 @@ import type { Plugin } from 'esbuild';
 import type { Options } from './core.js';
 import { adapterRequest } from './package-assets.js';
 import { getRegistry, getSourceRules } from './registry.js';
+import { mentionsTasks, taskLinks, taskModules } from './task-assets.js';
 
 const resources = [
   ['@css-inline/css-inline-wasm', '1.0.3', 'index_bg.wasm'],
@@ -31,14 +32,18 @@ export function workerURLs(entry: string, options: Options): Plugin {
             (n) => options.exclude?.includes(n) || Object.hasOwn(options.overrides ?? {}, n),
           ),
       );
-      if (!assets.length) return;
+      if (!enabled.length) return;
+      const modules = taskModules(build, entry);
       build.onLoad({ filter: /\.wasm$/, namespace: 'file' }, ({ path, suffix }) => {
         if (suffix === '?phinbel-url') return { contents: readFileSync(path), loader: 'file' };
       });
       build.onLoad({ filter: /\.[cm]?[jt]sx?$/, namespace: 'file' }, async ({ path, suffix }) => {
         if (suffix || path !== resolve(entry)) return;
         const code = readFileSync(path, 'utf8');
-        if (!code.includes('import.meta') || !code.includes('.wasm') || !code.includes('URL'))
+        if (
+          !mentionsTasks(code) &&
+          (!code.includes('import.meta') || !code.includes('.wasm') || !code.includes('URL'))
+        )
           return;
         const require = createRequire(import.meta.url);
         const { parse } = require('@babel/parser') as typeof import('@babel/parser');
@@ -157,17 +162,21 @@ export function workerURLs(entry: string, options: Options): Plugin {
             ')' +
             result.slice(end);
         }
-        if (!imports.length) return;
-        imports.unshift(
-          'import {assetURL as ' +
-            helper +
-            '} from ' +
-            adapterRequest(path, 'wasm-binary.js') +
-            ';',
-        );
+        const jobs = await taskLinks(build, modules, options, path, ast);
+        if (!imports.length && !jobs.imports.length) return;
+        if (imports.length)
+          imports.unshift(
+            'import {assetURL as ' +
+              helper +
+              '} from ' +
+              adapterRequest(path, 'wasm-binary.js') +
+              ';',
+          );
+        imports.push(...jobs.imports);
         const at = ast.program.directives.at(-1)?.end ?? ast.program.interpreter?.end ?? 0;
         return {
           contents: result.slice(0, at) + '\n' + imports.join('\n') + '\n' + result.slice(at),
+          watchFiles: jobs.watchFiles,
           loader: ext as 'js' | 'ts' | 'jsx' | 'tsx',
         };
       });

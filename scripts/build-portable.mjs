@@ -5,6 +5,7 @@ import { build } from 'esbuild';
 
 import { rewriteSource } from '../dist/source-rules.js';
 import { buildCanvas } from './build-canvas.mjs';
+import { buildCompilers } from './build-compilers.mjs';
 import { buildNapi } from './build-napi.mjs';
 import { buildRuntime } from './build-runtime.mjs';
 import { writeNotices } from './notices.mjs';
@@ -121,6 +122,7 @@ const down = await portable('memdown', 'memdown', undefined, true);
 const canvas = await buildCanvas(outdir, portable, edit);
 await buildNapi(outdir);
 await buildRuntime(outdir);
+await buildCompilers(outdir);
 await writeNotices(outdir + '/', password, database, lzma, canvas, level, down);
 
 await import('./build-callbacks.mjs');

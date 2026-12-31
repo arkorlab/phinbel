@@ -7,7 +7,7 @@ import { adapterRequest, packageAssets } from './package-assets.js';
 type Row = [string, string | string[], string | string[], boolean?];
 const files: Row[] = [
   ['lightningcss-wasm', '1.33.0', ['index.mjs', 'wasm-node.mjs']],
-  ['@rollup/wasm-node', '5.2.1', 'dist/wasm-node/bindings_wasm.js', true],
+  ['@rollup/wasm-node', ['4.71.1', '5.2.1'], 'dist/wasm-node/bindings_wasm.js', true],
   ['@resvg/resvg-wasm', '2.6.2', 'index.mjs'],
   ['yoga-layout', '3.2.1', 'dist/binaries/yoga-wasm-base64-esm.js'],
   ['@css-inline/css-inline-wasm', '1.0.3', 'index.mjs'],

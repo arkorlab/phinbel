@@ -1,6 +1,7 @@
 // Only the listed compiler modules are eligible for interpreted codegen.
 // Core verifies the package manifest and the on-disk path before inspecting JS.
 const compilers: [string, string, ...string[]][] = [
+  ['eta', '3.5.0', 'dist/browser.umd.js'],
   [
     'webpack',
     '5.114.5',

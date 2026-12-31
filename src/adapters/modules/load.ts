@@ -10,6 +10,8 @@ import { lookupPaths } from '../node/package-json.js';
 import { parentPath, resolveFile, scriptExtensions } from './resolve.js';
 
 interface Options {
+  // Private bindings supplied only to a trusted task's module graph.
+  bindings?: Record<string, unknown>;
   typescript?: boolean;
   onImport?: (url: string) => void;
   transform?: (input: { source: string; filename: string }) => { code: string };
@@ -62,6 +64,7 @@ function graph(opts: Options) {
   }
 
   function load(id: string, from: string, parent?: Entry): any {
+    if (opts.bindings && Object.hasOwn(opts.bindings, id)) return opts.bindings[id];
     const filename = resolver(id, from, parent?.paths);
     if (isBuiltin(filename)) {
       const binding = process.getBuiltinModule(filename);

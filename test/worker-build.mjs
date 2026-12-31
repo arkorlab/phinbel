@@ -8,10 +8,11 @@ import { requests } from './workerd.mjs';
 
 const cli = join(import.meta.dirname, '../dist/cli.js');
 
-export async function build(t, code, nodeCompat = true) {
+export async function build(t, code, nodeCompat = true, files = {}) {
   const root = await mkdtemp(join(import.meta.dirname, 'worker-modules-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   await writeFile(join(root, 'worker.mjs'), code);
+  for (const [file, source] of Object.entries(files)) await writeFile(join(root, file), source);
   if (!nodeCompat) await writeFile(join(root, 'phinbel.json'), JSON.stringify({ nodeCompat }));
   const { stdout } = await promisify(execFile)(
     process.execPath,
@@ -29,7 +30,7 @@ export async function build(t, code, nodeCompat = true) {
 }
 
 // Issue two requests in one isolate, with a fresh Worker filesystem for each.
-export async function checkWorker(t, imports, body, wasm) {
+export async function checkWorker(t, imports, body, wasm, files) {
   const { code, modules } = await build(
     t,
     `
@@ -40,6 +41,8 @@ export async function checkWorker(t, imports, body, wasm) {
       return new Response("ok");
     }};
   `,
+    true,
+    files,
   );
   if (wasm)
     assert.ok(

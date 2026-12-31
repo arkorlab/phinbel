@@ -381,7 +381,20 @@ export function createResolver(options: Options = {}) {
   // scope, relative imports and resolution of external modules stay intact.
   function transform(file: string, code: string, dependencies?: enhancedResolve.ResolveContext) {
     if (!sourceFilter.test(file) || !fileId(file)) return;
-    const pkg = packageAt(file, dependencies);
+    let pkg = packageAt(file, dependencies);
+    // Some releases repeat their complete package.json under dist/. Use the
+    // installation-relative path only if both manifests verify the same
+    // identity. Do not cross a package boundary, alias or version change.
+    if (
+      pkg &&
+      basename(pkg.dir) === 'dist' &&
+      pkg.name &&
+      installedName(dirname(pkg.dir)) === pkg.name
+    ) {
+      const root = packageAt(pkg.dir, dependencies);
+      if (!root || root.name !== pkg.name || root.version !== pkg.version) return;
+      pkg = root;
+    }
     if (!pkg || pkg.name !== pkg.source || !has(pkg.source) || overrides.has(pkg.source)) return;
     const { source, version } = pkg;
     const entry = relative(pkg.dir, file).split(sep).join('/');
