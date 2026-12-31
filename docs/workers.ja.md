@@ -81,4 +81,6 @@ CLI は ES モジュールと必要なコンパイル済み `.wasm` を出力し
 
 対象アカウントの [Cloudflare の制限](https://developers.cloudflare.com/workers/platform/limits/) を確認してください。検証時点では **非圧縮で 64 MiB**、JavaScript と Wasm を合わせて isolate あたり 128 MB、起動時間は 1 秒が上限です。生成したすべてのモジュールと資産を含めてサイズを確認し、重い処理はハンドラー内に置いてください。入出力のサイズに上限を設け、並行リクエストもテストします。Miniflare でのローカル実行では本番の起動時間、CPU、メモリー、デプロイ可否は保証できません。
 
+[Rolldown と Vite のアダプター](../test/vite-utilities.test.mjs) は Oxc の各エンジンを初回利用時に読み込みます。検証したバージョンでは、構文解析、変換、ファイル解決の各エンジンが初期化時にそれぞれ 64 MiB の Wasm メモリーを確保します。リクエストが終わっても保持されるため、1 つの Worker で使うエンジンは 1 種類に絞ってください。2 種類を読み込むと JavaScript 用のメモリーが残りません。
+
 [テスト](../test) では、生成物、エラー処理、繰り返しのリクエストも確認しています。先に `pnpm run build` を実行してください。[データベース](../test/analytics.test.mjs)、[コマンド](../test/commands.test.mjs)、[コールバック](../test/callbacks.test.mjs)、[gRPC](../test/grpc.test.mjs)、[ファイルロック](../test/flock.test.mjs)、[メディア](../test/media.test.mjs)、[取得できないホスト情報](../test/worker-limits.test.mjs) の実行例があります。

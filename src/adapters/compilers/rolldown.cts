@@ -137,6 +137,28 @@ class NativeOperation {
   }
 }
 
+// Rolldown's experimental entry reads the class as soon as it is imported,
+// even for unrelated utilities. Defer the resolver's Wasm memory and VFS
+// setup until construction. Return real instances, including their caches.
+function resolverClass() {
+  return (require('oxc-resolver') as typeof import('oxc-resolver')).ResolverFactory;
+}
+
+class ResolverFactory {
+  constructor(...args: ConstructorParameters<ReturnType<typeof resolverClass>>) {
+    const Resolver = resolverClass();
+    return new Resolver(...args);
+  }
+
+  static default() {
+    return resolverClass().default();
+  }
+
+  static [Symbol.hasInstance](value: unknown) {
+    return value instanceof resolverClass();
+  }
+}
+
 export = {
   BindingMagicString,
   TsconfigCache,
@@ -166,7 +188,5 @@ export = {
     require('oxc-transform').isolatedDeclarationSync(...args),
   moduleRunnerTransform: (...args: unknown[]) =>
     require('oxc-transform').moduleRunnerTransform(...args),
-  get ResolverFactory() {
-    return require('oxc-resolver').ResolverFactory;
-  },
+  ResolverFactory,
 };
