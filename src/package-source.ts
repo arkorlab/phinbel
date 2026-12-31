@@ -573,9 +573,9 @@ const files: Row[] = [
   ],
   [
     'lightningcss',
-    '1.33.0',
+    ['1.31.1', '1.33.0'],
     'node/index.js',
-    'Use the matching CSS parser and optimizer compiled to WebAssembly.',
+    'Use the Lightning CSS 1.33.0 parser and optimizer compiled to WebAssembly.',
     true,
   ],
   [
@@ -1052,14 +1052,14 @@ const files: Row[] = [
   ],
   [
     'typescript',
-    ['5.9.3', '6.0.3'],
+    ['5.9.3', '6.0.2', '6.0.3'],
     'lib/typescript.js',
     'Use the Worker’s Node system modules for TypeScript instead of empty browser shims.',
     true,
   ],
   [
     '@ts-morph/common',
-    '0.30.0',
+    ['0.29.1', '0.30.0'],
     'dist/typescript.js',
     'Use the Worker’s Node system modules for TypeScript instead of empty browser shims.',
     true,
@@ -1762,7 +1762,10 @@ export function packageSource(
         .replace('if(!process.versions.bun)if(F.registerHooks)', 'if(false)if(F.registerHooks)')
         .replace('process.versions.bun||(se.registerHooks?', 'true||(se.registerHooks?');
     case 'lightningcss':
-      return code.includes('module.exports.transform = wrap(native.transform);')
+      return code.includes('module.exports.transform = wrap(native.transform);') ||
+        (version === '1.31.1' &&
+          code.includes('process.env.CSS_TRANSFORMER_WASM') &&
+          code.includes('module.exports.composeVisitors ='))
         ? 'module.exports=require(' + adapterRequest(file, 'compilers/lightningcss.js') + ');\n'
         : code;
     case 'rollup':
