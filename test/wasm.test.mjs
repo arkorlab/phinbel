@@ -78,6 +78,64 @@ test('the SQLite callback table supports JS functions and propagates their resul
     2,
   );
 });
+test('wa-sqlite uses the linked module on both registries and respects locateFile', async (t) => {
+  const { code, modules } = await run(
+    t,
+    `
+    import init from 'wa-sqlite/dist/wa-sqlite.mjs';
+    import {Factory} from 'wa-sqlite';
+    import {readFileSync} from 'node:fs';
+    import assert from 'node:assert/strict';
+    export default {async fetch(){
+      const wasmBinary = readFileSync(new URL(import.meta.resolve('wa-sqlite/dist/wa-sqlite.wasm')));
+      const located = [];
+      for (const options of [{}, {wasmBinary}, {wasmBinary, locateFile(file) {
+        located.push(file);
+        return file;
+      }}]) {
+        const db = Factory(await init(options));
+        const connection = await db.open_v2(':memory:');
+        try {
+          const rows = [];
+          await db.exec(connection, 'SELECT 6 * 7', row => { rows.push(row[0]); });
+          assert.deepEqual(rows, [42]);
+        } finally {
+          await db.close(connection);
+        }
+      }
+      assert.deepEqual(located, ['wa-sqlite.wasm']);
+      return new Response('ok');
+    }}`,
+    1,
+  );
+  const legacy = await request(code, [], '2026-08-04', modules);
+  assert.deepEqual(legacy, { status: 200, body: 'ok' });
+});
+test('GEOS can measure distances without a Node loader or import.meta.url', async (t) => {
+  const { code, modules } = await run(
+    t,
+    `
+    import init from 'geos-wasm';
+    export default {async fetch(){
+      const api = await init();
+      const from = api.GEOSGeom_createPointFromXY(0, 0);
+      const to = api.GEOSGeom_createPointFromXY(3, 4);
+      const distance = api.Module._malloc(8);
+      try {
+        if (!api.GEOSDistance(from, to, distance) || api.Module.getValue(distance, 'double') !== 5)
+          throw new Error('wrong distance');
+        return new Response('ok');
+      } finally {
+        api.GEOSGeom_destroy(from);
+        api.GEOSGeom_destroy(to);
+        api.Module._free(distance);
+      }
+    }}`,
+    3,
+  );
+  const legacy = await request(code, [], '2026-08-04', modules);
+  assert.deepEqual(legacy, { status: 200, body: 'ok' });
+});
 test('embedded Graphviz and Oniguruma modules are linked at build time', async (t) => {
   await run(
     t,

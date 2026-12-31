@@ -354,7 +354,16 @@ export function wasmSource(
           instantiate.replaceAll('phinbelWasm', 'binary') +
           ' }).instantiateWasm;',
       );
-      return result === code ? code : acceptBinary(file, result);
+      if (result === code) return code;
+      // The Emscripten glue eagerly computes a URL even when instantiateWasm
+      // already has the module. Keep an explicit locateFile callback intact.
+      return acceptBinary(
+        file,
+        result.replace(
+          'else C=(new URL("wa-sqlite.wasm",import.meta.url)).href;',
+          'else if(!f.instantiateWasm)C=(new URL("wa-sqlite.wasm",import.meta.url)).href;',
+        ),
+      );
     }
     case 'web-tree-sitter': {
       const original =
@@ -434,7 +443,12 @@ export function wasmSource(
       if (start < 0 || end < 0 || !code.includes(initial)) return code;
       // Drop the inline copy of geos.wasm. Both ABIs have a matching
       // binary next to the bundled JS.
-      const source = code.slice(0, start) + 'i??=null' + code.slice(end);
+      // Both generated loaders try createRequire(import.meta.url) when
+      // nodejs_compat is enabled. A prelinked module needs no Node loader.
+      const source = (code.slice(0, start) + 'i??=null' + code.slice(end)).replaceAll(
+        'f=globalThis.process?.versions?.node&&"renderer"!=globalThis.process?.type',
+        'f=!b.instantiateWasm&&globalThis.process?.versions?.node&&"renderer"!=globalThis.process?.type',
+      );
       const linked = link(
         source,
         './geos.wasm',
