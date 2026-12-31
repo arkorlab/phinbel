@@ -20,6 +20,13 @@ import { watchRules, watchSource } from './watch-source.js';
 type Row = [string, string | string[], string | string[], string, boolean?];
 const files: Row[] = [
   [
+    'deasync',
+    '0.1.33',
+    'index.js',
+    'Use synchronous error-first callbacks. Pending callbacks and event-loop pumping cannot run synchronously on Workers and throw ENOTSUP.',
+    true,
+  ],
+  [
     'fs-ext',
     '2.1.1',
     'fs-ext.js',
@@ -1296,6 +1303,21 @@ export function packageSource(
   const assets = packageAssets(file, entry, track);
   const bundled = '/bundle/node_modules/' + name + '/' + entry;
   switch (name) {
+    case 'deasync': {
+      const native = code.indexOf("var fs = require('fs'),");
+      const start = code.indexOf('function deasync(fn) {', native);
+      const end = code.indexOf('module.exports.sleep =', start);
+      if (native < 0 || start < 0 || end < 0 || !code.includes("require('bindings')('deasync')"))
+        return code;
+      // A wait for a queued callback would stall the Worker indefinitely.
+      return (
+        code.slice(0, native) +
+        code.slice(start, end) +
+        'function unavailable(){throw Object.assign(new Error("Workers cannot synchronously wait for an asynchronous callback"),{code:"ENOTSUP"});}\n' +
+        'module.exports.sleep=module.exports.runLoopOnce=unavailable;\n' +
+        'module.exports.loopWhile=function(pred){if(pred())unavailable();};\n'
+      );
+    }
     case 'fs-ext':
       return code.replace(
         "require('./build/Release/fs_ext.node')",

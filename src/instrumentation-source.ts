@@ -1,5 +1,29 @@
 const entries: [string, string, string[], string][] = [
   [
+    'systeminformation',
+    '6.6.2',
+    ['dist/mem.js', 'dist/version.js'],
+    'Bundle the package version. Reject unavailable host memory statistics instead of reporting zero. Other OS probes still need platform support.',
+  ],
+  [
+    'node-os-utils',
+    '3.1.0',
+    ['dist/src/adapters/linux-adapter.js'],
+    'Keep runtime information. Report unsupported host CPU and memory through the library’s monitor result.',
+  ],
+  [
+    'os-utils',
+    '0.0.14',
+    ['lib/osutils.js'],
+    'Keep platform and process uptime. Reject unavailable host statistics rather than returning zero or NaN.',
+  ],
+  [
+    '@sentry/profiling-node',
+    '11.30.0',
+    ['build/esm/index.js', 'build/cjs/index.js'],
+    'Create the Sentry integration with CPU sampling disabled. Enabling CPU profiling throws ENOTSUP because Workers have no V8 profiler binding.',
+  ],
+  [
     'prom-client',
     '15.1.3',
     ['lib/defaultMetrics.js'],
@@ -40,6 +64,77 @@ export function instrumentationSource(name: string, code: string) {
   if (code.includes(marker)) return code;
   let result = code;
   switch (name) {
+    case 'systeminformation': {
+      const mem = 'const mem = async () => {';
+      const version =
+        "JSON.parse((0, node_fs_1.readFileSync)((0, node_path_1.join)(__dirname, '..', 'package.json'), 'utf8')).version";
+      result = code
+        .replace(version, "require('../package.json').version")
+        .replace(
+          mem,
+          mem +
+            'if(' +
+            condition +
+            '&&!require("node:os").totalmem()) throw Object.assign(new Error("Workers do not report host memory"),{code:"ENOTSUP"});',
+        );
+      break;
+    }
+    case 'node-os-utils':
+      if (!code.includes('const errors_1 = require("../types/errors");')) return code;
+      result = code.replace(
+        /async get(CPUInfo|CPUUsage|MemoryInfo)\(\) \{/g,
+        (head, feature) =>
+          head +
+          'if(' +
+          condition +
+          '&&!os_1.default.' +
+          (feature === 'MemoryInfo' ? 'totalmem()' : 'cpus().length') +
+          ')throw errors_1.MonitorError.createPlatformNotSupported("Cloudflare Workers","' +
+          feature +
+          '");',
+      );
+      break;
+    case 'os-utils':
+      result = code.replace(/exports\.(\w+) = function\([^)]*\)\{/g, (head, method) => {
+        if (method === 'platform' || method === 'processUptime') return head;
+        const missing = /^(?:cpu|.*[Ll]oadavg)/.test(method)
+          ? '&&!_os.cpus().length'
+          : /mem/.test(method)
+            ? '&&!_os.totalmem()'
+            : '';
+        return (
+          head +
+          'if(' +
+          condition +
+          missing +
+          ')throw Object.assign(new Error("Workers do not expose ' +
+          method +
+          ' host statistics"),{code:"ENOTSUP"});'
+        );
+      });
+      break;
+    case '@sentry/profiling-node': {
+      const binding =
+        /import \{ CpuProfilerBindings, ProfileFormat \} from "@sentry\/node-cpu-profiler";|let _sentry_node_cpu_profiler = require\("@sentry\/node-cpu-profiler"\);/;
+      if (!binding.test(code) || !code.includes('this._setupSpanChunkInstrumentation();'))
+        return code;
+      result = code
+        .replace(
+          binding,
+          'function noWorkerProfiler(){throw Object.assign(new Error("Workers cannot sample V8 CPU profiles"),{code:"ENOTSUP"});}',
+        )
+        .replace(
+          /(?:_sentry_node_cpu_profiler\.)?CpuProfilerBindings\.(?:prepare|startProfiling|stopProfiling)\([^)]*\)/g,
+          'noWorkerProfiler()',
+        )
+        .replace(
+          /this\._client = client;\s*const options = client\.getOptions\(\);/,
+          'const options=client.getOptions(); if(options.profileSessionSampleRate>0)noWorkerProfiler(); this._client=client;',
+        )
+        // No sampling session means no profile ID to attach to spans.
+        .replace('this._setupSpanChunkInstrumentation();', '');
+      break;
+    }
     case 'prom-client': {
       // The Stats API returns zero for several unimplemented host metrics.
       // Preserve the CPU counter families, but export no numeric samples

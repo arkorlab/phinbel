@@ -171,6 +171,9 @@ export function defineRegistry(registry: CompatibilityRegistry): Registry {
 
 export const defaultRegistry = defineRegistry({
   rules: shipped,
+  unsupported: {
+    pidusage: 'Workers have no host process table, /proc or per-PID CPU and memory statistics.',
+  },
   builtins: [...builtinNames],
 });
 
