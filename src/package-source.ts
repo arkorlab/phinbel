@@ -18,6 +18,27 @@ import { watchRules, watchSource } from './watch-source.js';
 type Row = [string, string | string[], string | string[], string, boolean?];
 const files: Row[] = [
   [
+    '7zip-min',
+    '3.0.3',
+    ['src/index.mjs', 'src/index.js'],
+    'Run local pack, list and unpack operations with a private 7-Zip Wasm filesystem.',
+    true,
+  ],
+  [
+    'node-7z',
+    '3.0.0',
+    'src/lifecycle.js',
+    'Preserve the event parser and use a linked 7-Zip Wasm module for local archive operations.',
+    true,
+  ],
+  [
+    '7zip-bin',
+    ['5.1.1', '5.2.0'],
+    'index.js',
+    'Expose the path to the linked 7-Zip Wasm module for archive wrappers. No native executable.',
+    true,
+  ],
+  [
     'ffmpeg',
     '1.1.3',
     ['dist/index.js', 'dist/index.cjs'],
@@ -1211,6 +1232,23 @@ export function packageSource(
   const assets = packageAssets(file, entry, track);
   const bundled = '/bundle/node_modules/' + name + '/' + entry;
   switch (name) {
+    case '7zip-bin':
+      return code.includes('exports.path7za = getPath()')
+        ? 'const {binary}=require(' +
+            adapterRequest(file, 'commands/seven.js') +
+            ');Object.defineProperty(exports,"path7za",{enumerable:true,get:binary});'
+        : code;
+    case '7zip-min':
+    case 'node-7z':
+      if (entry === 'src/index.mjs')
+        return code.replace(
+          /import \{ createRequire \} from 'module';\nconst require = createRequire\(import.meta.url\);\nconst cjs = require\('\.\/index.js'\);/,
+          "import cjs from './index.js';",
+        );
+      return code.replace(
+        "require('child_process')",
+        'require(' + adapterRequest(file, 'commands/seven.js') + ')',
+      );
     case '@ffmpeg-installer/ffmpeg':
     case '@ffprobe-installer/ffprobe':
       return code.includes('Could not find ff') && code.includes('verifyFile')

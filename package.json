@@ -56,6 +56,7 @@
     "format:write": "oxfmt"
   },
   "dependencies": {
+    "7z-wasm": "1.2.0",
     "@babel/parser": "^7.29.21",
     "@babel/traverse": "^7.29.20",
     "@css-inline/css-inline-wasm": "1.0.3",
@@ -124,6 +125,8 @@
     "zstdify": "1.4.0"
   },
   "devDependencies": {
+    "7zip-bin": "5.2.0",
+    "7zip-min": "3.0.3",
     "@agntn/compressions": "0.2.1",
     "@ast-grep/napi": "0.51.4",
     "@ast-grep/wasm": "0.51.4",
@@ -315,6 +318,7 @@
     "music-metadata": "13.11.0",
     "new-streams": "0.2.4",
     "next": "^16.5.3",
+    "node-7z": "3.0.0",
     "node-excel-export": "1.4.4",
     "node-ffprobe": "3.0.0",
     "node-liblzma": "5.2.0",

@@ -6,6 +6,7 @@ import { adapterRequest, packageAssets } from './package-assets.js';
 // of the exact published version together. Never compile a buffer at runtime.
 type Row = [string, string | string[], string | string[], boolean?];
 const files: Row[] = [
+  ['7z-wasm', '1.2.0', '7zz.es6.js'],
   ['@ffmpeg/core', '0.12.10', 'dist/esm/ffmpeg-core.js'],
   ['zstd-codec', '0.1.5', ['lib/module.js', 'lib/zstd-codec-binding-wasm.js'], true],
   ['xmllint-wasm', '5.3.0', ['index-browser.mjs', 'index-node.js', 'xmllint-browser.mjs']],
@@ -103,6 +104,15 @@ export function wasmSource(
   track?: (file: string) => void,
 ) {
   switch (name) {
+    case '7z-wasm':
+      return link(
+        code,
+        './7zz.wasm',
+        /var Module=moduleArg;var ENVIRONMENT_IS_WEB=typeof window=="object";var ENVIRONMENT_IS_WORKER=typeof WorkerGlobalScope!="undefined";var ENVIRONMENT_IS_NODE=[^;]+;/,
+        'var Module=moduleArg;if(!Module.instantiateWasm&&!Module.wasmBinary)Module.instantiateWasm=({' +
+          instantiate +
+          '}).instantiateWasm;var ENVIRONMENT_IS_WEB=false,ENVIRONMENT_IS_WORKER=false,ENVIRONMENT_IS_NODE=false;',
+      );
     case '@ffmpeg/core': {
       const init = 'var Module=typeof createFFmpegCore!="undefined"?createFFmpegCore:{};';
       if (
