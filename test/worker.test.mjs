@@ -768,3 +768,43 @@ test('Cloudflare Vite handles SSH, XZ and QStash with phinbel() and no package s
     body: JSON.stringify(['13.0.1', '/fixture/sample.txt', true, 'abc', 'function']),
   });
 });
+
+test('Cloudflare Vite infers Node support per environment even for dynamic Worker settings', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'worker-vite-target-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(
+    join(root, 'cloudflare.config.ts'),
+    `
+   export default ({mode}) => ({worker:{name:'primary',entrypoint:'worker.js',
+    compatibilityDate:'2025-10-01',compatibilityFlags:mode==='production'?['nodejs_compat']:[]}})
+ `,
+  );
+  await writeFile(
+    join(root, 'worker.js'),
+    `
+   import crc from 'fast-crc32c'
+   export default {fetch(){return Response.json(crc.calculate('123456789'))}}
+ `,
+  );
+  const found = [];
+  const builder = await createBuilder({
+    root,
+    mode: 'production',
+    configFile: false,
+    logLevel: 'silent',
+    plugins: [
+      phinbel.vite({ mode: 'strict', onFinding: (f) => found.push(f) }),
+      cloudflare({
+        types: { generate: false },
+        auxiliaryWorkers: [
+          { config: { name: 'plain', entrypoint: 'worker.js', compatibilityDate: '2025-10-01' } },
+        ],
+      }),
+    ],
+  });
+  await builder.build(builder.environments.ssr);
+  assert.ok(found.some((f) => f.source === 'fast-crc32c' && f.action === 'replace'));
+  found.length = 0;
+  await assert.rejects(builder.build(builder.environments.plain));
+  assert.ok(found.some((f) => f.source === 'fast-crc32c' && f.action === 'unsupported'));
+});

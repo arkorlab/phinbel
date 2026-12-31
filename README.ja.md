@@ -30,9 +30,46 @@ pnpm exec phinbel build src/worker.ts -o dist/worker.mjs --strict
 
 `check` はアプリを実行せずに、置換後の依存関係をメモリー上で解析します。`build` は ES モジュールを生成します。どちらも作業ディレクトリーの設定を自動で読み込みます。`--strict` を指定すると設定ファイルのモードより優先されます。CLI は `events` などの組み込みモジュール名について、インストール済みの互換パッケージと `browser` 設定を先に確認します。有効な組み込みルールの対象外となる明示的な `node:` の読み込みは実行環境に委ねます。デプロイは行いません。
 
-Node.js 互換性のない Worker には `nodeCompat: false` を指定します。使えない Node.js 組み込みモジュールの静的な ES インポートは CLI がビルド時にエラーにします。`require()` や動的な `import()` は呼び出したときに失敗するため、依存ライブラリーがエラーを捕捉して JavaScript 実装に切り替えられます。
+Node.js 互換性がないことを自動判定できない場合は `nodeCompat: false` を指定します。使えない Node.js 組み込みモジュールの静的な ES インポートは CLI がビルド時にエラーにします。`require()` や動的な `import()` は呼び出したときに失敗するため、依存ライブラリーがエラーを捕捉して JavaScript 実装に切り替えられます。
 
 ビルドに失敗した場合、CLI は必要に応じてメモリー上で再解析し、依存先への最短経路を調べます。`build --strict` で拒否されたモジュールの先にある依存関係も報告します。元のエラーと警告を保持し、失敗したバンドルは書き出しません。
+
+## Worker の自動判定
+
+`nodeCompat` を省略すると、CLI はプロジェクト直下を次の順で確認します。親ディレクトリーは探索せず、判定のために Cloudflare の設定やスクリプトを実行することもありません。
+
+1. `wrangler.json`、`wrangler.jsonc`、`wrangler.toml` のいずれか 1 つ。トップレベルと名前付き環境に共通する機能を使います。
+2. `cloudflare.config.ts` の `worker.compatibilityDate` と `worker.compatibilityFlags`。`defineConfig` や `defineWorker` を使う場合も、静的に読み取れる値が対象です。
+3. `package.json` の `scripts` に直接書かれたコマンド。例えば `wrangler deploy --compatibility-date 2025-10-01 --compatibility-flags nodejs_compat` です。
+4. `worker-configuration.d.ts` または `.cloudflare/types/index.d.ts` に workerd が生成したヘッダー。互換日付やフラグを変更したら型を再生成してください。
+
+Wrangler の互換日付がない場合は、フラグだけで確定する機能を判定します。例えば `nodejs_compat` で Node.js モジュールは使えますが、グローバルの `Buffer` は日付と v2 のフラグに依存します。Wrangler コマンドに `--compatibility-date` を追加すると、日付に依存する機能も判定できます。
+
+たとえば、次の `cloudflare.config.ts` があれば、Wrangler や Phinbel の設定ファイルを追加せずに互換機能を判定できます。
+
+```ts
+// cloudflare.config.ts
+import { defineConfig } from 'cf/config';
+
+import * as entrypoint from './src/worker.ts' with { type: 'cf-worker' };
+
+export default defineConfig({
+  worker: {
+    name: 'example',
+    entrypoint,
+    compatibilityDate: '2025-10-01',
+    compatibilityFlags: ['nodejs_compat'],
+  },
+});
+```
+
+`defineWorker(...)` を名前付きでエクスポートし、`worker` から参照する形式にも対応します。戻り値が 1 つの関数でも、互換日付とフラグが定数なら読み取れます。実行モードによってフラグが変わる場合、CLI は判定を保留します。
+
+Vite、esbuild、webpack、Rspack、Rsbuild では `workerd` 条件のビルドが対象です。Cloudflare Vite は `cloudflare.config.ts` を優先し、環境ごとの組み込みモジュールも確認します。補助 Worker や、ネイティブ zlib の利用可否が不明なメイン Worker には、JavaScript 版の zlib を使います。Rollup と Rolldown は `root` または作業ディレクトリーを使います。
+
+esbuild プラグインは自動判定時にメモリー上でメタファイルを生成し、ツリーシェイク後も残る外部の `node:` 読み込みを確認します。ビルド設定で `metafile` を指定する必要はありません。
+
+判定に必要な値が動的な場合や設定が曖昧な場合は、古い型情報を根拠にしません。互換性が不明なままグローバルの `Buffer` や Node.js 組み込みモジュールが必要な場合、CLI は `--strict` でも警告にとどめます。確実に指定するには `phinbel.json` に `{"nodeCompat":false}`（互換なし）または `{"nodeCompat":true}`（互換あり）を記述してください。明示した値が最優先です。Cloudflare 側の設定は変わりません。
 
 ## 置換先の依存関係を追加する
 
@@ -125,13 +162,15 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 - `sse4_crc32` はソフトウェアで計算します。1〜5 系は逐次更新用の `CRC32` クラス、6〜7 系は `fromStream` に対応します。 6〜7 系の `calculate()` は引数なしで 0 を返します。初期値は省略するか数値を渡してください。明示的に `undefined` や `null` を渡すと `TypeError` になります。
 - AWS SDK と Smithy のアダプターは Base64 のパディング検査や文字列入力の扱いをバージョンに合わせます。UTF-8 の先頭の BOM はブラウザー向けでは取り除き、Node.js 向けでは残します。どちらを使うかはバンドラーの `browser` マッピングとエクスポート条件に従います。Smithy 4.3 以降では、依存先の `@smithy/core` が 3.27.0 以上なら `toUint8Array` は入力の `Uint8Array` をそのまま返します。 検査の厳しい版では、ブラウザー向けの元実装が受理する `YQ==Zg==` などの不正なパディングも拒否します。文字列入力に未対応の版にはバイト列を渡してください。
 - `nanoid` 0〜2 系は関数を直接呼び出す CommonJS API、既定の長さ、URL 用の文字集合を維持します。5.1.7 までの `customRandom` は選択されたエントリーに合わせて乱数の要求量を決めます。たとえば10文字の文字集合から10桁生成するとき、Node.js 向けは24バイト、ブラウザー向けは25バイトを要求します。3.3 未満では生成関数の作成時に長さが決まります。3.1.14 は公開版の `exports` が不正で解決できないため対象外です。Web Crypto の `getRandomValues` は1回につき 65,536 バイトまでです。
-- `fast-crc32c` の3パッケージ、`bufferutil` 1〜2 系、`utf-8-validate` 2〜3 系、`keccak` はグローバルの `Buffer` を使うため、`nodejs_compat` を有効にしてください。`keccak` は `readable-stream` が使う Node.js 組み込みモジュール、`sse4_crc32` 6〜7 系は `node:stream` も必要です。互換性日付を 2025-10-01 として検証しています。互換機能がない環境では `nodeCompat: false` で要件を満たさない場合に報告します。Workers 側の設定は変更しません。
+- `fast-crc32c` の3パッケージ、`bufferutil` 1〜2 系、`utf-8-validate` 2〜3 系、`keccak` はグローバルの `Buffer` を使うため、`nodejs_compat` を有効にしてください。`keccak` は `readable-stream` が使う Node.js 組み込みモジュール、`sse4_crc32` 6〜7 系は `node:stream` も必要です。互換性日付を 2025-10-01 として検証しています。v1 のみの Worker では `node:stream` を使えますが、グローバルの `Buffer` はありません。詳しくは [Worker の自動判定](#worker-の自動判定)を参照してください。
 
 `bcrypt`、`better-sqlite3`、`sharp` は要確認として報告します。未登録のパッケージはそのまま通します。実際に Worker にリクエストを送り、利用する API の動作を確認してください。
 
 ### 旧版のエントリー解決
 
 バンドラーがパッケージのルートを解決できない場合、Phinbel は読み込み元に対応するインストール先と公開版のメタデータを照合します。`bigint-buffer` 0.1.0、0.1.2、0.1.3 の不正なブラウザーマッピング、`@aws-sdk/util-utf8-node`、`@aws-sdk/util-base64-node`、`@aws-sdk/util-buffer-from` 1.0.0-gamma.2〜4 の ESM ファイル欠落、`node-liblzma` 2.0.0、2.0.3 の `require()` 用エントリー欠落を補います。対応するルールが有効な場合に限ります。除外指定、明示的な上書き、バンドラーが解決できたファイルの優先順位は変わりません。`audit` では解決できないままにします。
+
+Vite SSR や Rollup で `workerd` 条件だけでは `crypto-random-string@5.0.0` を解決できない場合、Phinbel はその版に同梱された `browser.js` を使い、非同期 API を維持します。他のパッケージの解決条件は変更しません。Rollup では、Phinbel が該当する版のエントリーを復元できた場合に限り、その解決時に `node-resolve` が出す `exports` の警告を取り除きます。未解決の読み込みや他のプラグインの警告は残ります。
 
 次の Smithy 3パッケージの 1.0.0 は依存指定に `workspace:^` が残っており、Phinbel の実行前にインストールが止まる場合があります。1.0.1 以降を推奨します。1.0.0 が必要な場合は、`pnpm-workspace.yaml` で該当する依存先だけを固定できます。
 
@@ -142,17 +181,20 @@ overrides:
   '@smithy/util-buffer-from@1.0.0>@smithy/is-array-buffer': '1.0.1'
 ```
 
-### Buffer、ユーティリティー、モジュール、行の読み取り
+### Worker で使える Node.js 組み込みモジュール
 
 アプリや依存パッケージのインポートはそのまま使えます。CLI とプラグインは `node:` 付きの名前と省略した名前の両方を認識し、CommonJS の `require()` と文字列リテラルの動的な `import()` にも対応します。`phinbel add` や `overrides` は不要です。`registry.builtins` では以下のモジュールを `node:` 付きの名前で個別に選べます。
 
-| モジュール               | Worker で使える機能                                                                                                                                                                                                                                   |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `node:buffer`            | `Buffer.copyBytesFrom(view, offset, length)` は指定したビューの範囲を要素単位でコピーします。`Buffer.stringLength(bytes, encoding)` はデコード後の UTF-16 コード単位数を返します。`isLatin1(string)` はすべてのコード単位が U+00FF 以下か判定します。 |
-| `node:util`              | トークンと否定形の真偽値オプションに対応した `parseArgs`、`isPartialDeepStrictEqual`、`markPromiseAsHandled`、`debounce`、`throttle`。後者の 2 つはキャンセルや待機中の呼び出しの確認に対応します。                                                   |
-| `node:module`            | 組み込みモジュールの一覧と判定、`Module` のメタデータ、組み込みモジュールの `createRequire().resolve()`、`findPackageJSON`、`SourceMap` の `findEntry()` と `findOrigin()`、strip モードの `stripTypeScriptTypes`。                                   |
-| `node:readline`          | `createInterface`、行イベント、非同期反復、プロンプト、コールバック方式の質問、一時停止と再開、履歴、主なキー入力、ANSI カーソル操作。                                                                                                                |
-| `node:readline/promises` | Promise 方式の質問と、`commit()` と `rollback()` が使える `Readline` のカーソル操作。`readline.promises` からも利用できます。                                                                                                                         |
+| モジュール               | Worker で使える機能                                                                                                                                                                                                                                                                                         |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `node:buffer`            | `Buffer.copyBytesFrom(view, offset, length)` は指定したビューの範囲を要素単位でコピーします。`Buffer.stringLength(bytes, encoding)` はデコード後の UTF-16 コード単位数を返します。`isLatin1(string)` はすべてのコード単位が U+00FF 以下か判定します。 `Blob.textStream()` は UTF-8 テキストを順に返します。 |
+| `node:fs`                | 一時ファイルの排他的作成、Blob のスナップショット、`Utf8Stream` による書き込み。                                                                                                                                                                                                                            |
+| `node:fs/promises`       | 非同期の `mkstemp` と行単位の `FileHandle.readLines()`。`fs.promises` からも利用できます。                                                                                                                                                                                                                  |
+| `node:stream/web`        | Worker の Web ストリームと `ReadableStreamTee(stream, cloneForBranch2)`。                                                                                                                                                                                                                                   |
+| `node:util`              | トークンと否定形の真偽値オプションに対応した `parseArgs`、`isPartialDeepStrictEqual`、`markPromiseAsHandled`、`debounce`、`throttle`。後者の 2 つはキャンセルや待機中の呼び出しの確認に対応します。                                                                                                         |
+| `node:module`            | 組み込みモジュールの一覧と判定、`Module` のメタデータ、組み込みモジュールの `createRequire().resolve()`、`findPackageJSON`、`SourceMap` の `findEntry()` と `findOrigin()`、strip モードの `stripTypeScriptTypes`。                                                                                         |
+| `node:readline`          | `createInterface`、行イベント、非同期反復、プロンプト、コールバック方式の質問、一時停止と再開、履歴、主なキー入力、ANSI カーソル操作。                                                                                                                                                                      |
+| `node:readline/promises` | Promise 方式の質問と、`commit()` と `rollback()` が使える `Readline` のカーソル操作。`readline.promises` からも利用できます。                                                                                                                                                                               |
 
 次の例ではリクエストボディーをストリームで読みながら行数を数えます。Worker 向けのアダプターは Web ストリームと、文字列やバイト列を返す反復可能オブジェクトも受け付けます。
 
@@ -171,9 +213,42 @@ export default {
 ```
 
 - Buffer と readline の両モジュールは Node.js 互換性のない Worker でも使えます。追加の静的メソッドを使う場合はモジュールから `Buffer` をインポートしてください。グローバルは書き換えません。実行環境の Buffer とイベント機能を優先し、必要な場合に同梱の実装を使います。文字コード変換と Blob URL の解決は実行環境の対応に依存します。Worker にはシステム端末がないため、端末編集とキー操作の対応は代表的な入力に限られます。
-- `node:util` と `node:module` の追加機能には `nodejs_compat` が必要です。既存の実装を維持し、workerd で呼び出すと例外になる `parseArgs` などを補います。`nodeCompat: false` の場合、この 2 モジュールはバンドラーの解決に委ねます。Upwind で Next.js の Edge ルートをビルドするときは、`nodeCompat: true` の場合に限りこの 2 つのアダプターを有効にします。名前付きインポートを使えば、引数や TypeScript のパーサーなど使わないコードをバンドルから除けます。
+- `node:util` と `node:module` の追加機能には `nodejs_compat` が必要です。既存の実装を維持し、workerd で呼び出すと例外になる `parseArgs` などを補います。`nodeCompat: false` の場合、これらと `node:fs`、`node:fs/promises` はバンドラーの解決に委ねます。Upwind で Next.js の Edge ルートをビルドするときは、`nodeCompat: true` の場合に限りこれら 4 つのアダプターを有効にします。名前付きインポートを使えば、引数や TypeScript のパーサーなど使わないコードをバンドルから除けます。
 - `createRequire` は読み込みを workerd に委ねます。動的な要求は実行環境のモジュールを参照します。`findPackageJSON` は Worker の仮想ファイルシステム内に存在するファイルや `node_modules` を探索します。バンドル時に各パッケージのマニフェストが自動で配置されることはありません。ソースマップは渡したデータから検索できます。実行環境が読み込んだソースマップの一覧、任意のディスク上のモジュールの読み込み、Node.js のローダーフックは利用できません。
 - 型除去にはプロジェクトで使用している Babel パーサーを使い、除去可能な型注釈の位置を維持します。`enum` やコンストラクターのパラメータープロパティーなど、実行時の変換が必要な構文はエラーになります。構文の解釈や診断は Node.js と異なる場合があります。入力したコードは実行しません。
+
+### 一時ファイル、Blob のテキスト読み取り、Web ストリーム
+
+ファイル操作には [Worker の仮想ファイルシステム](https://developers.cloudflare.com/workers/runtime-apis/nodejs/fs/) を使います。`nodejs_compat` と互換日付 `2025-09-15` 以降の組み合わせで利用できます。それより前の日付の場合は、Node.js 互換性に加えて `enable_nodejs_fs_module` を有効にしてください。CLI と `workerd` 条件付きの esbuild は自動判定した Worker の互換日付と `disable_nodejs_fs_module` などのフラグを確認します。Phinbel は Worker の設定を変更せず、`glob` や `mkdtempDisposable` などは実行環境の機能をそのまま使います。
+
+次の例は `/tmp` に一時ファイルを作り、1 行ずつ読み取って `["one","two"]` を返します。書き込み後に先頭から読むため、`start: 0` を指定します。
+
+```js
+import { mkstemp, unlink } from 'node:fs/promises';
+
+export default {
+  async fetch() {
+    const { path, handle } = await mkstemp('/tmp/lines-');
+    try {
+      await handle.writeFile('one\r\ntwo\n');
+      const lines = [];
+      for await (const line of handle.readLines({ start: 0, autoClose: false })) {
+        lines.push(line);
+      }
+      return Response.json(lines);
+    } finally {
+      await handle.close();
+      await unlink(path);
+    }
+  },
+};
+```
+
+- `fs.mkstemp(prefix[, options], callback)` のコールバックと `fs.mkstempSync()` の戻り値は `{ path, fd }` です。`fs.promises.mkstemp()` と `node:fs/promises` では `{ path, handle }` を取得できます。文字列、Buffer、ファイル URL の接頭辞にランダムな 6 文字を加え、読み書き用のファイルを排他的に新規作成します。モードは `0600` を指定しますが、Worker の一時領域はリクエストごとに分離され、POSIX の権限ビットは適用されません。使用後はファイルを閉じて削除してください。
+- `FileHandle.readLines(options)` は実行環境の読み取りストリームを使った `readline.Interface` を返します。`encoding`、`start`、`end`（指定位置を含む）、`highWaterMark`、`signal` を利用できます。既定では読み取りの完了時にファイルを閉じます。開いたままにする場合は `autoClose: false` を指定します。
+- `node:buffer` からインポートした `Blob`、`File` とそのスライスに対して `blob.textStream()` を呼ぶと、UTF-8 テキストの読み取りストリームを取得できます。グローバルのコンストラクターやプロトタイプは書き換えません。`fs.openAsBlob()` は成功時に Promise を返します。ファイルが存在しない場合やオプションが不正な場合は同期的に例外が発生するため、呼び出し自体を `try`/`catch` で囲んでください。`fs.openAsBlobSync()` は直接 Blob を返します。Worker ではどちらも開いた時点のスナップショットになり、その後ファイルを変更しても Blob は無効になりません。
+- `fs.Utf8Stream` は文字列やバイト列をまとめてパスまたはファイル記述子に書き込みます。`flush()`、`flushSync()`、`reopen()`、`end()`、`destroy()` を利用できます。非同期の書き込み中に `flushSync()` を呼ぶと、後からキューに入ったデータだけが書き込まれ、順序が入れ替わることがあります。保留中の書き込みも待つには `flush(callback)` を使ってください。リクエストを終了する前に `end()` を呼び、`close` イベントを待ってください。フラッシュ後も Worker の一時ファイルは永続化されません。
+- `ReadableStreamTee(stream, true)` は 2 本目のストリーム用にチャンクを複製します。フラグを省略すると実行環境の `tee()` を使います。Web ストリームと Blob の追加機能は Node.js 互換性のない Worker でも利用できます。
 
 ### ZIP アーカイブと圧縮
 
@@ -198,9 +273,8 @@ const message = await text(note.contentIterator({ maxSize: 1024 }));
 
 #### 実行環境の選択
 
-- ネイティブ zlib が有効な場合は workerd の圧縮処理、ストリーム、Buffer、ファイルシステムを利用し、不足する ZIP、CRC-32C、イテレーターの API を補います。Cloudflare Vite ではビルド時の組み込みモジュール一覧から判定します。一覧に zlib があっても `no_nodejs_zlib` で無効にしている場合は `nodeCompat: false` を指定してください。
-- CLI と `workerd` 条件を指定した esbuild は、作業ディレクトリーに `wrangler.json`、`wrangler.jsonc`、`wrangler.toml` のいずれか 1 つがあれば、トップレベルと各環境の設定を確認します。すべての環境で Node.js 互換性が有効なら、ネイティブの Buffer、イベント、ストリームを使います。zlib は個別に判定し、さらに互換日付が `2024-09-23` 以降か `nodejs_zlib` が明示されていれば、ネイティブ zlib を選びます。`2026-08-04` 以降は workerd の両方の Node.js 互換モードが既定で有効です。各モードの無効化フラグと `no_nodejs_zlib` も判定に含めます。
-- ほかのバンドラーや自動判定できない場合は `nodeCompat: true` でネイティブ実装を選択できます。明示した `nodeCompat` の値が優先されます。Phinbel が Cloudflare の設定を変更することはありません。
+- ネイティブ zlib が有効な場合は workerd の圧縮処理、ストリーム、Buffer、ファイルシステムを利用し、不足する ZIP、CRC-32C、イテレーターの API を補います。
+- [Worker の自動判定](#worker-の自動判定)では zlib の有無を個別に確認します。ネイティブ zlib には Node.js 互換性に加え、`2024-09-23` 以降の互換日付か `nodejs_zlib` が必要です。`no_nodejs_zlib` が指定されている場合は JavaScript 実装を使います。`2026-08-04` 以降は workerd の両方の Node.js 互換モードが既定で有効です。それぞれの無効化フラグを考慮します。
 - `nodeCompat: false` の場合や Node.js 互換性を確認できない場合は、Worker 向けに同梱の JavaScript 実装を使います。Upwind では既定で Edge ルートに適用し、通常の Node.js ルートでは組み込み実装を維持します。明示的な外部化、既存の互換実装、プロジェクトのエイリアスを優先します。除外する名前は `exclude: ['node:zlib', 'zlib']` のように個別に指定します。
 - どちらの実装も gzip、DEFLATE（zlib 形式と raw 形式）、形式を自動判別する `unzip`、Brotli、Zstandard で同期 API、コールバック、Transform ストリームを使えます。`crc32`、`crc32c`、`codes`、`constants` も提供します。名前付きインポートを使うと、バンドラーが使わないコーデックを除外できます。
 - JS 版の Brotli は最初のストリーム末尾で停止します。Zstandard はスキップ可能なフレームを含め、連続するフレームを処理します。`info: true` で `engine.bytesWritten` を参照でき、`rejectGarbageAfterEnd: true` で末尾の余分なデータを拒否できます。`maxOutputLength` は一括処理用です。ストリームでは読み出す側で出力量を制限してください。
@@ -222,7 +296,7 @@ const message = await text(pull(input, compressGzip(), decompressGzip()));
 
 ### パッケージ内のファイル変換
 
-`phinbel()` または CLI を使えば、次のパッケージにも追加設定なしで対応します。バンドラーが読み込んだ検証済みのファイルだけをメモリー上で書き換えます。インストール済みのファイルや、他のパッケージからの `fs`、`child_process`、`cpu-features`、`node-gyp-build` の読み込みには影響しません。
+`phinbel()` または CLI を使えば、次のパッケージにも追加設定なしで対応します。バンドラーが読み込んだ検証済みのファイルだけをメモリー上で書き換えます。インストール済みのファイルや、他のパッケージからの `child_process`、`cpu-features`、`node-gyp-build` の読み込みには影響しません。
 
 | パッケージ             | 検証したバージョン | 処理内容                                                                                                         |
 | ---------------------- | ------------------ | ---------------------------------------------------------------------------------------------------------------- |
@@ -236,7 +310,7 @@ const message = await text(pull(input, compressGzip(), decompressGzip()));
 | `node-liblzma`         | 0.4.1-rc4〜5.2.0   | 各版の JavaScript API を維持し、ネイティブ実装や WebAssembly を同梱の XZ コーデックに置き換えます。              |
 | `@upstash/qstash`      | 2.11.0〜2.13.0     | 共有 ESM チャンクを含め、ローカル開発サーバー用の `import($("fs"))` などの動的な読み込みを取り除きます。         |
 
-- `safe-buffer` と `safer-buffer` は実行環境の `Buffer` を優先し、使えない場合はアダプター内の互換実装を使います。`safer-buffer` のルートは `SlowBuffer`、`allocUnsafe`、`allocUnsafeSlow` を公開しません。`buffer` と `node:buffer` の直接読み込みには影響しません。
+- `safe-buffer` と `safer-buffer` は実行環境の `Buffer` を優先し、使えない場合はアダプター内の互換実装を使います。互換実装は `base64url` の大文字・小文字を区別せず、出力時はパディングを省きます。UTF-8 の先頭の BOM を保持し、途中で切れた文字を Node.js と同様に置換します。`safer-buffer` のルートは `SlowBuffer`、`allocUnsafe`、`allocUnsafeSlow` を公開しません。`buffer` と `node:buffer` の直接読み込みには別の組み込みルールが適用されます。
 - `ulid`、`crypto-random-string`、`bcryptjs` は `nodejs_compat` なしで使えます。`bcrypt` を `bcryptjs` に切り替える場合は、利用する API の互換性を確認したうえで `overrides` を指定してください。
 - **SSH** には `nodejs_compat` が必要です。`node-ssh` が内部で使う `ssh2` にも適用します。`ssh2` 1.0.0〜2.0.0 が圧縮パケットを処理するときに呼び出す zlib の内部 API も置換します。ローカルの Worker でメモリー上のストリームを使い、即時圧縮の `zlib` と認証後に圧縮を始める `zlib@openssh.com` の両方で SFTP 接続を検証しています。認証後のキープアライブには `node:timers` を使います。実際に利用できる接続先と暗号方式は Workers の TCP と暗号 API によります。Windows のエージェント用の実行ファイルは起動できません。
 - **XZ** は XZ/LZMA2 のバッファー処理、コールバック、ストリームに対応します。Node.js 向けは `Buffer` と Node.js のストリームを使うため `nodejs_compat` が必要です。3.0.0 以降のブラウザー向け、`/inline`、`/wasm` では互換フラグなしで Promise と Web Streams が使えます。ブラウザー向けの同期 API は元の仕様どおり例外になります。入力全体をメモリーに保持し、処理の終了時に出力するため、データ量を制限してください。展開時の `memlimit` は辞書と出力サイズの両方に適用します。ネイティブの並列処理、独自のフィルター列、WASM のポインターや独自ローダーは使えません。
@@ -321,6 +395,8 @@ export default defineConfig({
 ```
 
 `phinbel/vite`、`phinbel/rollup`、`phinbel/rolldown`、`phinbel/esbuild`、`phinbel/webpack`、`phinbel/rspack`、`phinbel/rsbuild` からデフォルトまたは名前付きの `phinbel` を読み込めます。従来の `phinbel.vite()` なども引き続き使えます。Rollup では node-resolve と commonjs の前に置きます。Vite ではビルド時のサーバー環境に適用し、必要に応じて `environments` で対象を絞れます。
+
+ネイティブの `node:` モジュールを読み込む場合は、ES モジュール形式で出力してください。Rollup と Rolldown では `output.format: 'es'` を使います。どちらも読み込み先の解決後に出力形式を決めるため、互換実装だけを使う IIFE では `nodeCompat: false` を指定してください。自動判定時に IIFE 出力だと分かる esbuild と Vite では互換実装を選びます。webpack 系でも、`process.getBuiltinModule` を使えない v1 の Worker には互換実装を使います。
 
 ## Next.js と Upwind
 

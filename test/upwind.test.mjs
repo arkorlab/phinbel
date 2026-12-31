@@ -158,6 +158,10 @@ test('Turbopack redirects runtime imports in eligible graphs and preserves proje
   const runtime = [
     'node:buffer',
     'buffer',
+    'node:fs',
+    'fs',
+    'node:fs/promises',
+    'fs/promises',
     'node:util',
     'util',
     'node:module',
@@ -172,6 +176,8 @@ test('Turbopack redirects runtime imports in eligible graphs and preserves proje
     'zlib/iter',
     'node:stream/iter',
     'stream/iter',
+    'node:stream/web',
+    'stream/web',
   ];
   assert.ok(rule({ nodeCompat: true }).condition.all.some((item) => item.not === 'browser'));
   assert.equal(rule({ registry: { rules: [] } }), undefined);
@@ -202,10 +208,12 @@ test('Turbopack redirects runtime imports in eligible graphs and preserves proje
   };
   const iter = "import {pull} from 'node:stream/iter'; import('zlib/iter'); require('stream/iter')";
   const nodes =
-    "import {isLatin1} from 'node:buffer'; export {debounce} from 'util'; require('node:module'); import('readline/promises')";
+    "import {isLatin1} from 'node:buffer'; export {debounce} from 'util'; require('node:module'); import('readline/promises'); import {mkstemp} from 'fs/promises'; require('node:fs')";
   const native = await apply(rule({ nodeCompat: true }), nodes);
   for (const file of [
     'native-buffer.js',
+    'native-fs-promises.js',
+    'native-fs.cjs',
     'native-util.js',
     'native-module.cjs',
     'native-readline-promises.js',
@@ -215,6 +223,8 @@ test('Turbopack redirects runtime imports in eligible graphs and preserves proje
     const plain = await apply(settings, nodes);
     assert.ok(plain.includes('adapters/node/buffer.js'));
     assert.ok(plain.includes('adapters/node/readline-promises.js'));
+    assert.ok(plain.includes("require('node:fs')"));
+    assert.ok(plain.includes("import {mkstemp} from 'fs/promises'"));
     assert.ok(plain.includes("require('node:module')"));
     assert.ok(plain.includes("export {debounce} from 'util'"));
     const imports = "import 'node:util'; import('module'); require('util'); import 'node:module'";

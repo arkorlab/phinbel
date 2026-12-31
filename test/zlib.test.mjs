@@ -498,6 +498,7 @@ test('Cloudflare Vite delegates compression to workerd and supplies only its mis
   for (const [compatibilityFlags, nodeCompat, native] of [
     [[], undefined, false],
     [config.compatibilityFlags, undefined, true],
+    [['nodejs_compat', 'no_nodejs_zlib'], undefined, false],
     [['nodejs_compat', 'no_nodejs_zlib'], false, false],
   ]) {
     const root = await project(t);
@@ -553,5 +554,92 @@ test('Cloudflare Vite delegates compression to workerd and supplies only its mis
       status: 200,
       body: JSON.stringify(['ok', 0xe3069283, 'alias']),
     });
+  }
+});
+
+test('Cloudflare Vite never applies the entry Worker’s native zlib setting to an auxiliary Worker', async (t) => {
+  const root = await project(t);
+  const worker = {
+    name: 'primary',
+    entrypoint: 'worker.js',
+    compatibilityDate: '2025-10-01',
+    compatibilityFlags: ['nodejs_compat'],
+  };
+  const auxiliary = {
+    ...worker,
+    name: 'secondary',
+    compatibilityFlags: ['nodejs_compat', 'no_nodejs_zlib'],
+  };
+  await writeFile(
+    join(root, 'cloudflare.config.ts'),
+    'export default ' + JSON.stringify({ worker }),
+  );
+  await writeFile(
+    join(root, 'worker.js'),
+    `import {gzipSync,gunzipSync} from 'node:zlib'
+     export default {fetch(){return new Response(gunzipSync(gzipSync('ok')))}}`,
+  );
+  const builder = await createBuilder({
+    root,
+    configFile: false,
+    logLevel: 'error',
+    plugins: [
+      phinbel.vite(),
+      cloudflare({
+        types: { generate: false },
+        viteEnvironment: { name: 'primary' },
+        auxiliaryWorkers: [{ config: auxiliary }],
+      }),
+    ],
+  });
+  await builder.buildApp();
+  for (const target of [worker, auxiliary]) {
+    const dir = builder.environments[target.name].config.build.outDir;
+    const code = await readFile(join(dir, 'index.js'), 'utf8');
+    assert.equal(/from\s*['"]node:zlib['"]/.test(code), target === worker);
+    assert.deepEqual(await request(code, target.compatibilityFlags), { status: 200, body: 'ok' });
+  }
+});
+
+test('Cloudflare Vite uses cloudflare.config.ts for zlib even with a leftover Wrangler file', async (t) => {
+  const root = await project(t);
+  await writeFile(
+    join(root, 'wrangler.json'),
+    JSON.stringify({
+      compatibility_date: '2025-10-01',
+      compatibility_flags: ['nodejs_compat'],
+    }),
+  );
+  await writeFile(
+    join(root, 'worker.js'),
+    `
+    import {gzipSync,gunzipSync} from 'node:zlib'
+    export default { fetch(){return new Response(gunzipSync(gzipSync('ok')))} }
+  `,
+  );
+  for (const dynamic of [false, true]) {
+    const flags = ['nodejs_compat', 'no_nodejs_zlib'];
+    await writeFile(
+      join(root, 'cloudflare.config.ts'),
+      `
+      export const api = {name:'example',entrypoint:'worker.js',compatibilityDate:'2025-10-01',
+        compatibilityFlags:${dynamic ? 'getFlags()' : JSON.stringify(flags)}};
+      function getFlags(){return ${JSON.stringify(flags)}}
+      export default { worker: api };
+    `,
+    );
+    const builder = await createBuilder({
+      root,
+      configFile: false,
+      logLevel: 'error',
+      plugins: [phinbel.vite(), cloudflare({ types: { generate: false } })],
+    });
+    await builder.buildApp();
+    const code = await readFile(
+      join(root, '.cloudflare/output/v1/workers/default/bundle/index.js'),
+      'utf8',
+    );
+    assert.equal(/from\s*['"]node:zlib['"]/.test(code), false);
+    assert.deepEqual(await request(code, flags), { status: 200, body: 'ok' });
   }
 });

@@ -28,7 +28,16 @@ test('a project without config or matches skips optional tooling', () => {
     for (const host of ['esbuild', 'rolldown', 'rollup', 'vite', 'webpack', 'rspack', 'rsbuild']) {
       const { default: plugin } = await import('phinbel/' + host)
       const instance = plugin()
-      if (host === 'esbuild') instance.setup({ initialOptions: {conditions: ['workerd']}, onResolve() {}, onLoad() {} })
+      if (host === 'esbuild') {
+        const { build } = await import('esbuild')
+        await build({
+          stdin: { contents: 'export default 1' },
+          conditions: ['workerd'],
+          bundle: true,
+          write: false,
+          plugins: [instance],
+        })
+      }
     }
     const { default: upwind } = await import('phinbel/upwind')
     upwind().modifyConfig({}, { projectDir: process.cwd(), target: 'cloudflare', phase: 'phase-production-build' })
@@ -36,7 +45,7 @@ test('a project without config or matches skips optional tooling', () => {
   ]);
 });
 
-test('esbuild does not enter JavaScript hooks for unrelated imports', async (t) => {
+test('esbuild skips resolve and load hooks for unrelated imports', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'phinbel-filters-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const pkg = join(root, 'node_modules/plain');
@@ -69,9 +78,11 @@ test('esbuild does not enter JavaScript hooks for unrelated imports', async (t) 
         return plugin.setup(hooks);
       },
     };
-    const result = await build({ ...options, plugins: [probe] });
-    assert.deepEqual(calls, []);
-    assert.equal(result.outputFiles[0].text, baseline.outputFiles[0].text);
+    for (const conditions of [undefined, ['workerd']]) {
+      const result = await build({ ...options, conditions, plugins: [probe] });
+      assert.deepEqual(calls, []);
+      assert.equal(result.outputFiles[0].text, baseline.outputFiles[0].text);
+    }
   }
 });
 

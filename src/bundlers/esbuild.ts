@@ -7,9 +7,8 @@ import { createResolver } from '../core.js';
 import { browserDisabled, browserProbe } from '../esbuild-browser.js';
 import { requestFilter, requestNames, transformFilter } from '../filters.js';
 import { getRegistry } from '../registry.js';
-import { runtimeSources } from '../rules.js';
 import { nativeBinding } from '../runtime-bindings.js';
-import type { wranglerTarget } from '../wrangler.js';
+import { provides as workerProvides, workerTarget } from '../wrangler.js';
 
 // Shared with the root unplugin factory. The dedicated entry point doesn't
 // need the other bundler integrations or their dependencies.
@@ -17,34 +16,83 @@ export function phinbel(inline: PluginOptions = {}): Plugin {
   return {
     name: 'phinbel',
     setup(build) {
-      const { absWorkingDir = process.cwd(), conditions } = build.initialOptions;
+      const { absWorkingDir = process.cwd(), conditions, format, platform } = build.initialOptions;
       const options = loadOptions(inline, absWorkingDir);
+      const infer = options.nodeCompat === undefined && conditions?.includes('workerd');
       const registry = getRegistry(options.registry);
       const names = requestNames(options, registry);
+      // A browser bundle defaults to IIFE. It cannot import node: URLs.
+      const iife = format === 'iife' || (!format && (!platform || platform === 'browser'));
+      const unverified = new Set<string>();
+      // Read Worker metadata only for an active rule or a surviving
+      // external import, and re-evaluate it on each rebuild.
+      let state: ReturnType<typeof initialize> | undefined;
+      function initialize() {
+        const target = infer ? workerTarget(absWorkingDir) : undefined;
+        const resolver = createResolver(options, {
+          target,
+          allowNative: target ? !iife : undefined,
+          unverified: infer
+            ? (source, requirement) => unverified.add(source + ' requires ' + requirement)
+            : undefined,
+        });
+        return { target, resolver };
+      }
+      if (infer) {
+        build.onStart(() => {
+          state = undefined;
+          unverified.clear();
+        });
+        // esbuild's JS API only exposes surviving external imports in
+        // the in-memory metafile, which callers need not request.
+        build.initialOptions.metafile = true;
+        build.onEnd(({ errors, metafile }) => {
+          if (errors.length) return;
+          // Check the output after tree-shaking. An installed shim, a
+          // browser mapping or a removed import needs no runtime module.
+          for (const output of Object.values(metafile?.outputs ?? {})) {
+            for (const edge of output.imports) {
+              if (
+                edge.external &&
+                edge.path.startsWith('node:') &&
+                workerProvides((state ??= initialize()).target, edge.path) === undefined
+              )
+                unverified.add('The bundle imports ' + edge.path);
+            }
+          }
+          if (!unverified.size) return;
+          return {
+            warnings: [
+              {
+                text:
+                  [...unverified].sort().join('. ') +
+                  '. Could not verify Worker compatibility. Set nodeCompat to true or false to match the runtime.',
+              },
+            ],
+          };
+        });
+      }
       if (!names.size) return;
-      const resolver = createResolver(options);
       const sourceFilter = transformFilter(options, registry);
       if (sourceFilter) {
         build.onLoad({ filter: sourceFilter, namespace: 'file' }, ({ path, suffix }) => {
           if (suffix) return;
           const files = new Set<string>();
+          const { resolver } = (state ??= initialize());
           const contents = resolver.transform(path, readFileSync(path, 'utf8'), {
             fileDependencies: files,
           });
           if (contents !== undefined) return { contents, loader: 'js', watchFiles: [...files] };
         });
       }
-      // Wrangler can enable Node APIs and disable native zlib independently.
-      // Read its config once, only if a runtime import actually needs it.
-      const infer = options.nodeCompat === undefined && conditions?.includes('workerd');
-      let worker: Promise<ReturnType<typeof wranglerTarget>> | undefined;
       const filter = requestFilter(names, 'esbuild', infer ? true : options.nodeCompat);
       build.onResolve({ filter }, async (args) => {
         if (!args.importer || args.pluginData === browserProbe) return;
         // The compat adapters themselves import workerd's built-ins.
         // A plain esbuild browser build has no resolver for those URLs.
         if (nativeBinding(args.path, args.importer)) return { path: args.path, external: true };
-        if (!resolver.has(args.path)) return;
+        if (!names.has(args.path)) return;
+        const { resolver } = (state ??= initialize());
         const original = await build.resolve(args.path, {
           kind: args.kind,
           resolveDir: args.resolveDir,
@@ -65,13 +113,6 @@ export function phinbel(inline: PluginOptions = {}): Plugin {
           // Leave esbuild in charge of emitting its disabled module.
           return;
         }
-        const runtime = runtimeSources.get(args.path);
-        const target =
-          infer && runtime
-            ? await (worker ??= import('../wrangler.js').then(({ wranglerTarget }) =>
-                wranglerTarget(absWorkingDir),
-              ))
-            : undefined;
         let path, errors;
         try {
           path = resolver.resolve(
@@ -80,7 +121,6 @@ export function phinbel(inline: PluginOptions = {}): Plugin {
             original.errors.length ? null : original.path,
             kind,
             { fileDependencies: inputs, missingDependencies: inputs },
-            target ? target.zlib || runtime?.host !== 'node:zlib' : undefined,
           );
         } catch (error) {
           // Keep watching missing candidates even when no override resolves yet.

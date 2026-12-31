@@ -40,8 +40,15 @@ export function requestFilter(names: Set<string>, framework: string, native?: bo
   // test/filters.test.mjs bundles each facade in isolation to check this list.
   const ids = new Set(names);
   for (const [source, rule] of runtimeSources) {
-    if (!names.has(source) || !(native ?? (framework === 'vite' || !rule.portable))) continue;
+    if (!names.has(source) || !(native ?? !rule.portable)) continue;
     ids.add(rule.host);
+    if (rule.host === 'node:fs' || rule.host === 'node:fs/promises') {
+      ids.add('node:events');
+      ids.add('node:buffer');
+      ids.add('node:url');
+      ids.add('node:fs/promises');
+      if (rule.host === 'node:fs') ids.add('node:path');
+    }
     if (rule.host === 'node:util') ids.add('node:assert');
     if (rule.host === 'node:module') {
       ids.add('node:path');
