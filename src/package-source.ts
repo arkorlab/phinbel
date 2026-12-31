@@ -18,6 +18,41 @@ import { watchRules, watchSource } from './watch-source.js';
 type Row = [string, string | string[], string | string[], string, boolean?];
 const files: Row[] = [
   [
+    'simple-git',
+    '4.3.0',
+    ['dist/index.mjs', 'dist/index.cjs'],
+    'Execute a subset of Git commands on local Worker files with isomorphic-git. Version reports that backend, not a host binary.',
+    true,
+  ],
+  [
+    '@napi-rs/simple-git',
+    '1.2.0',
+    'index.js',
+    'Initialize and inspect local Git repositories without loading a native git2 binding.',
+    true,
+  ],
+  [
+    'git-rev-sync',
+    '3.0.2',
+    'index.js',
+    'Read Git branches and object IDs from local HEAD and ref files without invoking a shell.',
+    true,
+  ],
+  [
+    'gitlog',
+    '5.1.0',
+    'dist/index.js',
+    'Read local Git history through isomorphic-git with the original field and result parsers.',
+    true,
+  ],
+  [
+    'git-raw-commits',
+    '5.0.1',
+    'src/index.js',
+    'Read commit messages and ranges with isomorphic-git and the original stream interface.',
+    true,
+  ],
+  [
     '@napi-rs/nice',
     '1.1.1',
     'nice.js',
@@ -1132,6 +1167,44 @@ export function packageSource(
   const assets = packageAssets(file, entry, track);
   const bundled = '/bundle/node_modules/' + name + '/' + entry;
   switch (name) {
+    case 'simple-git':
+      return code
+        .replace(/from "node:child_process"/, 'from ' + adapterRequest(file, 'git/command.js'))
+        .replace(
+          'require("node:child_process")',
+          'require(' + adapterRequest(file, 'git/command.js') + ')',
+        );
+    case '@napi-rs/simple-git':
+      return code.includes('module.exports.Repository = nativeBinding.Repository')
+        ? 'module.exports=require(' + adapterRequest(file, 'git/repository.js') + ');'
+        : code;
+    case 'git-rev-sync': {
+      const start = code.indexOf('function _command(cmd, args) {');
+      const end = code.indexOf('function _getGitDirectory(start) {');
+      if (start < 0 || end <= start || !code.includes("require('shelljs')")) return code;
+      return (
+        code
+          .slice(0, start)
+          .replace("var childProcess = require('child_process');", '')
+          .replace("require('graceful-fs')", "require('node:fs')")
+          .replace("var shell = require('shelljs');", '')
+          .replace("var HAS_NATIVE_EXECSYNC = childProcess.hasOwnProperty('spawnSync');", '') +
+        'function _command(){throw new Error("This operation requires the Git executable");}\n' +
+        code.slice(end).replace('start = module.parent.filename;', 'start = process.cwd();')
+      );
+    }
+    case 'gitlog':
+      return code
+        .replace(
+          'import { execFile, } from "node:child_process";',
+          'import {execFilePromise} from ' + adapterRequest(file, 'git/log.js') + ';',
+        )
+        .replace('var execFilePromise = promisify(execFile);', '');
+    case 'git-raw-commits':
+      return code.replace(
+        "import { GitClient } from '@conventional-changelog/git-client'",
+        'import { GitClient } from ' + adapterRequest(file, 'git/log.js'),
+      );
     case '@napi-rs/nice': {
       const start = code.indexOf('let nice\n');
       const end = code.indexOf('module.exports.WindowsThreadPriority =');
