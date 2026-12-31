@@ -149,8 +149,15 @@ test('native and WASM rewrites leave customized loaders and unrelated imports al
     assert.ok(result, file);
     assert.equal(resolver.transform(file, result), undefined);
   }
-  for (const name of ['node-gyp-build', 'cpu-features', 'fs', 'child_process']) {
+  for (const name of ['node-gyp-build', 'cpu-features', 'child_process']) {
     assert.equal(resolver.has(name), false);
+  }
+  // File handles are tracked only in modules that also import fs-ext.
+  // None of the liblzma entries may have its filesystem imports redirected.
+  for (const name of ['fs', 'node:fs', 'fs/promises', 'node:fs/promises']) {
+    assert.equal(resolver.has(name), true);
+    assert.equal(resolver.resolve(name, native), undefined);
+    assert.equal(resolver.resolve(name, join(root, 'wasm/bindings.js')), undefined);
   }
 });
 
