@@ -18,6 +18,20 @@ import { watchRules, watchSource } from './watch-source.js';
 type Row = [string, string | string[], string | string[], string, boolean?];
 const files: Row[] = [
   [
+    '@duckdb/node-bindings',
+    '2.0.1-r.2',
+    'duckdb.js',
+    'Use the linked DuckDB Wasm CPU engine for in-memory connections, queries, and read-only Arrow chunks.',
+    true,
+  ],
+  [
+    '@duckdb/node-api',
+    '2.0.1-r.2',
+    ['lib/DuckDBConnection.js', 'lib/DuckDBDataChunk.js'],
+    'Read primitive columns from DuckDB Wasm and use its positional parameter binding.',
+    true,
+  ],
+  [
     'onnxruntime-node',
     '1.31.1',
     'dist/index.js',
@@ -1245,6 +1259,46 @@ export function packageSource(
   const assets = packageAssets(file, entry, track);
   const bundled = '/bundle/node_modules/' + name + '/' + entry;
   switch (name) {
+    case '@duckdb/node-bindings': {
+      if (!code.includes('const getNativeNodeBinding =')) return code;
+      // Use this binding release's public enum values. The library version
+      // identifies the installed Wasm engine, verified against getVersion().
+      const definitions = assets.read('duckdb.d.ts').toString('utf8');
+      const enums: Record<string, Record<string, number | string>> = {};
+      for (const [, name, body] of definitions.matchAll(/export enum (\w+) \{([^}]+)\}/g)) {
+        const values: Record<string, number | string> = {};
+        for (const [, key, value] of body.matchAll(/^\s*(\w+) = (\d+),/gm)) {
+          values[key] = Number(value);
+          values[value] = key;
+        }
+        enums[name] = values;
+      }
+      return (
+        'module.exports=require(' +
+        adapterRequest(file, 'duckdb.js') +
+        ').bindings(' +
+        JSON.stringify(enums) +
+        ',require(' +
+        adapterRequest(file, 'portable/duckdb-version.cjs') +
+        '));'
+      );
+    }
+    case '@duckdb/node-api':
+      if (entry === 'lib/DuckDBConnection.js') {
+        const original = 'async run(sql, values, types) {';
+        return code.includes('phinbelQuery')
+          ? code
+          : code.replace(
+              original,
+              original +
+                'if(values && node_bindings_1.default.phinbelQuery)return new DuckDBMaterializedResult_1.DuckDBMaterializedResult(await node_bindings_1.default.phinbelQuery(this.connection,sql,values,types));',
+            );
+      }
+      return code.replace(
+        'const vector = (0, vectorRegistry_1.createDuckDBVector)(node_bindings_1.default.data_chunk_get_vector(this.chunk, columnIndex), this.rowCount);',
+        'const data=node_bindings_1.default.data_chunk_get_vector(this.chunk,columnIndex);' +
+          'const vector=data.getItem?Object.assign(data,{type:require("./DuckDBLogicalType").DuckDBLogicalType.create(data.logical).asType()}):(0,vectorRegistry_1.createDuckDBVector)(data,this.rowCount);',
+      );
     case 'onnxruntime-node':
       return code.includes('require("./backend")')
         ? 'module.exports=require(' + adapterRequest(file, 'ml/onnx.js') + ');'

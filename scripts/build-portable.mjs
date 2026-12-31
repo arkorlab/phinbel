@@ -132,3 +132,4 @@ await buildMagic(outdir);
 await writeNotices(outdir + '/', password, database, lzma, canvas, level, down, sass);
 
 await import('./build-callbacks.mjs');
+await import('./build-duckdb.mjs');

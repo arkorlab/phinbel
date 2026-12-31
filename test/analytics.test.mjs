@@ -24,3 +24,54 @@ test('PGlite initializes an isolated database with text search and PL/pgSQL', (t
  }finally{await db.close();}`,
     /module-.*\.wasm$/,
   ));
+
+test('DuckDB links an independent in-memory runtime per instance', (t) =>
+  checkWorker(
+    t,
+    `import * as duck from '@duckdb/duckdb-wasm/dist/duckdb-node-blocking.cjs';`,
+    `const bundle={mainModule:'duckdb-eh.wasm',mainWorker:''};
+ const runtime=globalThis.DUCKDB_RUNTIME;
+ async function instance(){
+   const db=await duck.createDuckDB({eh:bundle,mvp:bundle},new duck.VoidLogger(),duck.NODE_RUNTIME);
+   await db.instantiate();
+   return db;
+ }
+ const a=await instance();
+ const c=a.connect();
+ try{
+   assert.equal(c.query("select version() as v").get(0).v,a.getVersion());
+   c.query('create table numbers as select * from range(3)');
+   assert.equal(Number(c.query('select sum(range)::bigint as s from numbers').get(0).s),3);
+   assert.equal(globalThis.DUCKDB_RUNTIME,runtime);
+ }finally{c.close();a.reset();}`,
+    /duckdb-eh.*\.wasm$/,
+  ));
+
+test('DuckDB Node API reads Arrow chunks, binds parameters and checks connection lifetimes', (t) =>
+  checkWorker(
+    t,
+    `import {DuckDBInstance} from '@duckdb/node-api';
+ import binding from '@duckdb/node-bindings';`,
+    `const db=await DuckDBInstance.create(':memory:',{threads:1});
+ const c=await db.connect();
+ try{
+   const version=await c.runAndReadAll('select version() as v');
+   assert.equal(version.getRows()[0][0],binding.library_version());
+   await c.run('create table items(id integer, label varchar)');
+   const insert=await c.run('insert into items values (1,?),(2,NULL)',["it\\'s text"]);
+   assert.equal(Number(insert.rowsChanged),2);
+   const rows=await c.runAndReadAll('select id, label, id=1 as present from items order by id');
+   assert.deepEqual(rows.columnNames(),['id','label','present']);
+   assert.deepEqual(rows.getRows(),[[1,"it's text",true],[2,null,false]]);
+   assert.deepEqual(rows.getRowObjects()[1],{id:2,label:null,present:false});
+   assert.equal(rows.columnType(0).toString(),'INTEGER');
+   const many=await c.runAndReadAll('select i::bigint as number from range(2130) t(i) order by i');
+   assert.equal(many.getRows()[2129][0],2129n);
+   await assert.rejects(c.run('select * from no_such_table'));
+   await assert.rejects(c.run('select ?', [{bad:true}]));
+ }finally{c.closeSync();db.closeSync();}
+ await assert.rejects(c.run('select 1'));
+ await assert.rejects(db.connect());
+ await assert.rejects(DuckDBInstance.create('/tmp/db'));`,
+    /duckdb-eh.*\.wasm$/,
+  ));

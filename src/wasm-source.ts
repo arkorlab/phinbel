@@ -7,6 +7,7 @@ import { postgresSource } from './pglite-source.js';
 // of the exact published version together. Never compile a buffer at runtime.
 type Row = [string, string | string[], string | string[], boolean?];
 const files: Row[] = [
+  ['@duckdb/duckdb-wasm', '1.33.1-dev57.0', 'dist/duckdb-node-blocking.cjs', true],
   ['@electric-sql/pglite', '0.6.4', ['dist/chunk-CN4FP43F.js', 'dist/chunk-7UUTIDJI.js'], true],
   ['onnxruntime-web', '1.31.1', ['dist/ort.bundle.min.mjs', 'dist/ort.wasm.bundle.min.mjs']],
   ['@tensorflow/tfjs-backend-wasm', '4.22.0', 'wasm-out/tfjs-backend-wasm.js'],
@@ -108,6 +109,50 @@ export function wasmSource(
   track?: (file: string) => void,
 ) {
   switch (name) {
+    case '@duckdb/duckdb-wasm': {
+      const start = code.indexOf('instantiateWasm(e,r){globalThis.DUCKDB_RUNTIME={};');
+      const end = code.indexOf('instantiateImpl(e){', start);
+      const exports = /0&&\(module.exports=\{([\w,]+)\}\);/.exec(code);
+      if (start < 0 || end < 0 || !exports) return code;
+      // Keep DuckDB's blocking Node VFS and Arrow integration. Give each
+      // database its own file caches instead of using a global runtime.
+      const patched = (
+        code.slice(0, start) +
+        'instantiateWasm(e,r){const m=new WebAssembly.Instance(phinbelWasm,e);r(m,phinbelWasm);return m.exports;}' +
+        code.slice(end)
+      )
+        .replace('var Z={_files:new Map', 'function phinbelRuntime(){const Z={_files:new Map')
+        .replace('};var rl=He(Yn());', '};return Z}var Z=phinbelRuntime();var rl=He(Yn());')
+        .replaceAll(
+          'ENVIRONMENT_IS_WORKER=typeof WorkerGlobalScope<"u"',
+          'ENVIRONMENT_IS_WORKER=false',
+        )
+        .replace(
+          /convertJsFunctionToWasm=\(e,r\)=>\{if\(typeof WebAssembly\.Function.{1,430}return _\},wasmTable=/g,
+          'convertJsFunctionToWasm=phinbelCallback,wasmTable=',
+        )
+        .replaceAll('globalThis.DUCKDB_RUNTIME', 'Module.phinbelRuntime')
+        .replaceAll(
+          '...e,instantiateWasm:this.instantiateWasm.bind(this)',
+          '...e,phinbelRuntime:this._runtime,instantiateWasm:this.instantiateWasm.bind(this)',
+        )
+        .replaceAll(
+          'ENVIRONMENT_IS_NODE=typeof process=="object"&&typeof process.versions=="object"&&typeof process.versions.node=="string"&&process.type!="renderer"',
+          'ENVIRONMENT_IS_NODE=false',
+        )
+        .replace(
+          /require\("(os|path|fs|crypto|stream|events|zlib|url|net|tls|http|https|util)"\)/g,
+          'require("node:$1")',
+        )
+        .replace('module.exports=cl(Hp);', 'const phinbelDuck=cl(Hp);export default phinbelDuck;')
+        .replace(exports[0], 'export const {' + exports[1] + '}=phinbelDuck;');
+      return link(
+        callbacks(file, patched),
+        './duckdb-eh.wasm',
+        'return(await Br()).wasmExceptions&&p.eh?new Et(e,r,p.eh.mainModule):new bt(e,r,p.mvp.mainModule)',
+        'return new Et(e,r===Z?phinbelRuntime():r,p.eh?.mainModule??"duckdb-eh.wasm")',
+      );
+    }
     case '@electric-sql/pglite': {
       const env =
         'ENVIRONMENT_IS_NODE=globalThis.process?.versions?.node&&globalThis.process?.type!="renderer";';
