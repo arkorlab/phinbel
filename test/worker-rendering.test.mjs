@@ -1,7 +1,12 @@
+import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import test from 'node:test';
 
+import { build } from 'esbuild';
+import phinbel from 'phinbel/esbuild';
+
 import { checkWorker } from './worker-build.mjs';
+import { request } from './workerd.mjs';
 
 const fixture = join(import.meta.dirname, 'fixtures/rendering');
 
@@ -66,6 +71,46 @@ test('Vue 3 compiles trusted SSR templates with loops, dynamic attributes and es
     assert.ok(html.includes('<li id="b">last</li>'));
   `,
   );
+});
+
+test('Vue server rendering follows the production and development branches of the Node entry', async () => {
+  for (const mode of ['production', 'development']) {
+    const { outputFiles, metafile } = await build({
+      stdin: {
+        resolveDir: import.meta.dirname,
+        contents: `
+          import {createSSRApp} from 'vue';
+          import {renderToString} from '@vue/server-renderer';
+          export default {async fetch(){
+            const app=createSSRApp({template:'<main>{{label}}</main>',data:()=>({label:'a & b'})});
+            return new Response(await renderToString(app));
+          }};
+        `,
+      },
+      bundle: true,
+      format: 'esm',
+      target: 'es2022',
+      platform: 'browser',
+      conditions: ['workerd', 'worker', 'module'],
+      define: { 'process.env.NODE_ENV': JSON.stringify(mode) },
+      write: false,
+      metafile: true,
+      external: ['node:*'],
+      plugins: [phinbel({ nodeCompat: true, mode: 'strict' })],
+    });
+    const inputs = Object.keys(metafile.inputs);
+    const renderer =
+      mode === 'production' ? 'server-renderer.cjs.prod.js' : 'server-renderer.cjs.js';
+    assert.ok(inputs.some((path) => path.endsWith('/@vue/server-renderer/index.js')));
+    assert.ok(
+      inputs.some((path) => path.endsWith('/@vue/server-renderer/dist/' + renderer)),
+      mode,
+    );
+    assert.deepEqual(await request(outputFiles[0].text, [], '2026-12-17'), {
+      status: 200,
+      body: '<main>a &amp; b</main>',
+    });
+  }
 });
 
 test('Happy DOM parses and mutates a document without running page code', async (t) => {

@@ -71,9 +71,33 @@ async function unpack(root, dir, name, { version, filename }) {
     cwd: dir,
     file: join(root, filename),
     strip: 1,
-    filter: (path, entry) =>
-      entry.type === 'File' &&
-      /\.(?:[cm]?js|json|txt|utf8|bpe|svg|ttf|pfb|bcmap|afm|icc|styl|ts-jest-digest)$/.test(path),
+    filter: (path, entry) => {
+      if (entry.type !== 'File') return false;
+      // Include the static assets read by source transforms. Leave unrelated
+      // prebuilds, large Wasm variants and source maps in their archives.
+      if (
+        /\.(?:[cm]?js|json|txt|utf8|bpe|svg|ttf|pfb|bcmap|afm|icc|styl|ts-jest-digest|d\.ts)$/.test(
+          path,
+        )
+      )
+        return true;
+      switch (name) {
+        case '@electric-sql/pglite':
+          return /\/dist\/(?:pglite\.data|(?:initdb|pglite)\.wasm)$/.test(path);
+        case 'html-docx-js':
+          return /\/build\/assets\/[^/]+\.(?:xml|rels)$/.test(path);
+        case 'kuromojin':
+          return /\/dict\/(?:kuromojin\.dict|NOTICE\.md)$/.test(path);
+        case '@mapbox/mbtiles':
+          return path.endsWith('/lib/schema.sql');
+        case 'swagger-typescript-api':
+          return /\.(?:ejs|eta)$/.test(path);
+        case 'swagger-ui-dist':
+          return /(?:\.(?:css|html|png)|\/(?:NOTICE|LICENSE))$/.test(path);
+        default:
+          return false;
+      }
+    },
   });
   const manifest = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'));
   assert.equal(manifest.name, name);

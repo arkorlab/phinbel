@@ -34,7 +34,9 @@ const entries: [string, string, string, string, string][] = [
     '@vue/server-renderer',
     '3.5.48',
     'dist/server-renderer.esm-bundler.js',
-    'dist/server-renderer.cjs.js',
+    // Keep the package's production/development switch. Both selected
+    // renderers have their own scoped template compiler rule.
+    'index.js',
     'Vue component templates with server-side rendering',
   ],
   [
