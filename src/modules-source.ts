@@ -1,6 +1,8 @@
 import { adapterRequest } from './package-assets.js';
 
 const sources: [string, string, string[]][] = [
+  ['@babel/register', '8.1.8', ['lib/index.js']],
+  ['esbuild-register', '3.6.0', ['dist/node.js']],
   ['@graphql-tools/code-file-loader', '9.1.4', ['esm/load-from-module.js']],
   ['require-from-string', '2.0.2', ['index.js']],
   ['require-all', '3.0.0', ['index.js']],
@@ -29,6 +31,29 @@ export function moduleSource(name: string, entry: string, file: string, code: st
   const path = adapterRequest(file, 'modules/load.js');
   const loader = 'require(' + path + ')';
   switch (name) {
+    case '@babel/register': {
+      if (
+        !code.includes('export { register as default, revert };') ||
+        !code.includes("import pirates from 'pirates';")
+      )
+        return code;
+      return (
+        'import {transformSync} from "@babel/core";import {babel,revert} from ' +
+        adapterRequest(file, 'modules/register.js') +
+        ';function register(opts){return babel(transformSync,opts)}Object.assign(register,{revert});export {register as default,revert};'
+      );
+    }
+    case 'esbuild-register':
+      if (
+        !code.includes('function register(esbuildOptions = {})') ||
+        !code.includes('exports.register = register;')
+      )
+        return code;
+      return (
+        'const {esbuild}=require(' +
+        adapterRequest(file, 'modules/register.js') +
+        ');const {transformSync}=require("esbuild");exports.register=opts=>esbuild(transformSync,opts);'
+      );
     case 'resolve-from':
       return code
         .replace(

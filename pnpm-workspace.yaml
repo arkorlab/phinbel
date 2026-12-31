@@ -3,6 +3,8 @@
 packages:
   - 'test/fixtures/rendering'
   - 'test/fixtures/syntax'
+  # Keep Babel 8 separate from the Babel 7 Jest transform.
+  - 'test/fixtures/hooks'
 
 # Only the explicit install step may change node_modules.
 verifyDepsBeforeRun: false

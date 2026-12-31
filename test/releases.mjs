@@ -24,6 +24,7 @@ import './documents.test.mjs';
 import './pdf-operations.test.mjs';
 import './build-tools.test.mjs';
 import './local-builds.test.mjs';
+import './registration.test.mjs';
 import './syntax.test.mjs';
 import './worker-files.test.mjs';
 import './watch.test.mjs';

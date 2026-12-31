@@ -22,7 +22,7 @@ const { metafile: native } = await build({
     'native-module-api': src + 'module.ts',
     'native-readline': src + 'readline/index.ts',
   },
-  external: ['node:*', './parseargs.js', './parser.js'],
+  external: ['node:*', './parseargs.js', './parser.js', './registration.js'],
 });
 // Isolate the parsers so named imports of other helpers can omit them.
 const parsers = await Promise.all(

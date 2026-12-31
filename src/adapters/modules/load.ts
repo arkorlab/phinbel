@@ -49,7 +49,7 @@ function namespace(value: any) {
 // invoke it as a generic fallback for arbitrary dynamic imports. In particular
 // the cache belongs to one module graph, not the Worker isolate: two requests
 // can have different /tmp files with exactly the same path.
-function graph(opts: Options) {
+export function graph(opts: Options) {
   const cache: Record<string, Entry> = Object.create(null);
   const exts = opts.extensions ?? (opts.typescript ? scriptExtensions : undefined);
 
