@@ -20,6 +20,7 @@ import './metrics.test.mjs';
 import './template-packages.test.mjs';
 import './worker-rendering.test.mjs';
 import './tokenization.test.mjs';
+import './documents.test.mjs';
 import './worker-files.test.mjs';
 import './watch.test.mjs';
 import './level.test.mjs';

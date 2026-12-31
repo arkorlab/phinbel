@@ -77,3 +77,23 @@ export function svgFonts(entry: string, code: string, assets: ReturnType<typeof 
     code.replace(open, () => 'fontkit.create(' + file + ')')
   );
 }
+
+// excel-export keeps a shared strings table in module scope. A separate
+// closure per invocation also permits reentrancy from beforeCellWrite.
+export function workbook(entry: string, code: string) {
+  if (entry === 'sheet.js') return code.replace('delete e;', '');
+  const init = "require('node-zip');";
+  const anchor = 'var sharedStringsFront =';
+  if (!code.startsWith(init) || !code.includes(anchor) || !code.includes('delete xlsx;'))
+    return code;
+  return (
+    code
+      .replace(init, "var JSZip = require('node-zip');")
+      .replace(/Date\.prototype\.(?:getJulian|oaDate) = function\(\) \{[^}]*\};/g, '')
+      .replace(/\bdelete (?:e|shareStrings|xlsx);/g, '')
+      .replace(anchor, 'function workbook(){var exports={};\n' + anchor) +
+    '\nreturn exports;}\n' +
+    'exports.execute = config => workbook().execute(config);\n' +
+    'exports.executeAsync = (config, cb) => workbook().executeAsync(config, cb);\n'
+  );
+}

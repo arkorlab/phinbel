@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url';
 import enhancedResolve from 'enhanced-resolve';
 import { createResolver, resolveWorker, rules, validateOptions } from 'phinbel/core';
 
+import { rendering } from './fixtures/rendering/resolve.mjs';
+
 const require = createRequire(import.meta.url);
 const importer = import.meta.filename;
 const crc = 'fast-crc32c';
@@ -30,21 +32,25 @@ test('pinned package roots resolve to the registered implementations', () => {
     mainFields: ['browser', 'main'],
   });
   for (const name of new Set(rules.map((rule) => rule.name))) {
-    const version = dependencies[name] ?? devDependencies[name];
+    const context = name === 'sass' ? rendering : import.meta;
+    const version =
+      dependencies[name] ??
+      devDependencies[name] ??
+      require('./fixtures/rendering/package.json').devDependencies[name];
     // Keep the legacy native bigint-buffer addon out of the development install.
     if (name === 'bigint-buffer') continue;
     // Node resolves pnpm links for a module, but findPackageJSON keeps the link.
-    const dir = dirname(realpathSync(findPackageJSON(name, import.meta.url)));
+    const dir = dirname(realpathSync(findPackageJSON(name, context.url)));
     const roots = new Set([
-      require.resolve(name),
-      fileURLToPath(import.meta.resolve(name)),
-      resolveWorker(import.meta.dirname, name, 'import'),
-      resolveWorker(import.meta.dirname, name, 'require'),
+      createRequire(context.url).resolve(name),
+      fileURLToPath(context.resolve(name)),
+      resolveWorker(context.dirname, name, 'import'),
+      resolveWorker(context.dirname, name, 'require'),
     ]);
     const matches = rules.filter((rule) => rule.name === name && rule.version === version);
     assert.ok(matches.length, name);
     if (matches.some((rule) => rule.preferNode)) {
-      roots.add(browserDefault(import.meta.dirname, name));
+      roots.add(browserDefault(context.dirname, name));
     }
     for (const rule of matches) {
       const entry = join(dir, rule.entry);

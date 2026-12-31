@@ -1,6 +1,7 @@
 // Only the listed compiler modules are eligible for interpreted codegen.
 // Core verifies the package manifest and the on-disk path before inspecting JS.
 const compilers: [string, string, ...string[]][] = [
+  ['zstd-codec', '0.1.5', 'lib/zstd-codec-binding-wasm.js'],
   [
     '@vue/server-renderer',
     '3.5.48',

@@ -6,6 +6,8 @@ import { adapterRequest, packageAssets } from './package-assets.js';
 // of the exact published version together. Never compile a buffer at runtime.
 type Row = [string, string | string[], string | string[], boolean?];
 const files: Row[] = [
+  ['zstd-codec', '0.1.5', ['lib/module.js', 'lib/zstd-codec-binding-wasm.js'], true],
+  ['xmllint-wasm', '5.3.0', ['index-browser.mjs', 'index-node.js', 'xmllint-browser.mjs']],
   ['lightningcss-wasm', '1.33.0', ['index.mjs', 'wasm-node.mjs']],
   ['@rollup/wasm-node', ['4.71.1', '5.2.1'], 'dist/wasm-node/bindings_wasm.js', true],
   ['@resvg/resvg-wasm', '2.6.2', 'index.mjs'],
@@ -100,6 +102,31 @@ export function wasmSource(
   track?: (file: string) => void,
 ) {
   switch (name) {
+    case 'xmllint-wasm':
+      return xmlLint(entry, code);
+    case 'zstd-codec': {
+      if (entry === 'lib/module.js')
+        return code.includes("require('./zstd-codec-binding-wasm.js')(Module)")
+          ? 'exports.run = f => {const mod = { onRuntimeInitialized(){f(mod)} }; require("./zstd-codec-binding-wasm.js").default(mod);};'
+          : code;
+      const binary =
+        /var wasmBinaryFile="data:application\/octet-stream;base64,(AGFzbQ[\w+/=]+)";/.exec(code);
+      const start = "if (typeof exports === 'object' && typeof module === 'object')";
+      const offset = code.indexOf(start);
+      if (!binary || offset < 0 || !code.includes('Module = Module || {};')) return code;
+      return (
+        asset(Buffer.from(binary[1], 'base64')) +
+        code
+          .slice(0, offset)
+          .replace(binary[0], 'var wasmBinaryFile="zstd.wasm";')
+          .replace(
+            'Module = Module || {};',
+            'Module = Object.assign(Module || {}, {' + instantiate + '});',
+          )
+          .replace('ENVIRONMENT_HAS_NODE=typeof process==="object"', 'ENVIRONMENT_HAS_NODE=false') +
+        '\nexport default Module;'
+      );
+    }
     case 'lightningcss-wasm': {
       if (entry === 'wasm-node.mjs')
         return link(
@@ -391,4 +418,43 @@ export function wasmSource(
     default:
       return code;
   }
+}
+
+// Reuse xmllint's validation, limits, MEMFS and error reporting. Only the
+// channel between the caller and its dedicated worker is replaced. Each
+// invocation has its own stdout, stderr, heap and Emscripten instance.
+function xmlLint(entry: string, code: string) {
+  if (entry === 'index-node.js')
+    return code.includes("new Worker(require('path').resolve(__dirname, './xmllint-node.js'))")
+      ? 'module.exports = require("./index-browser.mjs");'
+      : code;
+  if (entry === 'index-browser.mjs') {
+    const start = code.indexOf("worker = new Worker(new URL('./xmllint-browser.mjs'");
+    const end = code.indexOf('worker.postMessage(preprocessedOptions);', start);
+    if (start < 0 || end < 0) return code;
+    return (
+      'import {validate as runValidation} from "./xmllint-browser.mjs";\n' +
+      code.slice(0, start) +
+      'runValidation(preprocessedOptions, data => onmessage({data})).catch(onerror);' +
+      code.slice(end + 'worker.postMessage(preprocessedOptions);'.length)
+    );
+  }
+  const start = code.indexOf("if (typeof exports === 'object' && typeof module === 'object')");
+  const body = code.indexOf(';(function initWorker() {', start);
+  const end = code.indexOf("addEventListener('message', onWorkerMessage);", body);
+  if (start < 0 || body < 0 || end < 0 || !code.includes('h.instantiateWasm')) return code;
+  const implementation = code
+    .slice(body + ';(function initWorker() {'.length, end)
+    .replace('Module({', 'return Module({' + instantiate + ',')
+    .replace(
+      /,\s*locateFile\(path\) \{[\s\S]*?return new URL\('\.\/xmllint\.wasm', import\.meta\.url\)\.href;\s*\}/,
+      '',
+    );
+  return (
+    'import phinbelWasm from "./xmllint.wasm";\n' +
+    code.slice(0, start) +
+    'export async function validate(data,postMessage){' +
+    implementation +
+    '\nreturn onWorkerMessage({data});}\n'
+  );
 }

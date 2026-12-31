@@ -1,5 +1,5 @@
 import { dartSass } from './dart-source.js';
-import { standardFonts, svgFonts } from './document-source.js';
+import { standardFonts, svgFonts, workbook } from './document-source.js';
 import { esbuildWasm } from './esbuild-source.js';
 import { instrumentationRules, instrumentationSource } from './instrumentation-source.js';
 import { kuromojin } from './japanese-source.js';
@@ -16,6 +16,68 @@ import { watchRules, watchSource } from './watch-source.js';
 
 type Row = [string, string | string[], string | string[], string, boolean?];
 const files: Row[] = [
+  [
+    'libxmljs2',
+    '0.37.0',
+    'index.js',
+    'Parse UTF-8 XML and query the document with XPath using xmldom and xpath. No DTD or native API.',
+    true,
+  ],
+  [
+    'viz.js',
+    '2.1.2',
+    ['full.render.js', 'lite.render.js'],
+    'Use the in-memory Graphviz runtime without mounting a native Node filesystem.',
+  ],
+  [
+    'graphviz',
+    '0.0.9',
+    'lib/deps/graph.js',
+    'Render DOT to SVG and other text formats with Graphviz Wasm in the request.',
+    true,
+  ],
+  [
+    'excel-export',
+    ['0.3.11', '0.5.1'],
+    'index.js',
+    'Keep workbook state local to one execution and avoid deleting lexical bindings.',
+    true,
+  ],
+  [
+    'excel-export',
+    '0.5.1',
+    'sheet.js',
+    'Avoid deleting a lexical binding in the worksheet writer.',
+    true,
+  ],
+  [
+    'node-zip',
+    '1.1.1',
+    'lib/nodezip.js',
+    'Export the JSZip constructor wrapper without writing a global.',
+    true,
+  ],
+  [
+    'xlsx-style',
+    '0.8.13',
+    ['dist/cpexcel.js', 'ods.js', 'xlsx.js'],
+    'Resolve the code page tables and sheet utilities from this installation.',
+    true,
+  ],
+  [
+    'officegen',
+    '0.6.5',
+    'lib/core/index.js',
+    'Use the Transform and PassThrough constructors provided by the host.',
+    true,
+  ],
+  [
+    '@dsnp/parquetjs',
+    '1.9.4',
+    ['dist/gen-nodejs/parquet_types.js', 'dist/lib/util.js'],
+    'Link the browser protocol implementation in Thrift and retain the Worker filesystem.',
+    true,
+  ],
   [
     'lindera',
     '7.5.0',
@@ -930,6 +992,47 @@ export function packageSource(
   const assets = packageAssets(file, entry, track);
   const bundled = '/bundle/node_modules/' + name + '/' + entry;
   switch (name) {
+    case 'libxmljs2':
+      return code.includes("const bindings = require('./lib/bindings');")
+        ? 'module.exports = require(' + adapterRequest(file, 'xml.js') + ');'
+        : code;
+    case 'viz.js':
+      return code.replace(
+        'ENVIRONMENT_IS_NODE=typeof process==="object"',
+        'ENVIRONMENT_IS_NODE=false',
+      );
+    case 'graphviz': {
+      const start = code.indexOf('Graph.prototype.render = function(type_or_options,');
+      const end = code.indexOf('// Compatibility', start);
+      if (start < 0 || end < 0 || !code.includes('spawn(cmd, parameters)')) return code;
+      return (
+        code.slice(0, start).replace(/,\s*spawn  = require\('child_process'\).spawn;/, ';') +
+        'Graph.prototype.render = require(' +
+        adapterRequest(file, 'graphviz.js') +
+        ').render;\n' +
+        code.slice(end)
+      );
+    }
+    case 'excel-export':
+      return workbook(entry, code);
+    case 'node-zip':
+      return code.replace('global.JSZip = JSZip;', '');
+    case 'xlsx-style':
+      return code
+        .replace("var cpt = require('./cpt' + 'able');", 'var cpt = cptable;')
+        .replace("if(typeof cptable === 'undefined') cptable = ", 'var cptable = ')
+        .replace('var styles = {}; // shared styles', 'var styles = {}, style_builder, ODS;')
+        .replace('; QUOTE =', '; var QUOTE =')
+        .replace(/^(\s*)(_(?:hash|list)Index) =/gm, '$1var $2 =')
+        .replaceAll('out.length = k;', 'out = out.slice(0, k);')
+        .replace('curbuf.length = curbuf.l;', 'curbuf = curbuf.slice(0, curbuf.l);')
+        .replace("require('xl' + 'sx').utils", "require('./xlsx').utils");
+    case 'officegen':
+      return code.replace(/ \|\| require\('readable-stream\/(?:transform|passthrough)'\)/g, '');
+    case '@dsnp/parquetjs':
+      return code
+        .replace(/require\(['"]thrift['"]\)/g, 'require("thrift/lib/nodejs/lib/thrift/browser.js")')
+        .replace('require("fs")', 'require("node:fs")');
     case 'lindera':
       return code.includes('module.exports.CharacterFilter = nativeBinding.CharacterFilter')
         ? 'module.exports = require(' + adapterRequest(file, 'nlp/filters.js') + ');'
