@@ -47,7 +47,7 @@
     "./package.json": "./package.json"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && esbuild \"src/adapters/encoding/*.ts\" \"src/adapters/nanoid/3.*.ts\" src/adapters/bigint2.ts --bundle --external:#phinbel/utf8 --external:./web.js --platform=neutral --packages=external --format=cjs --target=es2023 --outbase=src/adapters --outdir=dist/adapters --out-extension:.js=.cjs --log-level=warning && esbuild src/adapters/nanoid/web.ts --bundle --platform=browser --format=esm --target=es2023 --outfile=dist/adapters/nanoid/web.js --log-level=warning && esbuild src/adapters/xz/codec.ts --bundle --format=esm --platform=neutral --target=es2023 --outfile=dist/adapters/xz/codec.js --log-level=warning && node scripts/build-zlib.mjs && node scripts/build-node.mjs",
+    "build": "tsc -p tsconfig.json && esbuild \"src/adapters/encoding/*.ts\" \"src/adapters/nanoid/3.*.ts\" src/adapters/bigint2.ts --bundle --external:#phinbel/utf8 --external:./web.js --external:*/buffer.cjs --external:*/base64url.cjs --platform=neutral --packages=external --format=cjs --target=es2023 --outbase=src/adapters --outdir=dist/adapters --out-extension:.js=.cjs --log-level=warning && esbuild src/adapters/nanoid/web.ts --bundle --platform=browser --format=esm --target=es2023 --outfile=dist/adapters/nanoid/web.js --log-level=warning && esbuild src/adapters/xz/codec.ts --bundle --format=esm --platform=neutral --target=es2023 --outfile=dist/adapters/xz/codec.js --log-level=warning && node scripts/build-zlib.mjs && node scripts/build-node.mjs",
     "test": "pnpm run build && node --test test/*.test.mjs",
     "prepack": "pnpm run build",
     "test:releases": "pnpm run build && node --test test/releases.mjs",

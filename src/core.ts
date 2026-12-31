@@ -8,6 +8,7 @@ import { getRegistry, getSourceRules, type CompatibilityRegistry } from './regis
 import { awsCjsOnly, runtimeSources, xzImportOnly } from './rules.js';
 import { nativeBinding } from './runtime-bindings.js';
 import { rewriteSource, sourceFilter } from './source-rules.js';
+import { provides as workerProvides, type WorkerTarget } from './wrangler.js';
 
 export { sourceRules } from './rules.js';
 export { rules, unsupported } from './registry.js';
@@ -271,6 +272,7 @@ function publishedEntry(
   dependencies?: enhancedResolve.ResolveContext,
 ) {
   if (
+    source !== 'crypto-random-string' &&
     source !== 'bigint-buffer' &&
     source !== '@aws-sdk/util-utf8-node' &&
     source !== '@aws-sdk/util-base64-node' &&
@@ -283,16 +285,33 @@ function publishedEntry(
   if (!manifest || !statSync(manifest, { throwIfNoEntry: false })?.isFile()) return;
   dependencies?.fileDependencies?.add(manifest);
   const pkg: unknown = JSON.parse(readFileSync(manifest, 'utf8'));
-  if (!record(pkg) || pkg.name !== source || !text(pkg.version) || !text(pkg.main)) return;
+  if (!record(pkg) || pkg.name !== source || !text(pkg.version)) return;
   const dir = dirname(manifest);
-  if (source === 'node-liblzma') {
+  const main = source === 'crypto-random-string' ? './browser.js' : pkg.main;
+  if (!text(main)) return;
+  if (source === 'crypto-random-string') {
+    // 5.0.0 has neither a default nor a workerd export. Use its own
+    // browser entry only if the host couldn't select an implementation.
+    const map = pkg.exports;
+    if (
+      pkg.version !== '5.0.0' ||
+      pkg.type !== 'module' ||
+      pkg.main !== undefined ||
+      !record(map) ||
+      map.node !== './index.js' ||
+      map.browser !== main ||
+      map.types !== './index.d.ts' ||
+      Object.keys(map).length !== 3
+    )
+      return;
+  } else if (source === 'node-liblzma') {
     const root = record(pkg.exports) && pkg.exports['.'];
     if (
       !xzImportOnly.includes(pkg.version) ||
       pkg.type !== 'module' ||
-      pkg.main !== './lib/lzma.js' ||
+      main !== './lib/lzma.js' ||
       !record(root) ||
-      root.import !== pkg.main ||
+      root.import !== main ||
       Object.keys(root).some((key) => key !== 'import' && key !== 'types')
     )
       return;
@@ -302,16 +321,16 @@ function publishedEntry(
     if (!['0.1.0', '0.1.2', '0.1.3'].includes(pkg.version)) return;
     const base = pkg.version === '0.1.0' ? 'build/src/' : 'dist/';
     if (
-      pkg.main !== base + 'node.js' ||
+      main !== base + 'node.js' ||
       !record(pkg.browser) ||
-      pkg.browser[pkg.main] !== base + 'browser.js'
+      pkg.browser[main] !== base + 'browser.js'
     )
       return;
   } else {
     // The SDK gamma releases advertise a module file they did not ship.
     if (
       !awsCjsOnly.includes(pkg.version) ||
-      pkg.main !== './dist/cjs/index.js' ||
+      main !== './dist/cjs/index.js' ||
       pkg.module !== './dist/es/index.js'
     )
       return;
@@ -319,7 +338,7 @@ function publishedEntry(
     if (statSync(absent, { throwIfNoEntry: false })) return;
     dependencies?.missingDependencies?.add(absent);
   }
-  const file = join(dir, pkg.main);
+  const file = join(dir, main);
   if (!statSync(file, { throwIfNoEntry: false })?.isFile()) {
     dependencies?.missingDependencies?.add(file);
     return;
@@ -327,7 +346,7 @@ function publishedEntry(
   dependencies?.fileDependencies?.add(file);
   const entry = realpathSync(file);
   const packageDir = realpathSync(dir);
-  if (entry !== join(packageDir, pkg.main)) return;
+  if (entry !== join(packageDir, main)) return;
   const installed = packageAt(entry, dependencies);
   if (
     installed?.source !== source ||
@@ -339,8 +358,19 @@ function publishedEntry(
   return { entry, pkg: installed };
 }
 
-export function createResolver(options: Options = {}) {
+// A build host may know which capabilities are actually available. Keep
+// this separate from the user's explicit choice and from registry data.
+interface RuntimeContext {
+  target?: WorkerTarget;
+  /** Some output formats cannot bind imports from a native adapter. */
+  allowNative?: boolean;
+  unverified?: (source: string, requirement: string) => void;
+}
+
+export function createResolver(options: Options = {}, runtime: RuntimeContext = {}) {
   const registry = validateAndGetRegistry(options);
+  const buffer = options.nodeCompat ?? runtime.target?.globalBuffer;
+  const modules = options.nodeCompat ?? runtime.target?.nodeCompat;
   const { rules, unsupported: reasons } = registry;
   const sourceRules = getSourceRules(registry);
   const unsupported = new Map(Object.entries(reasons));
@@ -386,7 +416,9 @@ export function createResolver(options: Options = {}) {
     );
     if (!rule) return;
     const context = { source, version, importer: file, resolved: file };
-    if (rule.needsNode && options.nodeCompat === false) {
+    if (rule.needsNode && buffer === undefined)
+      runtime.unverified?.(source, 'Node.js built-ins and global Buffer');
+    if (rule.needsNode && buffer === false) {
       notify({
         ...context,
         action: 'unsupported',
@@ -409,6 +441,7 @@ export function createResolver(options: Options = {}) {
     pkg: ReturnType<typeof packageAt>,
     kind?: EntryKind,
     dependencies?: enhancedResolve.ResolveContext,
+    hasStream = modules,
   ) {
     const version = pkg?.version ?? 'unknown';
     function report(action: Finding['action'], reason: string, replacement?: string) {
@@ -449,13 +482,15 @@ export function createResolver(options: Options = {}) {
     if (!rule) return;
     // A browser mapping can select the JS file directly (e.g. keccak).
     // Its runtime requirements still apply, but it needs no redirect.
-    if (rule.needsBuffer && options.nodeCompat === false) {
+    if (rule.needsBuffer && buffer === undefined) runtime.unverified?.(source, 'global Buffer');
+    if (rule.needsStream && hasStream === undefined) runtime.unverified?.(source, 'node:stream');
+    if (rule.needsBuffer && buffer === false) {
       return report(
         'unsupported',
         'The JS implementation needs global Buffer. Enable nodejs_compat.',
       );
     }
-    if (rule.needsStream && options.nodeCompat === false) {
+    if (rule.needsStream && hasStream === false) {
       return report(
         'unsupported',
         'The JS implementation needs node:stream. Enable nodejs_compat.',
@@ -495,7 +530,7 @@ export function createResolver(options: Options = {}) {
     resolved?: string | null,
     kind?: ImportKind,
     dependencies?: enhancedResolve.ResolveContext,
-    native = options.nodeCompat,
+    native = options.nodeCompat ?? workerProvides(runtime.target, runtimeSources.get(source)?.host),
   ) {
     if (!has(source)) return;
     const builtin = builtins.get(source);
@@ -505,7 +540,7 @@ export function createResolver(options: Options = {}) {
       if (nativeBinding(builtin.name, importer)) return;
       // With no target hint, keep the requirement of an existing node: import
       // for native-only supplements. A known plain Worker cannot load them.
-      const useNative = native ?? !builtin.portable;
+      const useNative = runtime.allowNative !== false && (native ?? !builtin.portable);
       const entry = useNative ? builtin.native : builtin.portable;
       if (!entry) return;
       const replacement = join(
@@ -534,7 +569,7 @@ export function createResolver(options: Options = {}) {
         return decide(source, importer, undefined, undefined, kind, dependencies);
       if (options.mode === 'audit') return;
       if (
-        source === 'node-liblzma'
+        source === 'node-liblzma' || source === 'crypto-random-string'
           ? !registry.builtins?.includes(source)
           : !rules.some((r) => r.name === source && r.strategy === 'adapter')
       )
@@ -550,7 +585,7 @@ export function createResolver(options: Options = {}) {
       if (!recovered) return;
       const { entry, pkg } = recovered;
       const path = relative(pkg.dir, entry).split(sep).join('/');
-      if (source === 'node-liblzma') {
+      if (source === 'node-liblzma' || source === 'crypto-random-string') {
         // Let the normal source transform handle the ESM entry and its
         // runtime requirements, exactly as for an import.
         if (
@@ -576,7 +611,15 @@ export function createResolver(options: Options = {}) {
       return decide(source, importer, entry, pkg, kind, dependencies);
     }
     if (!fileId(file)) return;
-    return decide(source, importer, file, packageAt(file, dependencies), kind, dependencies);
+    return decide(
+      source,
+      importer,
+      file,
+      packageAt(file, dependencies),
+      kind,
+      dependencies,
+      native,
+    );
   }
 
   // Loader integrations receive the already-selected file instead of an import.

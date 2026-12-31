@@ -185,8 +185,9 @@ function compilerBuild(compile, createPlugin) {
 }
 
 const builds = {
-  async esbuild(entry, options) {
+  async esbuild(entry, options, logLevel) {
     const result = await esbuild({
+      logLevel,
       absWorkingDir: dirname(entry),
       entryPoints: [entry],
       bundle: true,
@@ -196,11 +197,11 @@ const builds = {
     });
     return result.outputFiles[0].text;
   },
-  async vite(entry, options) {
+  async vite(entry, options, logLevel = 'error') {
     const result = await vite({
       root: dirname(entry),
       configFile: false,
-      logLevel: 'error',
+      logLevel,
       ssr: { target: 'webworker', noExternal: true, resolve: { conditions: ['workerd'] } },
       build: {
         ssr: entry,
@@ -235,12 +236,12 @@ const builds = {
   },
   webpack: compilerBuild(webpack, webpackPlugin),
   rspack: compilerBuild(rspack, rspackPlugin),
-  async rsbuild(entry, options) {
+  async rsbuild(entry, options, logLevel = 'error') {
     const root = dirname(entry);
     const instance = await createRsbuild({
       cwd: root,
       rsbuildConfig: {
-        logLevel: 'error',
+        logLevel,
         source: { entry: { worker: entry } },
         resolve: { conditionNames: ['workerd', '...'] },
         output: {
@@ -1169,4 +1170,354 @@ test('Rollup respects aliases and externals applied to the file selected by node
       await bundle.close();
     }
   }
+});
+
+test('workerd-only hosts recover the browser export of crypto-random-string 5', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const host of ['vite', 'rollup']) {
+    for (const kind of ['import', 'require']) {
+      await t.test(host + ' ' + kind, async () => {
+        const entry = join(root, 'main.mjs');
+        await writeFile(
+          join(root, 'nested.cjs'),
+          "module.exports=()=>require('crypto-random-string')",
+        );
+        await writeFile(
+          entry,
+          (kind === 'import'
+            ? "import * as api from 'crypto-random-string'"
+            : "import load from './nested.cjs'; const api=load()") +
+            `
+            globalThis.run = async () => {
+              const value = api.cryptoRandomStringAsync({length:11})
+              return [api.default({length:9}).length, typeof value.then, (await value).length]
+            }`,
+        );
+        const findings = [];
+        const code = await builds[host](entry, {
+          mode: 'strict',
+          onFinding: (f) => findings.push(f),
+        });
+        assert.ok(
+          findings.some(
+            (f) =>
+              f.source === 'crypto-random-string' &&
+              f.resolved.endsWith('browser.js') &&
+              f.action === 'replace',
+          ),
+        );
+        const result = await request(
+          code + '\nexport default {async fetch(){return Response.json(await globalThis.run())}}',
+          [],
+        );
+        assert.deepEqual(result, { status: 200, body: '[9,"function",11]' });
+      });
+    }
+  }
+});
+
+test('Rollup warns only for genuine resolution failures while recovering verified exports', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const input = join(root, 'index.mjs');
+  await legacyXz(root);
+  await writeFile(join(root, 'c.cjs'), "module.exports = () => require('crypto-random-string')");
+  await writeFile(
+    input,
+    `
+    import make from 'crypto-random-string'
+    import load from './c.cjs'
+    import marker from './legacy/use.cjs'
+    export default {async fetch(){
+      const dynamic = await import('crypto-random-string')
+      return Response.json([make({length:3}).length,load().default({length:4}).length,
+       (await dynamic.cryptoRandomStringAsync({length:5})).length,marker])
+    }}
+  `,
+  );
+  for (const preserveSymlinks of [false, true]) {
+    const bundle = await rollup({
+      input,
+      preserveSymlinks,
+      onwarn(warning) {
+        assert.fail(warning.message);
+      },
+      plugins: [
+        rollupPlugin({ mode: 'strict' }),
+        nodeResolve({ exportConditions: ['workerd'] }),
+        commonjs(),
+      ],
+    });
+    try {
+      const { output } = await bundle.generate({ format: 'es', inlineDynamicImports: true });
+      assert.deepEqual(output[0].imports, []);
+      assert.deepEqual(output[0].dynamicImports, []);
+      assert.deepEqual(await request(output[0].code, []), {
+        status: 200,
+        body: '[3,4,5,"legacy-xz"]',
+      });
+    } finally {
+      await bundle.close();
+    }
+  }
+});
+
+test('Rollup leaves other warnings, unresolved copies and valid host entries intact', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const input = join(root, 'main.mjs');
+  const name = 'crypto-random-string';
+  const nested = join(root, 'other');
+  await mkdir(nested);
+  await install(
+    nested,
+    name,
+    {
+      version: '5.0.1',
+      type: 'module',
+      exports: { types: './index.d.ts', browser: './browser.js', node: './index.js' },
+    },
+    { 'browser.js': 'export default 123' },
+  );
+  await writeFile(join(nested, 'index.mjs'), "export {default} from 'crypto-random-string'");
+  await writeFile(
+    input,
+    "export {default as a} from 'crypto-random-string';export {default as b} from './other/index.mjs'",
+  );
+  const warnings = [];
+  const bundle = await rollup({
+    input,
+    onwarn: (log) => warnings.push(log),
+    plugins: [
+      rollupPlugin(),
+      {
+        name: 'independent',
+        buildStart() {
+          this.warn('Keep this warning');
+        },
+      },
+      nodeResolve({ exportConditions: ['workerd'] }),
+    ],
+  });
+  await bundle.close();
+  assert.ok(
+    warnings.some(
+      (log) => log.plugin === 'independent' && log.message.includes('Keep this warning'),
+    ),
+  );
+  const failed = warnings.filter((log) => log.plugin === 'node-resolve');
+  assert.equal(failed.length, 1);
+  assert.ok(failed[0].message.includes(join(nested, 'index.mjs')));
+  assert.ok(warnings.some((log) => log.code === 'UNRESOLVED_IMPORT'));
+
+  await writeFile(input, "export {default} from 'crypto-random-string'");
+  for (const options of [{ mode: 'audit' }, { exclude: [name] }, { registry: false }]) {
+    const logs = [];
+    const unhandled = await rollup({
+      input,
+      onwarn: (w) => logs.push(w),
+      plugins: [rollupPlugin(options), nodeResolve()],
+    });
+    await unhandled.close();
+    assert.ok(logs.some((w) => w.plugin === 'node-resolve'));
+  }
+  for (const condition of ['node', 'browser']) {
+    const findings = [];
+    const resolved = await rollup({
+      input,
+      onwarn: (w) => assert.fail(w.message),
+      plugins: [
+        rollupPlugin({ onFinding: (f) => findings.push(f) }),
+        nodeResolve({ exportConditions: [condition] }),
+        commonjs(),
+      ],
+    });
+    await resolved.close();
+    assert.ok(
+      findings.some((f) => f.resolved?.endsWith(condition === 'node' ? 'index.js' : 'browser.js')),
+    );
+  }
+});
+
+test('Rollup forwards the original exports warning if a later resolver handles the import or fails', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const input = join(root, 'entry.mjs');
+  const alias = join(root, 'alias.mjs');
+  await writeFile(input, "export {default} from 'crypto-random-string'");
+  await writeFile(alias, "export default 'resolved later'");
+  for (const fail of [false, true]) {
+    const warnings = [];
+    const bundle = rollup({
+      input,
+      onwarn: (log) => warnings.push(log),
+      plugins: [
+        rollupPlugin(),
+        nodeResolve({ exportConditions: ['workerd'] }),
+        {
+          name: 'late-resolver',
+          resolveId: {
+            order: 'post',
+            handler(id) {
+              if (id !== 'crypto-random-string') return;
+              if (fail) throw new Error('Late resolution failed');
+              return alias;
+            },
+          },
+        },
+      ],
+    });
+    if (fail) await assert.rejects(bundle, /Late resolution failed/);
+    else {
+      const build = await bundle;
+      try {
+        const { output } = await build.generate({ format: 'es' });
+        assert.match(output[0].code, /resolved later/);
+      } finally {
+        await build.close();
+      }
+    }
+    assert.equal(warnings.length, 1);
+    assert.equal(warnings[0].plugin, 'node-resolve');
+    assert.ok(warnings[0].message.includes(input));
+  }
+});
+
+test('Worker bundlers detect a missing global Buffer without Wrangler and honor explicit options', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const entry = join(root, 'entry.mjs');
+  await writeFile(
+    join(root, 'cloudflare.config.ts'),
+    "export default {worker:{compatibilityDate:'2025-10-01'}}",
+  );
+  await writeFile(entry, "import crc from 'fast-crc32c';globalThis.crc=crc.calculate('123456789')");
+  for (const [name, build] of Object.entries(builds)) {
+    await t.test(name, async () => {
+      const findings = [];
+      const options = { root, mode: 'strict', onFinding: (f) => findings.push(f) };
+      // Only the intentionally rejected build should omit its console error.
+      const logLevel = ['esbuild', 'vite', 'rsbuild'].includes(name) ? 'silent' : undefined;
+      await assert.rejects(build(entry, options, logLevel));
+      assert.ok(findings.some((f) => f.source === 'fast-crc32c' && f.action === 'unsupported'));
+      findings.length = 0;
+      const code = await build(entry, { ...options, nodeCompat: true });
+      assert.ok(findings.some((f) => f.source === 'fast-crc32c' && f.action === 'replace'));
+      assert.deepEqual(
+        await request(code + '\nexport default {fetch(){return Response.json(globalThis.crc)}}'),
+        { status: 200, body: '3808858755' },
+      );
+    });
+  }
+});
+
+test('v1 Worker builds avoid native bindings that cannot be loaded by the output format', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const flags = ['nodejs_compat', 'no_nodejs_compat_v2'];
+  const entry = join(root, 'worker.mjs');
+  await writeFile(
+    entry,
+    `import {Buffer} from 'node:buffer'
+     import {gzipSync,gunzipSync} from 'node:zlib'
+     globalThis.run=()=>Buffer.from(gunzipSync(gzipSync('ok'))).toString('hex')`,
+  );
+  // esbuild and Vite use IIFE output here. The webpack family loads native
+  // modules via process.getBuiltinModule, which a v1 Worker lacks.
+  for (const deploy of [
+    'wrangler deploy --compatibility-date 2025-10-01 --compatibility-flags ' + flags.join(' '),
+    'wrangler deploy --compatibility-flags nodejs_compat',
+  ]) {
+    await writeFile(join(root, 'package.json'), JSON.stringify({ scripts: { deploy } }));
+    for (const name of ['esbuild', 'vite', 'webpack', 'rspack', 'rsbuild']) {
+      const found = [];
+      const output = await builds[name](entry, { mode: 'strict', onFinding: (f) => found.push(f) });
+      for (const source of ['node:buffer', 'node:zlib']) {
+        const hit = found.find((f) => f.source === source);
+        assert.ok(hit, name + ' ' + source);
+        assert.doesNotMatch(basename(hit.replacement), /^native/, name + ' ' + source);
+      }
+      const worker = output + '\nexport default {fetch(){return new Response(globalThis.run())}}';
+      assert.deepEqual(await request(worker, flags), { status: 200, body: '6f6b' }, name);
+    }
+  }
+});
+
+test('esbuild checks surviving external Worker imports without a caller-supplied metafile', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const entry = "export {basename} from 'node:path'";
+  const build = (contents, options) =>
+    esbuild({
+      absWorkingDir: root,
+      stdin: { contents, resolveDir: root },
+      bundle: true,
+      write: false,
+      format: 'esm',
+      platform: 'neutral',
+      conditions: ['workerd'],
+      external: ['node:*'],
+      logLevel: 'silent',
+      plugins: [esbuildPlugin()],
+      ...options,
+    });
+  const unknown = await build(entry);
+  assert.equal(unknown.warnings.length, 1);
+  assert.match(unknown.warnings[0].text, /node:path.*nodeCompat/);
+  for (const opts of [{ conditions: [] }, { plugins: [esbuildPlugin({ nodeCompat: true })] }]) {
+    const result = await build(entry, opts);
+    assert.deepEqual(result.warnings, []);
+    assert.equal(result.metafile, undefined);
+  }
+  const unused = await build("const unused = () => import('node:path'); export const a = 1");
+  assert.doesNotMatch(unused.outputFiles[0].text, /node:path/);
+  assert.deepEqual(unused.warnings, []);
+  await writeFile(join(root, 'path.js'), 'export const basename = () => "shim"');
+  const shim = await build(entry, { alias: { 'node:path': './path.js' } });
+  assert.doesNotMatch(shim.outputFiles[0].text, /node:path/);
+  assert.deepEqual(shim.warnings, []);
+  await writeFile(join(root, 'wrangler.toml'), 'compatibility_flags = ["nodejs_compat"]');
+  const partial = await build(entry + "; export {readFile} from 'node:fs'");
+  assert.equal(partial.warnings.length, 1);
+  assert.match(partial.warnings[0].text, /node:fs/);
+  assert.doesNotMatch(partial.warnings[0].text, /node:path/);
+});
+
+test('esbuild rechecks Worker metadata on rebuild and keeps non-Worker builds unchanged', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = join(root, 'worker-configuration.d.ts');
+  const settings = {
+    absWorkingDir: root,
+    entryPoints: ['main.js'],
+    write: false,
+    bundle: true,
+    logLevel: 'silent',
+    plugins: [esbuildPlugin({ mode: 'strict' })],
+  };
+  await writeFile(
+    join(root, 'main.js'),
+    "import crc from 'fast-crc32c';globalThis.crc=crc.calculate('123456789')",
+  );
+  const ctx = await esbuildContext({ ...settings, conditions: ['workerd'] });
+  t.after(() => ctx.dispose());
+  const before = await ctx.rebuild();
+  assert.match(before.warnings[0].text, /global Buffer/);
+  await writeFile(file, '// Runtime types generated with workerd@1.20261217.1 2025-10-01\n');
+  await assert.rejects(ctx.rebuild(), /global Buffer/);
+  assert.deepEqual((await esbuild(settings)).warnings, []);
+  await writeFile(
+    file,
+    '// Runtime types generated with workerd@1.20261217.1 2025-10-01 nodejs_compat\n',
+  );
+  const after = await ctx.rebuild();
+  assert.deepEqual(after.warnings, []);
+  assert.deepEqual(
+    await request(
+      after.outputFiles[0].text +
+        '\nexport default {fetch(){return Response.json(globalThis.crc)}}',
+    ),
+    { status: 200, body: '3808858755' },
+  );
 });

@@ -10,7 +10,7 @@ import { loadOptions } from './config.js';
 import type { Finding } from './core.js';
 import { browserProbe } from './esbuild-browser.js';
 import { defaultRegistry, defineRegistry } from './registry.js';
-import { filesystem, wranglerTarget } from './wrangler.js';
+import { filesystem, workerTarget } from './wrangler.js';
 
 const help = `Phinbel for Cloudflare Workers
 
@@ -22,6 +22,9 @@ check   Trace reachable imports with esbuild without executing or writing the ap
         Defaults to src/index or index (.ts, .js, .mts, .mjs, .tsx, .jsx, .cts, .cjs).
 build   Bundle a Worker as an ES module with compatible replacements.
 add     Save packages needed by configured replacements in dependencies.
+
+check and build infer Node support from local Worker settings, Wrangler
+commands or generated runtime types. Set nodeCompat to override detection.
 
   -o, --outfile <file>   Output file for build
   -c, --config <file>    Config file (defaults to phinbel.config.ts or phinbel.json)
@@ -229,6 +232,7 @@ async function main() {
   if (!checking && (!input || !outfile)) throw new Error('build requires an entry and --outfile');
   const entry = input || defaultEntry();
   const config = options();
+  const target = config.nodeCompat === undefined ? workerTarget(process.cwd()) : undefined;
   const mode = values.strict ? 'strict' : (config.mode ?? 'safe');
   const findings: Finding[] = [];
   let parents: Parents = new Map();
@@ -256,7 +260,7 @@ async function main() {
           mode: (checking || diagnostics) && mode === 'strict' ? 'safe' : mode,
           onFinding: (finding) => report.push(finding),
         }),
-        workerBuiltins(config.nodeCompat, config.nodeCompat ?? wranglerTarget(process.cwd())?.fs),
+        workerBuiltins(config.nodeCompat ?? target?.nodeCompat, config.nodeCompat ?? target?.fs),
       ],
     });
   }

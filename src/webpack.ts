@@ -6,15 +6,29 @@ import type { UnpluginOptions } from 'unplugin';
 import { createResolver, type Options } from './core.js';
 import { workerExternal } from './runtime-bindings.js';
 import { sourceFilter } from './source-rules.js';
+import { workerTarget, type WorkerTarget } from './wrangler.js';
 
-export function sourceLoader(options: Options) {
+export function compilerRuntime(
+  options: Options,
+  compiler: { context: string; options: { resolve: { conditionNames?: readonly string[] } } },
+) {
+  const target =
+    options.nodeCompat === undefined && compiler.options.resolve.conditionNames?.includes('workerd')
+      ? workerTarget(compiler.context)
+      : undefined;
+  // workerExternal binds native adapters via process.getBuiltinModule.
+  // A v1 Worker has node: imports but lacks both global Buffer and process.
+  return { target, allowNative: target ? target.globalBuffer === true : undefined };
+}
+
+export function sourceLoader(options: Options, target?: WorkerTarget) {
   return {
     test: sourceFilter,
     resourceQuery: /^$/,
     resourceFragment: /^$/,
     enforce: 'pre' as const,
     loader: fileURLToPath(new URL('./source-loader.cjs', import.meta.url)),
-    options,
+    options: target ? { ...options, nodeCompat: target.globalBuffer } : options,
   };
 }
 
@@ -47,7 +61,7 @@ export function webpackHooks(
   skipLayer?: (layer: string | null | undefined) => boolean,
 ): UnpluginOptions {
   const name = 'phinbel';
-  const resolver = createResolver(options);
+  let resolver: ReturnType<typeof createResolver>;
   // Probe with the host's resolver, then change the request *before* module
   // rules run. The replacement may require a different parser or loader.
   async function redirect(
@@ -89,7 +103,9 @@ export function webpackHooks(
   return {
     name,
     webpack(compiler) {
-      if (options.nodeCompat !== false && options.mode !== 'audit') {
+      const runtime = compilerRuntime(options, compiler);
+      resolver = createResolver(options, runtime);
+      if ((options.nodeCompat ?? runtime.allowNative) !== false && options.mode !== 'audit') {
         const existing = compiler.options.externals ?? [];
         compiler.options.externals = [
           ...(Array.isArray(existing) ? existing : [existing]),
@@ -98,7 +114,7 @@ export function webpackHooks(
         ];
       }
       compiler.options.module.rules.unshift({
-        ...sourceLoader(options),
+        ...sourceLoader(options, runtime.target),
         ...(skipEntry && { exclude: skipEntry }),
         ...(skipLayer && { issuerLayer: (layer: string) => !skipLayer(layer) }),
       });

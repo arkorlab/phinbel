@@ -3,6 +3,7 @@ import { writeFile } from 'node:fs/promises';
 import { build } from 'esbuild';
 
 import { writeNotices } from './notices.mjs';
+import { workerBuffer } from './worker-buffer.mjs';
 
 const src = 'src/adapters/node/';
 const outdir = 'dist/adapters/node/';
@@ -50,8 +51,20 @@ const parsers = await Promise.all(
     return metafile;
   }),
 );
+const { metafile: shim } = await build({
+  entryPoints: ['phinbel-buffer'],
+  outfile: 'dist/adapters/buffer-shim.cjs',
+  platform: 'browser',
+  target: 'es2023',
+  format: 'cjs',
+  bundle: true,
+  metafile: true,
+  plugins: [workerBuffer],
+});
+await writeNotices('dist/adapters/', shim);
 const { metafile: portable } = await build({
   ...options,
+  plugins: [workerBuffer],
   entryPoints: { 'buffer-api': src + 'buffer.ts', readline: src + 'readline.ts' },
   external: ['./blob.js', './readline/*.js'],
   alias: { 'node:buffer': './' + src + 'portable-buffer.ts', 'node:events': 'phinbel-events' },
