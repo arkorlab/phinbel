@@ -434,6 +434,9 @@ importers:
       '@dsnp/parquetjs':
         specifier: 1.9.4
         version: 1.9.4(bufferutil@4.3.0)(utf-8-validate@6.2.0)
+      '@electric-sql/pglite':
+        specifier: 0.6.4
+        version: 0.6.4
       '@esbuild-kit/core-utils':
         specifier: 3.3.2
         version: 3.3.2
@@ -2223,6 +2226,9 @@ packages:
   '@dsnp/parquetjs@1.9.4':
     resolution: {integrity: sha512-Ecj2ufmbs0RgQOBPvZ+ubEDGPXKhqmfsjMOUx90VxpagTvskYz0NqoFwrRDdUKleqFr3Qv7ivOUZiaBnhUK5eg==}
     engines: {node: '>=24.18.0'}
+
+  '@electric-sql/pglite@0.6.4':
+    resolution: {integrity: sha512-iRuBmkwJ0/vjJ9YQDJC1kk5s1eZI+hiNE9bvLXF7FaO0nvLyYc31l4sek+oDmBkBYz8rJp/XK6gg3SnTdNs0vQ==}
 
   '@emnapi/core@2.0.0-alpha.5':
     resolution: {integrity: sha512-DbeLFquQJyYGwM3LzPdjvb4IRmAAQuTzEmqUGtIAYxlAO4ArfUZ7WMytLWDSsCAYm6MZJNeojaawQQiFrFVehg==}
@@ -16017,6 +16023,8 @@ snapshots:
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
+
+  '@electric-sql/pglite@0.6.4': {}
 
   '@emnapi/core@2.0.0-alpha.5':
     dependencies:

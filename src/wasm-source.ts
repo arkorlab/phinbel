@@ -1,11 +1,13 @@
 import { asset, oniguruma, viz } from './embedded-wasm.js';
 import { adapterRequest, packageAssets } from './package-assets.js';
+import { postgresSource } from './pglite-source.js';
 
 // Workers link Wasm assets as compiled WebAssembly.Module objects, not
 // bytes or instantiated exports. Keep the imports, glue, memory, and ABI
 // of the exact published version together. Never compile a buffer at runtime.
 type Row = [string, string | string[], string | string[], boolean?];
 const files: Row[] = [
+  ['@electric-sql/pglite', '0.6.4', ['dist/chunk-CN4FP43F.js', 'dist/chunk-7UUTIDJI.js'], true],
   ['onnxruntime-web', '1.31.1', ['dist/ort.bundle.min.mjs', 'dist/ort.wasm.bundle.min.mjs']],
   ['@tensorflow/tfjs-backend-wasm', '4.22.0', 'wasm-out/tfjs-backend-wasm.js'],
   ['7z-wasm', '1.2.0', '7zz.es6.js'],
@@ -106,6 +108,20 @@ export function wasmSource(
   track?: (file: string) => void,
 ) {
   switch (name) {
+    case '@electric-sql/pglite': {
+      const env =
+        'ENVIRONMENT_IS_NODE=globalThis.process?.versions?.node&&globalThis.process?.type!="renderer";';
+      if (!code.includes(env)) return code;
+      code = code.replace(env, 'ENVIRONMENT_IS_NODE=false;');
+      code = callbacks(
+        file,
+        code.replace(
+          /convertJsFunctionToWasm=\(e,\w\)=>\{var [^;]+;return \w\},addFunction=/,
+          'convertJsFunctionToWasm=phinbelCallback,addFunction=',
+        ),
+      );
+      return postgresSource(entry, file, code, track);
+    }
     case 'onnxruntime-web': {
       if (!code.includes('ONNX Runtime Web v1.31.1')) return code;
       // ORT Web's default bundle also contains WebGPU and dynamic worker
