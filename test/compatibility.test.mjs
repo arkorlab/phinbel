@@ -6,16 +6,16 @@ import test from 'node:test';
 
 import { createResolver } from 'phinbel/core';
 
-import { build } from './worker-build.mjs';
+import { build, checkWorker } from './worker-build.mjs';
 import { request } from './workerd.mjs';
 
 const require = createRequire(import.meta.url);
 
 async function check(t, body, names, plain = false) {
-  const { code, findings } = await build(t, body, !plain);
+  const { code, findings, modules } = await build(t, body, !plain);
   const replaced = new Set(findings.filter((f) => f.action === 'replace').map((f) => f.source));
   for (const name of names) assert.ok(replaced.has(name), name);
-  const response = await request(code, [], plain ? '2025-10-01' : '2026-12-17');
+  const response = await request(code, [], plain ? '2025-10-01' : '2026-12-17', modules);
   assert.deepEqual(response, { status: 200, body: 'ok' });
 }
 
@@ -178,3 +178,59 @@ test('image operations produce decodable pixels and independent clones', async (
     ['sharp'],
   );
 });
+
+test('sharp reads native WebP, preserves raw bands and writes static images in the request', (t) =>
+  checkWorker(
+    t,
+    `import sharp from "sharp"; import fs from "node:fs"; import jpeg from "jpeg-js";`,
+    `
+    const raw = Buffer.from("ff000000ff000000ffffffff000000ffa500","hex");
+    const rgba = Buffer.from("ff00008000ff00ff0000ff10ffffffff000000ffffa500ee","hex");
+    const input = sharp(raw,{raw:{width:3,height:2,channels:3}});
+    assert.deepEqual(await input.toBuffer(),raw);
+    const gray=await input.clone().greyscale().raw().toBuffer();
+    assert.deepEqual([...gray.subarray(0,5)],[127,220,76,255,0]);
+    const created = sharp({create:{width:1,height:1,channels:4,background:'#808080'}});
+    assert.deepEqual(await created.toBuffer(),Buffer.from([128,128,128,255]));
+
+    // Lossless fixtures encoded by sharp 0.35.6 on Node. Include real partial alpha.
+    for (const [expected,fixture] of [
+      [raw,'UklGRjQAAABXRUJQVlA4TCgAAAAvAkAAAC8gECD4/7BpY/4FBEX+jzb/AbHFbAkUpG3A4u4pWUT/4+oA'],
+      [rgba,'UklGRkIAAABXRUJQVlA4TDYAAAAvAkAAEC9AkG3T+XOc8xoCgiL/RxMQFPk/Gpm0TS3UaJn/Z4EfPEW3ERSkbcDi7jlYRP/j8QA='],
+    ]) {
+      const image=sharp(Buffer.from(fixture,'base64'));
+      const meta=await image.metadata();
+      assert.deepEqual([meta.format,meta.width,meta.height,meta.channels,meta.hasAlpha],
+        ['webp',3,2,expected.length/6,expected === rgba]);
+      const encoded=await image.clone().webp({lossless:true,effort:1}).toBuffer();
+      assert.equal(encoded.toString('ascii',8,12),'WEBP');
+      assert.deepEqual(await sharp(encoded).raw().toBuffer(),expected);
+    }
+    const path='/tmp/converted.webp';
+    const info=await new Promise((resolve,reject)=>input.clone().flip().rotate(90)
+      .toFormat('webp',{lossless:true}).toFile(path,(err,v)=>err?reject(err):resolve(v)));
+    assert.deepEqual([info.format,info.width,info.height,info.size],
+      ['webp',2,3,fs.statSync(path).size]);
+    const reordered=(indexes)=>Buffer.concat(indexes.map(i=>raw.subarray(3*i,3*i+3)));
+    assert.deepEqual(await sharp(path).raw().toBuffer(),reordered([0,3,1,4,2,5]));
+    assert.deepEqual(await input.clone().rotate(-90).raw().toBuffer(),reordered([2,5,1,4,0,3]));
+    assert.deepEqual(await input.clone().rotate(90).rotate(180).flop().raw().toBuffer(),reordered([3,4,5,0,1,2]));
+    assert.deepEqual(await input.toBuffer(),raw);
+    const saved=await sharp(path).toFile('/tmp/out.PNG');
+    assert.equal(saved.format,'png');
+    assert.deepEqual(await sharp('/tmp/out.PNG').raw().toBuffer(),reordered([0,3,1,4,2,5]));
+    await assert.rejects(sharp(path).toFile('/tmp/./converted.webp'),/same file/);
+    await assert.rejects(input.toFile('/tmp/no-extension'),/Unsupported output format/);
+    await assert.rejects(input.clone().raw().toFile('/tmp/out.png'),/Unsupported output format/);
+    assert.throws(()=>input.clone().rotate(45),/90/);
+    assert.throws(()=>input.clone().webp({quality:0}),RangeError);
+    assert.throws(()=>input.clone().webp({animation:true}),/Unsupported/);
+    const jpg=jpeg.encode({width:3,height:2,data:rgba},90).data;
+    const exif=Buffer.from('ffe1002245786966000049492a0008000000010012010300010000000600000000000000','hex');
+    const rotated=sharp(Buffer.concat([jpg.subarray(0,2),exif,jpg.subarray(2)]));
+    assert.equal((await rotated.metadata()).orientation,6);
+    const result=await rotated.rotate().png().toBuffer({resolveWithObject:true});
+    assert.deepEqual([result.info.width,result.info.height],[2,3]);
+    `,
+    /webp_dec.*\.wasm$/,
+  ));

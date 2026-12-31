@@ -132,7 +132,7 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 
 ### Running libraries inside a Worker
 
-`bcrypt` 6.0.0 uses a JS binding, `better-sqlite3` 12.11.1 and 13.2.0 use SQLite in memory or in request-local files, and `sharp` 0.35.6 supports a subset of the PNG, JPEG and raw pixel pipeline. Other versions of those three packages still trigger a review finding. Unknown packages pass through.
+`bcrypt` 6.0.0 uses a JS binding, `better-sqlite3` 12.11.1 and 13.2.0 use SQLite in memory or in request-local files, and `sharp` 0.35.6 supports a subset of the PNG, JPEG, static WebP and raw pixel pipeline. Other versions of those three packages still trigger a review finding. Unknown packages pass through.
 
 The [Worker guide](docs/workers.md) covers these and other adapters, including JS compilers, Wasm, local tasks, files, images, documents and media. It explains how to package binary modules with Wrangler and how to test a real operation. Check the entry selected for each importer with `phinbel check --json`. A successful check cannot establish full API support.
 

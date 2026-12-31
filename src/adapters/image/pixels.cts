@@ -143,6 +143,30 @@ function crop(image: Image, left: number, top: number, width: number, height: nu
   return { width, height, channels: image.channels, data };
 }
 
+// Map EXIF orientations directly to a destination stride. One pass works for
+// every band count, including grayscale and transparent images.
+function orient(image: Image, orientation: number): Image {
+  if (orientation === 1) return image;
+  const { width: w, height: h, channels, data: input } = image;
+  const transpose = orientation >= 5;
+  const width = transpose ? h : w;
+  const height = transpose ? w : h;
+  const dx = [2, 3, 6, 7].includes(orientation) ? -1 : 1;
+  const dy = [3, 4, 7, 8].includes(orientation) ? -1 : 1;
+  const data = new Uint8Array(input.length);
+  for (let y = 0, i = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const u = transpose ? y : x;
+      const v = transpose ? x : y;
+      const col = dx === 1 ? u : width - 1 - u;
+      const row = dy === 1 ? v : height - 1 - v;
+      const offset = (row * width + col) * channels;
+      for (let c = 0; c < channels; c++) data[offset + c] = input[i++];
+    }
+  }
+  return { width, height, channels, data };
+}
+
 // Separable reconstruction with a wider filter footprint for reduction.
 // Weight colour samples by alpha so transparent borders do not bleed.
 function axis(input: Image, target: number, horizontal: boolean, kernel: Kernel): Image {
@@ -248,4 +272,4 @@ function resize(image: Image, options: Resize) {
     );
   return out;
 }
-export = { color, create, decode, convert, encode, crop, resize, dimensions };
+export = { color, create, decode, convert, encode, crop, orient, resize, dimensions };

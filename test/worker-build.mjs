@@ -27,12 +27,20 @@ export async function build(
   );
   const { findings, errors } = JSON.parse(stdout);
   assert.deepEqual(errors, []);
+  return {
+    code: await readFile(join(root, 'out.mjs'), 'utf8'),
+    findings,
+    modules: await wasmModules(root),
+  };
+}
+
+export async function wasmModules(root) {
   const modules = {};
   for (const name of await readdir(root)) {
     if (name.endsWith('.wasm'))
       modules[name] = { type: 'wasm', contents: await readFile(join(root, name)) };
   }
-  return { code: await readFile(join(root, 'out.mjs'), 'utf8'), findings, modules };
+  return modules;
 }
 
 // Issue two requests in one isolate, with a fresh Worker filesystem for each.

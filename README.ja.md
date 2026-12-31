@@ -131,7 +131,7 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 
 ### Worker 内でライブラリーを実行する
 
-`bcrypt` 6.0.0 は JavaScript 実装、`better-sqlite3` 12.11.1 と 13.2.0 はメモリー上またはリクエスト内の一時ファイルを使う SQLite に対応します。`sharp` 0.35.6 は PNG、JPEG、画素データの一部の操作を扱えます。この 3 パッケージのほかのバージョンは引き続き要確認として報告します。未登録パッケージはそのまま通します。
+`bcrypt` 6.0.0 は JavaScript 実装、`better-sqlite3` 12.11.1 と 13.2.0 はメモリー上またはリクエスト内の一時ファイルを使う SQLite に対応します。`sharp` 0.35.6 は PNG、JPEG、静止画 WebP、画素データの一部の操作を扱えます。この 3 パッケージのほかのバージョンは引き続き要確認として報告します。未登録パッケージはそのまま通します。
 
 [Workers 向けガイド](docs/workers.ja.md) に、コンパイラー、Wasm、タスク、ファイル、画像、文書、動画などの対応範囲と Wrangler の設定例をまとめました。`phinbel check --json` でどの依存元に何が適用されたかを確認し、実際に利用する API をリクエスト内でテストしてください。
 

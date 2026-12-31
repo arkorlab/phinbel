@@ -1,15 +1,10 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { extname } from 'node:path';
 
-import decoder, { type WebPModule as Decoder } from '@jsquash/webp/codec/dec/webp_dec.js';
-import dec from '@jsquash/webp/codec/dec/webp_dec.wasm';
-import encoder, { type WebPModule as Encoder } from '@jsquash/webp/codec/enc/webp_enc.js';
-import enc from '@jsquash/webp/codec/enc/webp_enc.wasm';
 import { defaultOptions } from '@jsquash/webp/meta.js';
-import { initEmscriptenModule } from '@jsquash/webp/utils.js';
-import { imageSize } from 'image-size';
 
 import pixels from './pixels.cjs';
+import { encodeWebP, decodeWebP } from './webp-codec.js';
 
 function tokens(options = '') {
   return options.trim().split(/\s+/).filter(Boolean);
@@ -60,10 +55,7 @@ export async function buffer2webpbuffer(data: Uint8Array, _type: string, options
         throw new Error('Unsupported cwebp option: ' + key);
     }
   }
-  const module = await initEmscriptenModule<Encoder>(encoder, enc);
-  const bytes = module.encode(Uint8Array.from(image.data), image.width, image.height, config);
-  if (!bytes) throw new Error('WebP encoding failed');
-  return Buffer.from(bytes);
+  return encodeWebP(image, config);
 }
 
 export async function str2webpstr(source: string, type: string, options?: string) {
@@ -80,20 +72,10 @@ export async function dwebp(input: string, output: string, options?: string) {
   const args = tokens(options);
   if (args.some((arg) => arg !== '-o' && arg !== '-quiet'))
     throw new Error('Expected PNG or JPEG output');
-  const data = await readFile(input);
-  const header = imageSize(data);
-  if (header.type !== 'webp') throw new TypeError('Expected a WebP stream');
-  pixels.dimensions(header.width, header.height);
-  const module = await initEmscriptenModule<Decoder>(decoder, dec);
-  const decoded = module.decode(Uint8Array.from(data));
-  if (!decoded) throw new Error('WebP decoding failed');
-  const { width, height } = decoded;
+  const image = await decodeWebP(await readFile(input));
   const format = extname(output).slice(1).toLowerCase().replace(/^jpg$/, 'jpeg');
   if (format !== 'png' && format !== 'jpeg') throw new Error('Expected PNG or JPEG output');
-  await writeFile(
-    output,
-    pixels.encode({ width, height, channels: 4, data: Uint8Array.from(decoded.data) }, format),
-  );
+  await writeFile(output, pixels.encode(image, format));
   return '';
 }
 

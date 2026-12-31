@@ -13,6 +13,7 @@ import { createResolver, rules, sourceRules } from 'phinbel/core';
 import { extract } from 'tar';
 
 import { packageRules } from '../dist/package-source.js';
+import { wasmModules } from './worker-build.mjs';
 import { request } from './workerd.mjs';
 import './server-entries.test.mjs';
 import './server-packages.test.mjs';
@@ -214,6 +215,8 @@ async function verify(root, calls, nodeCompat) {
   const result = await request(
     await readFile(join(root, 'out.mjs'), 'utf8'),
     nodeCompat ? ['nodejs_compat'] : [],
+    undefined,
+    await wasmModules(root),
   );
   assert.deepEqual(result, { status: 200, body: String(calls.length) });
 }

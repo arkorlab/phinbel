@@ -195,6 +195,12 @@ const files: Row[] = [
     true,
   ],
   [
+    'exifr',
+    '7.1.3',
+    ['dist/full.esm.mjs', 'dist/full.umd.js'],
+    'Load the built-in readers for image metadata from workerd when Node.js compatibility is active.',
+  ],
+  [
     'exiftool-vendored',
     '39.6.0',
     'dist/ExifTool.js',
@@ -1556,6 +1562,13 @@ export function packageSource(
             'exports.nice=(delta)=>{if(delta===0)return os.getPriority();throw new Error("Workers cannot change the host process priority")};\n' +
             code.slice(end);
     }
+    case 'exifr':
+      // Only the package's internal Node branch calls this loader, with
+      // literal fs/zlib names (and http/https if fetch is unavailable).
+      return code.replace(
+        'return"function"==typeof require?Promise.resolve(t(require(e))):import(/* webpackIgnore: true */ e).then(t)',
+        'return Promise.resolve(t(globalThis.process.getBuiltinModule("node:"+e)))',
+      );
     case 'exiftool-vendored':
       return code.includes('exports.exiftool = new ExifTool();')
         ? 'module.exports=require(' + adapterRequest(file, 'image/exif.js') + ');'

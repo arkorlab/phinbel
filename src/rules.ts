@@ -759,7 +759,7 @@ export const ruleGroups: readonly RuleGroup[] = [
     'sharp',
     ['0.35.6'],
     'image/sharp',
-    'Use the portable PNG, JPEG and raw pixel pipeline instead of the libvips addon.',
+    'Process PNG, JPEG, static WebP and raw pixels with JavaScript and linked libwebp Wasm.',
     ['dist/index.cjs', 'dist/index.mjs'],
   ).map((rule) => ({
     ...rule,
