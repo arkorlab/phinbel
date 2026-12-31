@@ -116,6 +116,62 @@ test('Jade can load its parser on demand and render escaped values and control f
   );
 });
 
+test('Pug and its promise helpers work on first import during fetch', async (t) => {
+  await checkDeferredWorker(
+    t,
+    `
+    import pug from 'pug';
+    import PromiseImpl from 'promise';
+    import assert from 'node:assert/strict';
+    export default {async fetch() {
+      assert.equal(pug.render('p Hi #{name}', {name:'<Ada>'}), '<p>Hi &lt;Ada&gt;</p>');
+      const sum = PromiseImpl.denodeify(function(a,b,done) { done(null, this.base+a+b); }, 2);
+      assert.equal(sum.length, 2);
+      assert.equal(await sum.call({base:3},4,5,6), 12);
+      const list = PromiseImpl.denodeify(function(...args) {
+        const done = args.pop();
+        done(null, args);
+      });
+      assert.equal(list.length, 3);
+      assert.deepEqual(await list(), []);
+      assert.deepEqual(await list(1,2,3,4), [1,2,3,4]);
+      assert.equal(await PromiseImpl.denodeify(() => Promise.resolve(17))(), 17);
+      await assert.rejects(async () => PromiseImpl.denodeify(done => done(new Error('missing')))(), /missing/);
+      return new Response('ok');
+    }};
+    `,
+    rendering,
+  );
+});
+
+test('Sane loads its error templates during fetch and can start a request-local watcher', async (t) => {
+  await checkDeferredWorker(
+    t,
+    `
+    import sane from 'sane';
+    import tmpl from 'tmpl';
+    import fs from 'node:fs';
+    import assert from 'node:assert/strict';
+    export default {async fetch() {
+      const render = tmpl('Hi {user.name}, {n + 1}!');
+      assert.equal(render({user:{name:'Ada'},n:2}), 'Hi Ada, 3!');
+      assert.equal(tmpl('line\\n{value}', {value:42}), 'line\\n42');
+      const path = fs.mkdtempSync('/tmp/project-');
+      fs.writeFileSync(path + '/sample.txt', 'sample');
+      const watcher = sane(path);
+      try {
+        await new Promise((resolve,reject) => watcher.once('ready',resolve).once('error',reject));
+      } finally {
+        watcher.close();
+        fs.rmSync(path, {recursive:true});
+      }
+      return new Response('ok');
+    }};
+    `,
+    rendering,
+  );
+});
+
 test('schema compilation and CSV conversion on a plain Worker leave the application Function alone', async (t) => {
   await check(
     t,
