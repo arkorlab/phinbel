@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 
-import { build, checkWorker } from './worker-build.mjs';
+import { createResolver } from 'phinbel/core';
+
+import { build, checkDeferredWorker, checkWorker } from './worker-build.mjs';
 import { requests } from './workerd.mjs';
 
 test('Level orders binary keys, supports snapshots and reopens within a request only', async (t) => {
@@ -109,6 +114,70 @@ for (const pkg of ['pouchdb', 'pouchdb-node']) {
     ]);
   });
 }
+
+test('both ordered-binary entries decode original LMDB keys without runtime code generation', async (t) => {
+  const require = createRequire(import.meta.url);
+  const lmdb = createRequire(require.resolve('lmdb'));
+  const common = lmdb.resolve('ordered-binary');
+  const esm = join(dirname(common), '../index.js');
+  const resolver = createResolver();
+  for (const file of [common, esm]) {
+    const source = await readFile(file, 'utf8');
+    const result = resolver.transform(file, source);
+    assert.doesNotMatch(result, /makeStringBuilder|new Function\(/);
+    assert.equal(resolver.transform(file, result), undefined);
+    assert.equal(
+      resolver.transform(file, 'const readString = eval(makeStringBuilder());'),
+      undefined,
+    );
+    assert.equal(createResolver({ mode: 'audit' }).transform(file, source), undefined);
+    assert.equal(
+      createResolver({ exclude: ['ordered-binary'] }).transform(file, source),
+      undefined,
+    );
+  }
+  const original = lmdb('ordered-binary');
+  const keys = [
+    '',
+    'plain',
+    '\u0000\u0001\u0002\u0003\u0004A',
+    'ñÅ',
+    '東京🍵大阪',
+    'x'.repeat(47) + '🍵日本語',
+    '🌙'.repeat(60),
+    ['区切り', '\u0000item', 23, 'abc'],
+  ];
+  const pairs = keys.map((key) => [key, original.toBufferKey(key).toString('hex')]);
+  await checkDeferredWorker(
+    t,
+    `
+    import assert from 'node:assert/strict';
+    import * as ordered from ${JSON.stringify(esm)};
+    import { open } from 'lmdb';
+    const common = require(${JSON.stringify(common)});
+    export default { async fetch() {
+      const db = open({path:'/tmp/ordered',encoding:'ordered-binary'});
+      try {
+        for (const [key, hex] of ${JSON.stringify(pairs)}) {
+          const bytes = Buffer.from(hex,'hex');
+          for (const codec of [ordered, common]) {
+            assert.deepEqual(codec.fromBufferKey(bytes), key);
+            // readKey caches a DataView on numeric keys. Compare the encoded bytes.
+            assert.equal(Buffer.from(codec.toBufferKey(key)).toString('hex'), hex);
+            assert.equal(bytes.toString('hex'), hex);
+            const frame = Buffer.concat([Buffer.from([99]),bytes,Buffer.from([111])]);
+            assert.deepEqual(codec.readKey(frame,1,1+bytes.length), key);
+            assert.equal(frame.at(-1),111);
+          }
+          await db.put(key,key);
+          assert.deepEqual(db.get(key),key);
+        }
+      } finally { await db.close(); }
+      return new Response('ok');
+    }};
+    `,
+  );
+});
 
 test('lmdb isolates pending writes, aborts and preserves ordered, versioned keys on reopen', async (t) => {
   await checkWorker(

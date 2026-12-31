@@ -663,6 +663,12 @@ const files: Row[] = [
     true,
   ],
   [
+    'ordered-binary',
+    '1.6.3',
+    ['index.js', 'dist/index.cjs'],
+    'Decode ordered string keys without generating a reader at runtime.',
+  ],
+  [
     'node-lmdb',
     '0.10.1',
     'index.js',
@@ -2040,6 +2046,40 @@ export function packageSource(
       return code.includes("require('node-gyp-build')(__dirname)")
         ? 'module.exports = require(' + adapterRequest(file, 'level/node-lmdb.cjs') + ');'
         : code;
+    case 'ordered-binary': {
+      // Preserve the original UTF-8 decoder (including surrogate pairs),
+      // cursor and bounds handling. Only the unrolled reader needs eval.
+      const builder = code.indexOf('function makeStringBuilder() {');
+      const decoder = code.indexOf('\nlet pendingSurrogate', builder);
+      const reader = code.indexOf('\nconst readString =\n', decoder);
+      const safe = code.indexOf('\nfunction readStringSafely(source, end) {', reader);
+      if (
+        builder < 0 ||
+        decoder < 0 ||
+        reader < 0 ||
+        safe < 0 ||
+        !code.slice(decoder, reader).includes('function finishUtf8(byte1, src) {') ||
+        !code.slice(reader, safe).includes('eval(makeStringBuilder())')
+      )
+        return code;
+      return (
+        code.slice(0, builder) +
+        code.slice(decoder, reader) +
+        `
+function readString(source) {
+  let result = '';
+  for (;;) {
+    let unit = source[position++];
+    if (unit === undefined || unit < 4) return result;
+    if (unit === 4) unit = source[position++];
+    else if (unit >= 0x80) unit = finishUtf8(unit, source);
+    result += fromCharCode(unit);
+  }
+}
+` +
+        code.slice(safe)
+      );
+    }
     case 'lmdb': {
       const create = adapterRequest(file, 'level/lmdb.cjs');
       if (entry.endsWith('.cjs')) {

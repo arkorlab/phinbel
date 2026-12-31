@@ -6,7 +6,7 @@ import test from 'node:test';
 
 import { createResolver } from 'phinbel/core';
 
-import { build, checkWorker } from './worker-build.mjs';
+import { build, checkDeferredWorker, checkWorker } from './worker-build.mjs';
 import { request, requests } from './workerd.mjs';
 
 const require = createRequire(import.meta.url);
@@ -61,21 +61,8 @@ test('doT only changes the published global probe and generated functions', asyn
     assert.equal(createResolver(options).transform(file, source), undefined);
 });
 
-async function checkDeferredTemplate(t, source, directory) {
-  const { code, modules } = await build(t, source, true, {}, directory);
-  const entry = `export default {async fetch(...args) {
-    const {default: worker} = await import('./template.mjs');
-    return worker.fetch(...args);
-  }};`;
-  const responses = await requests(entry, ['disallow_eval_during_startup'], '2026-12-17', {
-    ...modules,
-    'template.mjs': { type: 'esm', contents: code },
-  });
-  for (const result of responses) assert.deepEqual(result, { status: 200, body: 'ok' });
-}
-
 test('doT can first load during a request with no global code generation or shared HTML encoder', async (t) => {
-  await checkDeferredTemplate(
+  await checkDeferredWorker(
     t,
     `
     import doT from 'dot';
@@ -112,7 +99,7 @@ test('the keyword lookup only replaces the published legacy Acorn generator', as
 });
 
 test('Jade can load its parser on demand and render escaped values and control flow', async (t) => {
-  await checkDeferredTemplate(
+  await checkDeferredWorker(
     t,
     `
     import jade from 'jade';

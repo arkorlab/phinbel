@@ -68,3 +68,17 @@ export async function checkWorker(t, imports, body, wasm, files, directory) {
     assert.deepEqual(result, { status: 200, body: 'ok' });
   }
 }
+
+// A module first imported during fetch cannot rely on startup code generation.
+export async function checkDeferredWorker(t, source, directory) {
+  const { code, modules } = await build(t, source, true, {}, directory);
+  const entry = `export default {async fetch(...args) {
+    const {default: worker} = await import('./worker.mjs');
+    return worker.fetch(...args);
+  }};`;
+  const responses = await requests(entry, ['disallow_eval_during_startup'], '2026-12-17', {
+    ...modules,
+    'worker.mjs': { type: 'esm', contents: code },
+  });
+  for (const result of responses) assert.deepEqual(result, { status: 200, body: 'ok' });
+}
