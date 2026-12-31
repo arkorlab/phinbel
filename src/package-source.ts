@@ -20,6 +20,13 @@ import { watchRules, watchSource } from './watch-source.js';
 type Row = [string, string | string[], string | string[], string, boolean?];
 const files: Row[] = [
   [
+    '@grpc/grpc-js',
+    '1.14.7',
+    ['build/src/server.js', 'build/src/channel.js'],
+    'Use the Worker HTTP bridge to serve binary gRPC-Web on a request-local loopback port. No TCP listener, TLS or native HTTP/2.',
+    true,
+  ],
+  [
     'deasync',
     '0.1.33',
     'index.js',
@@ -1303,6 +1310,33 @@ export function packageSource(
   const assets = packageAssets(file, entry, track);
   const bundled = '/bundle/node_modules/' + name + '/' + entry;
   switch (name) {
+    case '@grpc/grpc-js': {
+      if (entry === 'build/src/channel.js') {
+        const original =
+          'this.internalChannel = new internal_channel_1.InternalChannel(target, credentials, options);';
+        return code.replace(
+          original,
+          'this.internalChannel=require(' +
+            adapterRequest(file, 'grpc/channel.js') +
+            ').connect(target,credentials,options,require("./metadata").Metadata,require("./stream-decoder").StreamDecoder) ?? new internal_channel_1.InternalChannel(target,credentials,options);',
+        );
+      }
+      const transport = 'require(' + adapterRequest(file, 'grpc/server.js') + ')';
+      const start = code.indexOf('createHttp2Server(credentials) {');
+      const end = code.indexOf('bindOneAddress(address, boundPortObject) {', start);
+      if (start < 0 || end < 0 || !code.includes('http2.createServer(this.commonServerOptions)'))
+        return code;
+      return (
+        code.slice(0, start) +
+        'createHttp2Server(credentials) {return ' +
+        transport +
+        '.listen(this,credentials);}\n' +
+        code.slice(end)
+      ).replace(
+        'const addressList = await this.resolvePort(port);',
+        'const addressList=' + transport + '.address(port.path);',
+      );
+    }
     case 'deasync': {
       const native = code.indexOf("var fs = require('fs'),");
       const start = code.indexOf('function deasync(fn) {', native);

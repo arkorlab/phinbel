@@ -30,6 +30,7 @@ import './media.test.mjs';
 import './ml.test.mjs';
 import './commands.test.mjs';
 import './flock.test.mjs';
+import './grpc.test.mjs';
 import './worker-limits.test.mjs';
 import './ocr.test.mjs';
 import './analytics.test.mjs';
