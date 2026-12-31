@@ -1,4 +1,5 @@
 import { buildToolSource, toolRules } from './build-tool-source.js';
+import { commandRules, commandSource } from './command-source.js';
 import { dartSass } from './dart-source.js';
 import { standardFonts, svgFonts, workbook } from './document-source.js';
 import { esbuildWasm } from './esbuild-source.js';
@@ -1219,6 +1220,7 @@ export const packageRules = [
   ...instrumentationRules,
   ...taskRules,
   ...watchRules,
+  ...commandRules,
   ...napiRules,
   ...moduleRules,
   ...wasmRules,
@@ -1262,6 +1264,12 @@ export function packageSource(
     )
   )
     return watchSource(name, file, code);
+  if (
+    commandRules.some(
+      (r) => r.name === name && r.versions.includes(version) && r.entries.includes(entry),
+    )
+  )
+    return commandSource(name, entry, file, code);
   const napi = napiRules.find(
     (r) => r.name === name && r.versions.includes(version) && r.entries.includes(entry),
   );

@@ -5,6 +5,8 @@ packages:
   - 'test/fixtures/syntax'
   # Keep Babel 8 separate from the Babel 7 Jest transform.
   - 'test/fixtures/hooks'
+  # shelljs-live still requires the 0.8 series of ShellJS.
+  - 'test/fixtures/shell'
 
 # Only the explicit install step may change node_modules.
 verifyDepsBeforeRun: false

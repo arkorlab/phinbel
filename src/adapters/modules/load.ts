@@ -5,13 +5,14 @@ import { pathToFileURL } from 'node:url';
 
 import { transform, type Transform } from 'sucrase';
 
-import { compile } from '../generated.js';
+import { compile, compileWith } from '../generated.js';
 import { lookupPaths } from '../node/package-json.js';
 import { parentPath, resolveFile, scriptExtensions } from './resolve.js';
 
 interface Options {
   // Private bindings supplied only to a trusted task's module graph.
   bindings?: Record<string, unknown>;
+  globals?: Record<string, unknown>;
   typescript?: boolean;
   onImport?: (url: string) => void;
   transform?: (input: { source: string; filename: string }) => { code: string };
@@ -111,7 +112,8 @@ export function graph(opts: Options) {
         });
         entry.require = require;
         const body = transformSource(text, filename, opts);
-        compile('exports', 'require', 'module', '__filename', '__dirname', body).call(
+        const build = opts.globals ? compileWith.bind(null, opts.globals) : compile;
+        build('exports', 'require', 'module', '__filename', '__dirname', body).call(
           entry.exports,
           entry.exports,
           require,

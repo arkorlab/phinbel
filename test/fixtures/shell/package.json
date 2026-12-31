@@ -1,0 +1,8 @@
+{
+  "name": "phinbel-shelljs-live-fixtures",
+  "private": true,
+  "devDependencies": {
+    "shelljs": "0.8.5",
+    "shelljs-live": "0.0.5"
+  }
+}

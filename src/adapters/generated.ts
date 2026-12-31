@@ -3,7 +3,7 @@ import Sval from 'sval';
 // For code produced by a small set of known library compilers. The input must
 // be trusted, just as it must be for the original Function constructor. A JS
 // interpreter avoids V8 code generation. It is not a security boundary.
-function build(async: boolean, parts: unknown[]) {
+function build(async: boolean, parts: unknown[], globals?: Record<string, unknown>) {
   const args = parts.map((part) => String(part));
   const body = args.pop() ?? '';
   const head =
@@ -28,6 +28,7 @@ function build(async: boolean, parts: unknown[]) {
   ) {
     throw new SyntaxError('Invalid generated function');
   }
+  if (globals) runtime.import(globals);
   runtime.run(program);
   return runtime.exports.fn;
 }
@@ -36,6 +37,11 @@ function build(async: boolean, parts: unknown[]) {
 // Function.apply(null, args) and new Function(...args), are supported.
 export function compile(...parts: unknown[]) {
   return build(false, parts);
+}
+
+// Keep in-process script I/O and argv local to its interpreter.
+export function compileWith(globals: Record<string, unknown>, ...parts: unknown[]) {
+  return build(false, parts, globals);
 }
 
 export function compileAsync(...parts: unknown[]) {
