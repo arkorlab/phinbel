@@ -27,6 +27,7 @@ import './local-builds.test.mjs';
 import './registration.test.mjs';
 import './git.test.mjs';
 import './media.test.mjs';
+import './ml.test.mjs';
 import './archives.test.mjs';
 import './syntax.test.mjs';
 import './worker-files.test.mjs';

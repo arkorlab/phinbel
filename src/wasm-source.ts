@@ -6,6 +6,8 @@ import { adapterRequest, packageAssets } from './package-assets.js';
 // of the exact published version together. Never compile a buffer at runtime.
 type Row = [string, string | string[], string | string[], boolean?];
 const files: Row[] = [
+  ['onnxruntime-web', '1.31.1', ['dist/ort.bundle.min.mjs', 'dist/ort.wasm.bundle.min.mjs']],
+  ['@tensorflow/tfjs-backend-wasm', '4.22.0', 'wasm-out/tfjs-backend-wasm.js'],
   ['7z-wasm', '1.2.0', '7zz.es6.js'],
   ['@ffmpeg/core', '0.12.10', 'dist/esm/ffmpeg-core.js'],
   ['zstd-codec', '0.1.5', ['lib/module.js', 'lib/zstd-codec-binding-wasm.js'], true],
@@ -104,6 +106,39 @@ export function wasmSource(
   track?: (file: string) => void,
 ) {
   switch (name) {
+    case 'onnxruntime-web': {
+      if (!code.includes('ONNX Runtime Web v1.31.1')) return code;
+      // ORT Web's default bundle also contains WebGPU and dynamic worker
+      // imports. The wasm bundle exposes the same CPU session API.
+      if (entry === 'dist/ort.bundle.min.mjs')
+        return 'export * from "./ort.wasm.bundle.min.mjs";export {default} from "./ort.wasm.bundle.min.mjs";';
+      const loader = '[g,y]=await po(c,d,a>1,!!h||!!m)';
+      const config = 'let v={numThreads:a};';
+      if (!code.includes(loader) || !code.includes(config)) return code;
+      return link(
+        code.replace(loader, '[g,y]=[undefined,io]'),
+        './ort-wasm-simd-threaded.wasm',
+        config,
+        'if(o||h)throw new Error("ORT requires the linked Worker module");r.numThreads=1;let v={numThreads:1,' +
+          instantiate +
+          '};',
+      );
+    }
+    case '@tensorflow/tfjs-backend-wasm': {
+      const start = 'WasmBackendModule = WasmBackendModule || {};';
+      const tail = code.indexOf("if (typeof exports === 'object' && typeof module === 'object')");
+      if (tail < 0 || !code.includes(start)) return code;
+      // The same JS factory supports the baseline and SIMD builds. Link the
+      // baseline binary directly, with no threads or Node process listeners.
+      return link(
+        code.slice(0, tail) + 'export default WasmBackendModule;\n',
+        './tfjs-backend-wasm.wasm',
+        start,
+        'const process = undefined; WasmBackendModule = WasmBackendModule || {}; if (!WasmBackendModule.instantiateWasm) WasmBackendModule.instantiateWasm=({' +
+          instantiate +
+          '}).instantiateWasm;',
+      );
+    }
     case '7z-wasm':
       return link(
         code,

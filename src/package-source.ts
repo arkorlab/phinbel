@@ -18,6 +18,12 @@ import { watchRules, watchSource } from './watch-source.js';
 type Row = [string, string | string[], string | string[], string, boolean?];
 const files: Row[] = [
   [
+    'onnxruntime-node',
+    '1.31.1',
+    'dist/index.js',
+    'Use the ONNX Runtime Web CPU execution provider with a linked Wasm module and one thread. GPU providers and native custom operators are unavailable.',
+  ],
+  [
     'htmltidy2',
     '1.2.0',
     'htmltidy.js',
@@ -1239,6 +1245,10 @@ export function packageSource(
   const assets = packageAssets(file, entry, track);
   const bundled = '/bundle/node_modules/' + name + '/' + entry;
   switch (name) {
+    case 'onnxruntime-node':
+      return code.includes('require("./backend")')
+        ? 'module.exports=require(' + adapterRequest(file, 'ml/onnx.js') + ');'
+        : code;
     case 'htmltidy2':
       return code
         .replace(
