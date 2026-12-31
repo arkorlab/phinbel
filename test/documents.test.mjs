@@ -199,3 +199,27 @@ test('XML queries respect namespaces and preserve node identity without external
   `,
   );
 });
+
+test('htmltidy2 repairs HTML fragments, supports streaming, and reports unsupported output', (t) =>
+  checkWorker(
+    t,
+    "import {tidy,createWorker} from 'htmltidy2';",
+    `const clean=(markup,options)=>new Promise((resolve,reject)=>
+     tidy(markup,options,(error,data)=>error?reject(new Error(error)):resolve(data)));
+   const input='<!--hide--><table><tr><td>日本語 &amp; HTML</tr>';
+   const body=await clean(input,{hideComments:true,showBodyOnly:true});
+   assert.equal(body,'<table><tbody><tr><td>日本語 &amp; HTML</td></tr></tbody></table>');
+   const doc=await clean(input,{indent:true,doctype:'html5'});
+   assert.ok(doc.toLowerCase().startsWith('<!doctype html>'));
+   assert.ok(doc.includes('<!--hide-->'));
+   assert.ok(doc.includes('\\n'));
+   await assert.rejects(()=>clean(input,{outputXml:true}),/Unsupported/);
+   const worker=createWorker({showBodyOnly:true});
+   let content='';
+   const done=new Promise((resolve,reject)=>worker.on('data',s=>{content+=s}).on('end',resolve).on('error',reject));
+   worker.write('<p>one');
+   worker.end('<p>two');
+   await done;
+   assert.equal(content,'<p>one</p><p>two</p>');
+  `,
+  ));

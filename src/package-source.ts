@@ -18,6 +18,13 @@ import { watchRules, watchSource } from './watch-source.js';
 type Row = [string, string | string[], string | string[], string, boolean?];
 const files: Row[] = [
   [
+    'htmltidy2',
+    '1.2.0',
+    'htmltidy.js',
+    'Repair UTF-8 HTML with parse5 and optionally format it. Only HTML output and common formatting options are supported.',
+    true,
+  ],
+  [
     '7zip-min',
     '3.0.3',
     ['src/index.mjs', 'src/index.js'],
@@ -1232,6 +1239,22 @@ export function packageSource(
   const assets = packageAssets(file, entry, track);
   const bundled = '/bundle/node_modules/' + name + '/' + entry;
   switch (name) {
+    case 'htmltidy2':
+      return code
+        .replace(
+          "require('child_process')",
+          'require(' + adapterRequest(file, 'commands/tidy.js') + ')',
+        )
+        .replace('var tidyExec = bin ? bin : chooseExec()', "var tidyExec = bin || 'tidy';")
+        .replace(
+          /if \(this\._worker\)\s+return;\s+this\._worker\.kill\(\);/,
+          'if (!this._worker) return; this._worker.stdin.end();this._worker.kill();',
+        )
+        .replace('if (mergedOpts.showWarnings)', 'if (code && errors)')
+        .replace(
+          "this._worker.stdout.on('close', function () {",
+          "this._worker.stdout.on('end', function () {",
+        );
     case '7zip-bin':
       return code.includes('exports.path7za = getPath()')
         ? 'const {binary}=require(' +
