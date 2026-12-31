@@ -1,3 +1,4 @@
+import { buildToolSource, toolRules } from './build-tool-source.js';
 import { dartSass } from './dart-source.js';
 import { standardFonts, svgFonts, workbook } from './document-source.js';
 import { esbuildWasm } from './esbuild-source.js';
@@ -16,6 +17,13 @@ import { watchRules, watchSource } from './watch-source.js';
 
 type Row = [string, string | string[], string | string[], string, boolean?];
 const files: Row[] = [
+  [
+    '@napi-rs/nice',
+    '1.1.1',
+    'nice.js',
+    'Read the virtual process priority via node:os. Host scheduling and priority changes are unavailable.',
+    true,
+  ],
   [
     'exiftool-vendored',
     '39.6.0',
@@ -1058,6 +1066,7 @@ const files: Row[] = [
   ],
 ];
 export const packageRules = [
+  ...toolRules,
   ...instrumentationRules,
   ...taskRules,
   ...watchRules,
@@ -1088,6 +1097,12 @@ export function packageSource(
     )
   )
     return instrumentationSource(name, code);
+  if (
+    toolRules.some(
+      (r) => r.name === name && r.versions.includes(version) && r.entries.includes(entry),
+    )
+  )
+    return buildToolSource(name, entry, file, code, track);
   const task = taskRules.find(
     (r) => r.name === name && r.versions.includes(version) && r.entries.includes(entry),
   );
@@ -1117,6 +1132,17 @@ export function packageSource(
   const assets = packageAssets(file, entry, track);
   const bundled = '/bundle/node_modules/' + name + '/' + entry;
   switch (name) {
+    case '@napi-rs/nice': {
+      const start = code.indexOf('let nice\n');
+      const end = code.indexOf('module.exports.WindowsThreadPriority =');
+      return start < 0 || end <= start
+        ? code
+        : code.slice(0, start) +
+            'const os=require("node:os");\n' +
+            'exports.getCurrentProcessPriority=()=>os.getPriority();\n' +
+            'exports.nice=(delta)=>{if(delta===0)return os.getPriority();throw new Error("Workers cannot change the host process priority")};\n' +
+            code.slice(end);
+    }
     case 'exiftool-vendored':
       return code.includes('exports.exiftool = new ExifTool();')
         ? 'module.exports=require(' + adapterRequest(file, 'image/exif.js') + ');'
