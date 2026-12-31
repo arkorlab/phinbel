@@ -20,6 +20,12 @@ import { watchRules, watchSource } from './watch-source.js';
 type Row = [string, string | string[], string | string[], string, boolean?];
 const files: Row[] = [
   [
+    'acorn',
+    '1.2.2',
+    'dist/acorn.js',
+    'Look up parser keywords in sets without compiling JavaScript on first import.',
+  ],
+  [
     '@grpc/grpc-js',
     '1.14.7',
     ['build/src/server.js', 'build/src/channel.js'],
@@ -1315,6 +1321,13 @@ export function packageSource(
   const assets = packageAssets(file, entry, track);
   const bundled = '/bundle/node_modules/' + name + '/' + entry;
   switch (name) {
+    case 'acorn':
+      // Jade's "with" dependency loads this parser on demand. Its generated
+      // switch statements only test membership in the published word lists.
+      return code.replace(
+        /function makePredicate\(words\) \{\n  words = words\.split\(" "\);[\s\S]*?\n  return new Function\("str", f\);\n\}/,
+        'function makePredicate(words) { const set = new Set(words.split(" ")); return word => set.has(word); }',
+      );
     case '@grpc/grpc-js': {
       if (entry === 'build/src/channel.js') {
         const original =

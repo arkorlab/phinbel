@@ -2,6 +2,7 @@
   "name": "phinbel-rendering-fixtures",
   "private": true,
   "devDependencies": {
+    "jade": "1.11.0",
     "sass": "2.3.0",
     "sass-embedded": "2.3.0",
     "vue": "2.7.16",

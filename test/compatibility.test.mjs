@@ -61,8 +61,21 @@ test('doT only changes the published global probe and generated functions', asyn
     assert.equal(createResolver(options).transform(file, source), undefined);
 });
 
+async function checkDeferredTemplate(t, source, directory) {
+  const { code, modules } = await build(t, source, true, {}, directory);
+  const entry = `export default {async fetch(...args) {
+    const {default: worker} = await import('./template.mjs');
+    return worker.fetch(...args);
+  }};`;
+  const responses = await requests(entry, ['disallow_eval_during_startup'], '2026-12-17', {
+    ...modules,
+    'template.mjs': { type: 'esm', contents: code },
+  });
+  for (const result of responses) assert.deepEqual(result, { status: 200, body: 'ok' });
+}
+
 test('doT can first load during a request with no global code generation or shared HTML encoder', async (t) => {
-  const { code, modules } = await build(
+  await checkDeferredTemplate(
     t,
     `
     import doT from 'dot';
@@ -77,15 +90,43 @@ test('doT can first load during a request with no global code generation or shar
     }};
   `,
   );
-  const entry = `export default {async fetch(...args) {
-    const {default: worker} = await import('./template.mjs');
-    return worker.fetch(...args);
-  }};`;
-  const responses = await requests(entry, ['disallow_eval_during_startup'], '2026-12-17', {
-    ...modules,
-    'template.mjs': { type: 'esm', contents: code },
-  });
-  for (const result of responses) assert.deepEqual(result, { status: 200, body: 'ok' });
+});
+
+const rendering = join(import.meta.dirname, 'fixtures/rendering');
+
+test('the keyword lookup only replaces the published legacy Acorn generator', async () => {
+  const jade = createRequire(join(rendering, 'package.json')).resolve('jade');
+  const file = createRequire(createRequire(jade).resolve('with')).resolve('acorn');
+  const source = await readFile(file, 'utf8');
+  const resolver = createResolver();
+  const result = resolver.transform(file, source);
+  assert.doesNotMatch(result, /new Function\("str", f\)/);
+  assert.equal(resolver.transform(file, result), undefined);
+  assert.equal(
+    resolver.transform(file, 'function makePredicate(f){return new Function("str", f)}'),
+    undefined,
+  );
+  assert.equal(resolver.transform(require.resolve('acorn'), source), undefined);
+  for (const options of [{ mode: 'audit' }, { registry: false }, { exclude: ['acorn'] }])
+    assert.equal(createResolver(options).transform(file, source), undefined);
+});
+
+test('Jade can load its parser on demand and render escaped values and control flow', async (t) => {
+  await checkDeferredTemplate(
+    t,
+    `
+    import jade from 'jade';
+    import assert from 'node:assert/strict';
+    export default { fetch() {
+      const render = jade.compile('if show\\n  p= name\\nelse\\n  span Hidden');
+      assert.equal(render({show:true,name:'<Ada>'}), '<p>&lt;Ada&gt;</p>');
+      assert.equal(render({show:false}), '<span>Hidden</span>');
+      assert.equal(jade.render('strong= user.name', {user:{name:'Mina'}}), '<strong>Mina</strong>');
+      return new Response('ok');
+    }};
+    `,
+    rendering,
+  );
 });
 
 test('schema compilation and CSV conversion on a plain Worker leave the application Function alone', async (t) => {
