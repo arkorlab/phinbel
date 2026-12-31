@@ -11,7 +11,7 @@ import { runtimeSources } from './rules.js';
 import { nativeBinding } from './runtime-bindings.js';
 import { sourceFilter } from './source-rules.js';
 import { compilerRuntime, webpackHooks } from './webpack.js';
-import { workerTarget, type WorkerTarget } from './wrangler.js';
+import { provides as workerProvides, workerTarget, type WorkerTarget } from './wrangler.js';
 
 export { createResolver, validateOptions, type Finding, type Options } from './core.js';
 export { sourceRules } from './rules.js';
@@ -135,20 +135,26 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
             resolver = createResolver(options, {
               target,
               allowNative: target ? !iife : undefined,
-              unverified:
-                infer && !target
-                  ? (source, requirement) => unverified.add(source + ' requires ' + requirement)
-                  : undefined,
+              unverified: infer
+                ? (source, requirement) => unverified.add(source + ' requires ' + requirement)
+                : undefined,
             });
           });
-          if (infer)
+          if (infer) {
+            // esbuild's JS API only exposes surviving external imports in
+            // the in-memory metafile, which callers need not request.
+            build.initialOptions.metafile = true;
             build.onEnd(({ errors, metafile }) => {
-              if (errors.length || target) return;
+              if (errors.length) return;
               // Check the output after tree-shaking. An installed shim, a
               // browser mapping or a removed import needs no runtime module.
               for (const output of Object.values(metafile?.outputs ?? {})) {
                 for (const edge of output.imports) {
-                  if (edge.external && edge.path.startsWith('node:'))
+                  if (
+                    edge.external &&
+                    edge.path.startsWith('node:') &&
+                    workerProvides(target, edge.path) === undefined
+                  )
                     unverified.add('The bundle imports ' + edge.path);
                 }
               }
@@ -163,6 +169,7 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
                 ],
               };
             });
+          }
           build.onLoad({ filter: sourceFilter, namespace: 'file' }, ({ path, suffix }) => {
             if (suffix) return;
             const files = new Set<string>();

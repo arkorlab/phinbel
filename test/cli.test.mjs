@@ -901,6 +901,93 @@ test('Worker inference uses generated types and direct Wrangler commands only in
   assert.equal(workerTarget(root), undefined);
 });
 
+test('flags without a date only establish date-independent Worker capabilities', async (t) => {
+  const { root, add, run } = project(t);
+  const { workerTarget } = await import('../dist/wrangler.js');
+  const script = (flags) =>
+    add(
+      'package.json',
+      JSON.stringify({ scripts: { deploy: 'wrangler deploy --compatibility-flags ' + flags } }),
+    );
+  add(
+    'worker-configuration.d.ts',
+    '// Runtime types generated with workerd@1.20261217.1 2026-08-04\n',
+  );
+  script('nodejs_compat');
+  add(
+    'index.mjs',
+    "import crc from 'fast-crc32c'; export default crc.calculate('123456789'); export {basename} from 'node:path'",
+  );
+  for (const command of [['check'], ['build', 'index.mjs', '-o', 'worker.mjs']]) {
+    const report = JSON.parse(run(0, ...command, '--strict', '--json'));
+    assert.equal(report.warnings.length, 1);
+    assert.match(report.warnings[0], /fast-crc32c.*global Buffer/);
+    assert.doesNotMatch(report.warnings[0], /node:path/);
+  }
+  assert.deepEqual(workerTarget(root), {
+    nodeCompat: true,
+    globalBuffer: undefined,
+    fs: undefined,
+    zlib: undefined,
+  });
+  script('nodejs_compat_v2 nodejs_zlib enable_nodejs_fs_module');
+  assert.deepEqual(workerTarget(root), {
+    nodeCompat: true,
+    globalBuffer: true,
+    fs: true,
+    zlib: true,
+  });
+  assert.deepEqual(JSON.parse(run(0, 'check', '--strict', '--json')).warnings, []);
+  script('nodejs_compat no_nodejs_compat_v2');
+  assert.match(run(1, 'check', '--strict', '--json'), /needs global Buffer/);
+});
+
+test('unrelated flags without a date do not imply a plain Worker or reuse stale types', (t) => {
+  const { add, run } = project(t);
+  add(
+    'worker-configuration.d.ts',
+    '// Runtime types generated with workerd@1.20261217.1 2026-08-04\n',
+  );
+  add('index.mjs', "import 'fast-crc32c'; export {basename} from 'node:path'");
+  add(
+    'package.json',
+    JSON.stringify({ scripts: { dev: 'wrangler dev --compatibility-flags nodejs_als' } }),
+  );
+  function assertUnverified() {
+    const report = JSON.parse(run(0, 'check', '--strict', '--json'));
+    assert.match(report.warnings.join(' '), /fast-crc32c.*global Buffer/);
+    assert.match(report.warnings.join(' '), /node:path/);
+  }
+  assertUnverified();
+  add('wrangler.toml', 'compatibility_flags = ["nodejs_als"]');
+  assertUnverified();
+});
+
+test('a known missing Worker capability takes priority over uncertainty in either script order', async (t) => {
+  const { root, add } = project(t);
+  const { workerTarget } = await import('../dist/wrangler.js');
+  const dev = 'wrangler dev --compatibility-flags nodejs_compat';
+  for (const [date, expected] of [
+    ['2024-09-22', false],
+    ['2026-08-04', undefined],
+  ]) {
+    const deploy =
+      'wrangler deploy --compatibility-date ' + date + ' --compatibility-flags nodejs_compat';
+    for (const scripts of [
+      { dev, deploy },
+      { deploy, dev },
+    ]) {
+      add('package.json', JSON.stringify({ scripts }));
+      assert.deepEqual(workerTarget(root), {
+        nodeCompat: true,
+        globalBuffer: expected,
+        fs: expected,
+        zlib: expected,
+      });
+    }
+  }
+});
+
 test('Worker inference rejects ambiguous data and never guesses from Node dependencies or comments', async (t) => {
   const { root, add } = project(t);
   const { workerTarget } = await import('../dist/wrangler.js');

@@ -349,6 +349,8 @@ If you omit `nodeCompat`, the CLI checks the project directory in this order. It
 3. Direct commands in `package.json` scripts, such as `wrangler deploy --compatibility-date 2025-10-01 --compatibility-flags nodejs_compat`.
 4. The workerd header in `worker-configuration.d.ts` or `.cloudflare/types/index.d.ts`. Regenerate types after changing dates or flags.
 
+When Wrangler flags omit the compatibility date, Phinbel uses only what the flags guarantee. For example, `nodejs_compat` enables Node modules, but global `Buffer` depends on the date and the v2 flags. Add `--compatibility-date` to the Wrangler command to make the result explicit.
+
 For example, this `cloudflare.config.ts` supplies both settings without a Wrangler file or a separate Phinbel option.
 
 ```ts
@@ -370,6 +372,8 @@ export default defineConfig({
 You can also export a named `defineWorker(...)` and reference it as `worker`. Simple factories with a single return work when the date and flags are constant. The CLI leaves flags computed from the current mode undecided.
 
 Vite, esbuild, webpack, Rspack and Rsbuild use detection with the `workerd` condition. Cloudflare Vite prefers `cloudflare.config.ts` and checks each environment’s built-ins. Phinbel uses portable zlib for auxiliary Workers and when the entry Worker’s codec support is uncertain. Rollup and Rolldown use `root` or the working directory.
+
+During automatic detection, the esbuild plugin enables the in-memory metafile to check external `node:` imports that survive tree shaking. You can omit `metafile` from your build options.
 
 Dynamic or ambiguous configuration prevents fallback to stale types. If the target remains unknown and a dependency needs global `Buffer` or Node built-ins, the CLI warns even in `--strict` mode and does not fail on that uncertainty alone. To specify the target, set `{"nodeCompat":false}` for a plain Worker or `{"nodeCompat":true}` for a compatible Worker in `phinbel.json`. An explicit value always wins. Phinbel leaves Cloudflare settings unchanged.
 

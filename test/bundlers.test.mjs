@@ -1416,9 +1416,6 @@ test('v1 Worker builds avoid native bindings that cannot be loaded by the output
   const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const flags = ['nodejs_compat', 'no_nodejs_compat_v2'];
-  const deploy =
-    'wrangler deploy --compatibility-date 2025-10-01 --compatibility-flags ' + flags.join(' ');
-  await writeFile(join(root, 'package.json'), JSON.stringify({ scripts: { deploy } }));
   const entry = join(root, 'worker.mjs');
   await writeFile(
     entry,
@@ -1428,17 +1425,63 @@ test('v1 Worker builds avoid native bindings that cannot be loaded by the output
   );
   // esbuild and Vite use IIFE output here. The webpack family loads native
   // modules via process.getBuiltinModule, which a v1 Worker lacks.
-  for (const name of ['esbuild', 'vite', 'webpack', 'rspack', 'rsbuild']) {
-    const found = [];
-    const output = await builds[name](entry, { mode: 'strict', onFinding: (f) => found.push(f) });
-    for (const source of ['node:buffer', 'node:zlib']) {
-      const hit = found.find((f) => f.source === source);
-      assert.ok(hit, name + ' ' + source);
-      assert.doesNotMatch(basename(hit.replacement), /^native/, name + ' ' + source);
+  for (const deploy of [
+    'wrangler deploy --compatibility-date 2025-10-01 --compatibility-flags ' + flags.join(' '),
+    'wrangler deploy --compatibility-flags nodejs_compat',
+  ]) {
+    await writeFile(join(root, 'package.json'), JSON.stringify({ scripts: { deploy } }));
+    for (const name of ['esbuild', 'vite', 'webpack', 'rspack', 'rsbuild']) {
+      const found = [];
+      const output = await builds[name](entry, { mode: 'strict', onFinding: (f) => found.push(f) });
+      for (const source of ['node:buffer', 'node:zlib']) {
+        const hit = found.find((f) => f.source === source);
+        assert.ok(hit, name + ' ' + source);
+        assert.doesNotMatch(basename(hit.replacement), /^native/, name + ' ' + source);
+      }
+      const worker = output + '\nexport default {fetch(){return new Response(globalThis.run())}}';
+      assert.deepEqual(await request(worker, flags), { status: 200, body: '6f6b' }, name);
     }
-    const worker = output + '\nexport default {fetch(){return new Response(globalThis.run())}}';
-    assert.deepEqual(await request(worker, flags), { status: 200, body: '6f6b' }, name);
   }
+});
+
+test('esbuild checks surviving external Worker imports without a caller-supplied metafile', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const entry = "export {basename} from 'node:path'";
+  const build = (contents, options) =>
+    esbuild({
+      absWorkingDir: root,
+      stdin: { contents, resolveDir: root },
+      bundle: true,
+      write: false,
+      format: 'esm',
+      platform: 'neutral',
+      conditions: ['workerd'],
+      external: ['node:*'],
+      logLevel: 'silent',
+      plugins: [esbuildPlugin()],
+      ...options,
+    });
+  const unknown = await build(entry);
+  assert.equal(unknown.warnings.length, 1);
+  assert.match(unknown.warnings[0].text, /node:path.*nodeCompat/);
+  for (const opts of [{ conditions: [] }, { plugins: [esbuildPlugin({ nodeCompat: true })] }]) {
+    const result = await build(entry, opts);
+    assert.deepEqual(result.warnings, []);
+    assert.equal(result.metafile, undefined);
+  }
+  const unused = await build("const unused = () => import('node:path'); export const a = 1");
+  assert.doesNotMatch(unused.outputFiles[0].text, /node:path/);
+  assert.deepEqual(unused.warnings, []);
+  await writeFile(join(root, 'path.js'), 'export const basename = () => "shim"');
+  const shim = await build(entry, { alias: { 'node:path': './path.js' } });
+  assert.doesNotMatch(shim.outputFiles[0].text, /node:path/);
+  assert.deepEqual(shim.warnings, []);
+  await writeFile(join(root, 'wrangler.toml'), 'compatibility_flags = ["nodejs_compat"]');
+  const partial = await build(entry + "; export {readFile} from 'node:fs'");
+  assert.equal(partial.warnings.length, 1);
+  assert.match(partial.warnings[0].text, /node:fs/);
+  assert.doesNotMatch(partial.warnings[0].text, /node:path/);
 });
 
 test('esbuild rechecks Worker metadata on rebuild and keeps non-Worker builds unchanged', async (t) => {

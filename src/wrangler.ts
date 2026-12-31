@@ -5,29 +5,13 @@ import { join } from 'node:path';
 import { parse as parseJSONC, type ParseError } from 'jsonc-parser';
 import { parse as parseTOML } from 'smol-toml';
 
-export interface WorkerTarget {
-  nodeCompat: boolean;
-  globalBuffer: boolean;
-  fs: boolean;
-  zlib: boolean;
-}
+const features = ['nodeCompat', 'globalBuffer', 'fs', 'zlib'] as const;
+export type WorkerTarget = Record<(typeof features)[number], boolean | undefined>;
 
-function enabled(flags: unknown = [], date: unknown): WorkerTarget | undefined {
-  if (
-    !Array.isArray(flags) ||
-    !flags.every((flag) => typeof flag === 'string' && /^[\w:-]+$/.test(flag))
-  )
-    return;
-  const value = date instanceof Date ? date.toISOString() : date;
-  const valid =
-    typeof value === 'string' &&
-    /^\d{4}-\d{2}-\d{2}$/.test(value) &&
-    new Date(value).toISOString().startsWith(value);
-  if (date !== undefined && !valid) return;
-  if (flags.some((flag) => flags.includes('no_' + flag))) return;
+function capabilities(flags: string[], since: (date: string) => boolean): WorkerTarget {
   // From this date workerd enables both modes by default, with separate
   // opt-outs. Either mode provides the node: namespace.
-  const byDefault = valid && value >= '2026-08-04';
+  const byDefault = since('2026-08-04');
   const compat =
     flags.includes('nodejs_compat') || (byDefault && !flags.includes('no_nodejs_compat'));
   const v2 =
@@ -36,7 +20,7 @@ function enabled(flags: unknown = [], date: unknown): WorkerTarget | undefined {
   // On modern dates nodejs_compat also enables v2 unless explicitly disabled.
   const nodeCompat = compat || v2;
   const globalBuffer =
-    v2 || (compat && !flags.includes('no_nodejs_compat_v2') && (!valid || value >= '2024-09-23'));
+    v2 || (compat && !flags.includes('no_nodejs_compat_v2') && since('2024-09-23'));
   return {
     nodeCompat,
     globalBuffer,
@@ -44,20 +28,48 @@ function enabled(flags: unknown = [], date: unknown): WorkerTarget | undefined {
     fs:
       nodeCompat &&
       !flags.includes('disable_nodejs_fs_module') &&
-      (flags.includes('enable_nodejs_fs_module') || (compat && valid && value >= '2025-09-15')),
+      (flags.includes('enable_nodejs_fs_module') || (compat && since('2025-09-15'))),
     // On older dates even v2 can expose zlib stubs that throw on first use.
     zlib:
       nodeCompat &&
       !flags.includes('no_nodejs_zlib') &&
-      (flags.includes('nodejs_zlib') || (valid && value >= '2024-09-23')),
+      (flags.includes('nodejs_zlib') || since('2024-09-23')),
   };
 }
 
+function enabled(flags: unknown = [], date: unknown): WorkerTarget | undefined {
+  if (
+    !Array.isArray(flags) ||
+    !flags.every((flag) => typeof flag === 'string' && /^[\w:-]+$/.test(flag)) ||
+    flags.some((flag) => flags.includes('no_' + flag))
+  )
+    return;
+  if (date === undefined) {
+    // Each cutoff only enables features. Keep the guarantees that hold both
+    // before the first cutoff and after the last, without guessing a date.
+    const early = capabilities(flags, () => false);
+    const late = capabilities(flags, () => true);
+    for (const key of features) {
+      if (early[key] !== late[key]) early[key] = undefined;
+    }
+    return early;
+  }
+  const value = date instanceof Date ? date.toISOString() : date;
+  if (
+    typeof value !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(value) ||
+    !new Date(value).toISOString().startsWith(value)
+  )
+    return;
+  return capabilities(flags, (cutoff) => value >= cutoff);
+}
+
 function intersect(target: WorkerTarget, local: WorkerTarget) {
-  target.nodeCompat &&= local.nodeCompat;
-  target.globalBuffer &&= local.globalBuffer;
-  target.fs &&= local.fs;
-  target.zlib &&= local.zlib;
+  // One known absence rules out a feature. Otherwise every target must
+  // confirm it before we can rely on it.
+  for (const key of features) {
+    if (target[key] === true || local[key] === false) target[key] = local[key];
+  }
   return target;
 }
 

@@ -43,6 +43,8 @@ Node.js 互換性がないことを自動判定できない場合は `nodeCompat
 3. `package.json` の `scripts` に直接書かれたコマンド。例えば `wrangler deploy --compatibility-date 2025-10-01 --compatibility-flags nodejs_compat` です。
 4. `worker-configuration.d.ts` または `.cloudflare/types/index.d.ts` に workerd が生成したヘッダー。互換日付やフラグを変更したら型を再生成してください。
 
+Wrangler の互換日付がない場合は、フラグだけで確定する機能を判定します。例えば `nodejs_compat` で Node.js モジュールは使えますが、グローバルの `Buffer` は日付と v2 のフラグに依存します。Wrangler コマンドに `--compatibility-date` を追加すると、日付に依存する機能も判定できます。
+
 たとえば、次の `cloudflare.config.ts` があれば、Wrangler や Phinbel の設定ファイルを追加せずに互換機能を判定できます。
 
 ```ts
@@ -64,6 +66,8 @@ export default defineConfig({
 `defineWorker(...)` を名前付きでエクスポートし、`worker` から参照する形式にも対応します。戻り値が 1 つの関数でも、互換日付とフラグが定数なら読み取れます。実行モードによってフラグが変わる場合、CLI は判定を保留します。
 
 Vite、esbuild、webpack、Rspack、Rsbuild では `workerd` 条件のビルドが対象です。Cloudflare Vite は `cloudflare.config.ts` を優先し、環境ごとの組み込みモジュールも確認します。補助 Worker や、ネイティブ zlib の利用可否が不明なメイン Worker には、JavaScript 版の zlib を使います。Rollup と Rolldown は `root` または作業ディレクトリーを使います。
+
+esbuild プラグインは自動判定時にメモリー上でメタファイルを生成し、ツリーシェイク後も残る外部の `node:` 読み込みを確認します。ビルド設定で `metafile` を指定する必要はありません。
 
 判定に必要な値が動的な場合や設定が曖昧な場合は、古い型情報を根拠にしません。互換性が不明なままグローバルの `Buffer` や Node.js 組み込みモジュールが必要な場合、CLI は `--strict` でも警告にとどめます。確実に指定するには `phinbel.json` に `{"nodeCompat":false}`（互換なし）または `{"nodeCompat":true}`（互換あり）を記述してください。明示した値が最優先です。Cloudflare 側の設定は変わりません。
 

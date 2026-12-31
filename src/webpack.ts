@@ -18,7 +18,7 @@ export function compilerRuntime(
       : undefined;
   // workerExternal binds native adapters via process.getBuiltinModule.
   // A v1 Worker has node: imports but lacks both global Buffer and process.
-  return { target, allowNative: target?.globalBuffer };
+  return { target, allowNative: target ? target.globalBuffer === true : undefined };
 }
 
 export function sourceLoader(options: Options, target?: WorkerTarget) {
