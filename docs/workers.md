@@ -34,7 +34,7 @@ Use a fresh output directory. This `wrangler.jsonc` targets the CLI output and i
   "compatibility_date": "2026-12-17",
   "no_bundle": true,
   "find_additional_modules": true,
-  "rules": [{ "type": "CompiledWasm", "globs": ["**/*.wasm"], "fallthrough": true }]
+  "rules": [{ "type": "CompiledWasm", "globs": ["**/*.wasm"], "fallthrough": false }]
 }
 ```
 

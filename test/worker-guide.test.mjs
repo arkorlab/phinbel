@@ -19,7 +19,11 @@ test('both Worker guides use the same runnable prepared statement and module lay
   assert.ok(sh.includes('-o ' + config.main));
   assert.equal(config.no_bundle, true);
   assert.equal(config.find_additional_modules, true);
-  assert.ok(config.rules.some((r) => r.type === 'CompiledWasm' && r.globs.includes('**/*.wasm')));
+  assert.ok(
+    config.rules.some(
+      (r) => r.type === 'CompiledWasm' && r.globs.includes('**/*.wasm') && r.fallthrough === false,
+    ),
+  );
   const { code, modules } = await build(t, js, true, { 'wrangler.jsonc': json });
   const result = await request(
     code,
