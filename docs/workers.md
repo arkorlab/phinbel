@@ -64,6 +64,10 @@ These are examples of supported operations. Check the exact release, arguments a
 | Services                  | Server test clients use the local Worker HTTP bridge. `@grpc/grpc-js` 1.14.7 accepts insecure loopback bindings with binary gRPC-Web transport. The original handlers, serializers and interceptors run in the Worker. A client buffers requests until half-close. No live bidirectional transport, TCP listener, TLS or HTTP/2 server.                                                                                                                                                                                                                                                                                                                     |
 | Passwords and compression | Selected bcrypt and Argon2 wrappers keep their library formats and use JS implementations. Compression adapters use JS or linked Wasm. Check the real input sizes and cost parameters against the Worker budget.                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 
+### Testing HTTP routes
+
+The [local request tests](../test/server-entries.test.mjs) use Fastify 5.12.10's `app.inject()` to validate path parameters and return only the fields in the response schema. With `find-my-way` 9.11.0 you can match hosts, decode paths and add routes after `compile()`. The interpreter runs the generated code, so do not expect `compile()` to make lookups faster. Use trusted route definitions and schemas.
+
 ### Tasks, commands and callbacks
 
 - Pool and thread wrappers schedule work cooperatively in **the same isolate**. They offer neither parallel CPU execution nor a security boundary. The CLI can link a supported job specified by a static file path in the entry. It cannot discover arbitrary computed imports. Finish or close jobs before leaving the request.
@@ -74,6 +78,8 @@ These are examples of supported operations. Check the exact release, arguments a
 ### Measurements that Workers cannot provide
 
 Workers do not expose host CPU counters, physical RAM or a PID table. `pidusage` is reported as unsupported, including in strict mode. `os-utils` and `systeminformation` reject unavailable CPU or RAM probes. `node-os-utils` reports a failed monitor result. An isolate's memory limit is not a measurement of host RAM. `@sentry/profiling-node` can construct the integration with sampling off. Enabling CPU sampling throws `ENOTSUP`.
+
+Restify 12.1.0 normally loads `pidusage` with its built-in plugins. Phinbel removes that dependency from the CPU throttle so ordinary routes work in strict mode. Calling `restify.plugins.cpuUsageThrottle()` throws `ENOTSUP`. Direct imports of `pidusage` still fail the strict check.
 
 ## Bundles and verification
 

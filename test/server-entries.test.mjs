@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { build } from './worker-build.mjs';
+import { build, checkWorker } from './worker-build.mjs';
 import { request } from './workerd.mjs';
 
 async function check(t, source, names) {
@@ -41,6 +41,54 @@ test('request injection uses actual local Node servers, request bodies and respo
     ['superagent', '@hono/node-server', 'light-my-request', 'ws', 'websocket', 'form-data'],
   );
 });
+
+test('find-my-way routes parameters and host constraints before and after compile', (t) =>
+  checkWorker(
+    t,
+    "import createRouter from 'find-my-way';",
+    `
+    const router=createRouter();
+    const host='example.test';
+    const handle=(req,res,params)=>params.slug;
+    router.on('GET','/hello/:slug',{constraints:{host}},handle);
+    const lookup=url=>router.lookup({method:'GET',url,headers:{host}},{});
+    const check=()=>{
+      assert.equal(router.find('GET','/hello/one',{host}).params.slug,'one');
+      assert.equal(router.find('GET','/hello/one',{host:'other.test'}),null);
+      assert.equal(lookup('/hello/two?lang=ja'),'two');
+      assert.equal(lookup('/hello/%E6%97%A5'),'日');
+    };
+    check();
+    assert.equal(router.compile(),router);
+    check();
+    router.on('GET','/new/:slug',handle);
+    assert.equal(lookup('/new/three'),'three');
+    check();
+  `,
+  ));
+
+test('Fastify validates route parameters and serializes responses with its schemas', (t) =>
+  checkWorker(
+    t,
+    "import fastify from 'fastify';",
+    `
+    const app=fastify();
+    const params={type:'object',properties:{id:{type:'integer'}},required:['id']};
+    const response={200:{type:'object',properties:{id:{type:'integer'},lang:{type:'string'}}}};
+    app.get('/api/:id',{schema:{params,response}},async request=>({
+      id:request.params.id, lang:request.query.lang, extra:'discard me',
+    }));
+    try {
+      const valid=await app.inject({method:'GET',url:'/api/10?lang=ja'});
+      assert.equal(valid.statusCode,200);
+      assert.deepEqual(valid.json(),{id:10,lang:'ja'});
+      const invalid=await app.inject({method:'GET',url:'/api/none'});
+      assert.equal(invalid.statusCode,400);
+    } finally {
+      await app.close();
+    }
+  `,
+  ));
 
 test('server image exporters can consume the buffers of other packages', async (t) => {
   await check(

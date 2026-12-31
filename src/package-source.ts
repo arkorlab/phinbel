@@ -1014,7 +1014,7 @@ const files: Row[] = [
   ],
   [
     'light-my-request',
-    '7.0.3',
+    ['6.8.4', '7.0.3'],
     'lib/response.js',
     'Subclass the Worker HTTP ServerResponse using a class constructor.',
     true,

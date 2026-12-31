@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import test from 'node:test';
 
 import { createResolver } from 'phinbel';
@@ -17,6 +19,39 @@ test('pidusage is a diagnostic, with no substitute process measurements', () => 
   );
   assert.equal(createResolver({ exclude: ['pidusage'] }).has('pidusage'), false);
 });
+
+test('the Restify rule is confined to the published CPU plugin', async () => {
+  const require = createRequire(import.meta.url);
+  const file = require.resolve('restify/lib/plugins/cpuUsageThrottle.js');
+  const source = await readFile(file, 'utf8');
+  const resolver = createResolver();
+  const output = resolver.transform(file, source);
+  assert.match(output, /ENOTSUP/);
+  assert.doesNotMatch(output, /pidusage|setTimeout/);
+  assert.equal(resolver.transform(file, output), undefined);
+  assert.equal(resolver.transform(file, source.replaceAll('pidusage', 'custom')), undefined);
+  assert.equal(resolver.transform(require.resolve('restify/lib/plugins'), source), undefined);
+  for (const options of [{ mode: 'audit' }, { registry: false }, { exclude: ['restify'] }]) {
+    assert.equal(createResolver(options).transform(file, source), undefined);
+  }
+});
+
+test('Restify serves routes in strict mode and reports the unavailable CPU throttle', (t) =>
+  checkWorker(
+    t,
+    `import restify from 'restify';
+     import supertest from 'supertest';`,
+    `
+    const app=restify.createServer();
+    assert.throws(()=>restify.plugins.cpuUsageThrottle({limit:0.5}),{code:'ENOTSUP'});
+    app.use(restify.plugins.queryParser());
+    app.get('/hello/:name',function(req,res,next){
+      res.send({name:req.params.name,lang:req.query.lang});
+      return next();
+    });
+    await supertest(app.server).get('/hello/worker?lang=ja').expect(200,{name:'worker',lang:'ja'});
+  `,
+  ));
 
 test('host utilities expose runtime metadata and decline unavailable samples', (t) =>
   checkWorker(

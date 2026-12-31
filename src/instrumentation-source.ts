@@ -1,5 +1,11 @@
 const entries: [string, string, string[], string][] = [
   [
+    'restify',
+    '12.1.0',
+    ['lib/plugins/cpuUsageThrottle.js'],
+    'Keep the router and other middleware usable. The CPU throttle requires per-process CPU statistics and throws ENOTSUP when configured.',
+  ],
+  [
     'systeminformation',
     '6.6.2',
     ['dist/mem.js', 'dist/version.js'],
@@ -64,6 +70,21 @@ export function instrumentationSource(name: string, code: string) {
   if (code.includes(marker)) return code;
   let result = code;
   switch (name) {
+    case 'restify':
+      // The plugin index imports this module even if the server never enables
+      // throttling. Fail before the first sample or timer, never allow traffic
+      // on the basis of a fabricated CPU reading.
+      if (
+        !code.includes("var pidusage = require('pidusage');") ||
+        !code.includes('function cpuUsageThrottlePlugin(opts) {') ||
+        !code.trimEnd().endsWith('module.exports = cpuUsageThrottlePlugin;')
+      )
+        return code;
+      result =
+        'module.exports = function cpuUsageThrottlePlugin(opts) {' +
+        'throw Object.assign(new Error("Restify CPU throttling requires per-process CPU statistics unavailable in Workers"),{code:"ENOTSUP"});' +
+        '};';
+      break;
     case 'systeminformation': {
       const mem = 'const mem = async () => {';
       const version =
