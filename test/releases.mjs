@@ -8,9 +8,11 @@ import test from 'node:test';
 import { promisify } from 'node:util';
 
 import { spawnSync } from 'cross-spawn';
+import { transform } from 'esbuild';
 import { createResolver, rules, sourceRules } from 'phinbel/core';
 import { extract } from 'tar';
 
+import { packageRules } from '../dist/package-source.js';
 import { request } from './workerd.mjs';
 
 const run = promisify(execFile);
@@ -34,7 +36,8 @@ async function unpack(root, dir, name, { version, filename }) {
     cwd: dir,
     file: join(root, filename),
     strip: 1,
-    filter: (path, entry) => entry.type === 'File' && /\.(?:[cm]?js|json)$/.test(path),
+    filter: (path, entry) =>
+      entry.type === 'File' && /\.(?:[cm]?js|json|bpe|ttf|styl|ts-jest-digest)$/.test(path),
   });
   const manifest = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'));
   assert.equal(manifest.name, name);
@@ -205,11 +208,21 @@ test('the published files with source rules can be bundled and used in workerd',
       const dir = join(parent, name + '@' + version, 'node_modules', name);
       const manifest = await unpack(root, dir, name, archive);
       for (const row of rows.filter((rule) => rule.versions.includes(version))) {
+        // Some integrations patch private compiler or resource-loading files,
+        // not an independently importable root. Check those exact published
+        // files here. The Worker tests run the public APIs with dependencies.
+        const internal = row.compiler || packageRules.includes(row);
         for (const entry of row.entries) {
           const file = join(dir, entry);
           const result = resolver.transform(file, await readFile(file, 'utf8'));
           assert.ok(result, file);
           assert.equal(resolver.transform(file, result), undefined, file);
+          if (internal) {
+            await transform(result, { sourcefile: file, loader: 'js' });
+            if (row.compiler) assert.match(result, /adapters\/generated\.js/, file);
+            files++;
+            continue;
+          }
           assert.doesNotMatch(
             result,
             /node-gyp-build|sshcrypto\.node|cpu-features'|\.node['"]|child_process'|new Function\(|\bimport\(|\bWebAssembly\b|__dirname|fs\.readFileSync\(fileURLToPath/,
@@ -219,8 +232,13 @@ test('the published files with source rules can be bundled and used in workerd',
             assert.equal(result.match(/QStash needs/g)?.length, 5, file);
           files++;
         }
+        if (internal) continue;
         let entries = [manifest.main];
-        if (name === 'node-liblzma' && !row.needsNode)
+        if (name === '@napi-rs/lzma' || name === 'snappy') {
+          entries = [...row.entries];
+          const published = entryFiles({ ...manifest, exports: Object.values(manifest.exports) });
+          for (const entry of entries) assert.ok(published.includes(entry), join(dir, entry));
+        } else if (name === 'node-liblzma' && !row.needsNode)
           entries = ['lib/lzma.browser.js', 'lib/lzma.inline.js', 'lib/wasm/index.js'];
         else if (name === '@upstash/qstash') entries.push(manifest.module);
         else if (!row.needsNode) {

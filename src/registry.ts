@@ -13,6 +13,8 @@ export interface CompatibilityRule {
   /** Reserved for the shipped rules. Custom registries can retain these unchanged. */
   readonly strategy?: (typeof shipped)[number]['strategy'];
   readonly needsStream?: boolean;
+  /** Shipped native integrations must still diagnose unverified releases. */
+  readonly unverifiedReason?: string;
   readonly variant?: (typeof shipped)[number]['variant'];
   readonly reason: string;
 }
@@ -168,11 +170,6 @@ export function defineRegistry(registry: CompatibilityRegistry): Registry {
 export const defaultRegistry = defineRegistry({
   rules: shipped,
   builtins: [...builtinNames],
-  unsupported: {
-    'better-sqlite3': 'This SQLite driver loads a native Node.js addon.',
-    bcrypt: 'Native bcrypt needs a Node.js addon. Review an explicit JS adapter.',
-    sharp: 'Native sharp requires libvips. Review a Workers-specific image adapter.',
-  },
 });
 
 export const rules = defaultRegistry.rules;

@@ -27,6 +27,28 @@ function project(t) {
   return { root, add, run };
 }
 
+test('build keeps compiled Wasm imports and writes one reusable asset beside the Worker', (t) => {
+  const { root, add, run } = project(t);
+  const bytes = Buffer.from('0061736d01000000', 'hex');
+  add('module.wasm', bytes);
+  add(
+    'entry.js',
+    `import compiled from './module.wasm';
+    export default {async fetch(){
+      const other=await import('./module.wasm');
+      return new Response(String(compiled===other.default));
+    }};`,
+  );
+  run(0, 'check', 'entry.js', '--strict');
+  assert.equal(existsSync(join(root, '.phinbel-check')), false);
+  run(0, 'build', 'entry.js', '--outfile', 'dist/worker.js', '--strict');
+  const js = readFileSync(join(root, 'dist/worker.js'), 'utf8');
+  const names = [...js.matchAll(/["'](\.\/module-[\w-]+\.wasm)["']/g)].map((m) => m[1]);
+  assert.equal(names.length, 2);
+  assert.equal(names[0], names[1]);
+  assert.deepEqual(readFileSync(join(root, 'dist', names[0])), bytes);
+});
+
 test('check follows transitive imports without executing the app or writing files', (t) => {
   const { root, add, run } = project(t);
   add('src/index.ts', "import './route'; throw new Error('must not run')");

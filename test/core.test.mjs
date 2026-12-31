@@ -88,8 +88,17 @@ test('each nested version selects only its own entries and respects runtime requ
       assert.equal(web.resolve(name, entrypoint, file), target, key);
     }
     await writeFile(manifest, JSON.stringify({ name, version: version + '-untested' }));
-    assert.equal(resolver.resolve(name, entrypoint, file), undefined, key);
-    assert.equal(events.pop()?.action, 'skip', key);
+    if (rule.unverifiedReason) {
+      assert.throws(
+        () => resolver.resolve(name, entrypoint, file),
+        { message: new RegExp('untested') },
+        key,
+      );
+      assert.equal(events.pop()?.action, 'unsupported', key);
+    } else {
+      assert.equal(resolver.resolve(name, entrypoint, file), undefined, key);
+      assert.equal(events.pop()?.action, 'skip', key);
+    }
   }
 });
 

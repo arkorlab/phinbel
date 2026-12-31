@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { build } from './worker-build.mjs';
+import { request } from './workerd.mjs';
+
+async function run(t, source, count, plain = false) {
+  const { code, modules } = await build(t, source, !plain);
+  assert.equal(Object.keys(modules).length, count);
+  for (const asset of Object.values(modules)) assert.ok(WebAssembly.validate(asset.contents));
+  assert.doesNotMatch(code, /data:application\/wasm;name=phinbel/);
+  const response = await request(code, [], plain ? '2025-10-01' : '2026-12-17', modules);
+  assert.deepEqual(response, { status: 200, body: 'ok' });
+}
+
+test('bundler, CJS and web Wasm loaders preserve their compression formats', async (t) => {
+  await run(
+    t,
+    `
+    import ready from 'brotli-wasm';
+    import * as zstd from '@bokuweb/zstd-wasm';
+    const load=()=>require('brotli-wasm');
+    const node=()=>require('@bokuweb/zstd-wasm');
+    export default {async fetch(){
+      const data=new TextEncoder().encode('こんにちは'.repeat(600));
+      const decode=data=>new TextDecoder().decode(data);
+      const brotli=await ready;
+      const other=await load();
+      await zstd.init();
+      const common=node();await common.init();
+      if(decode(other.decompress(brotli.compress(data)))!==decode(data))throw new Error('brotli');
+      if(decode(zstd.decompress(common.compress(data)))!==decode(data))throw new Error('zstd');
+      return new Response('ok');
+    }}`,
+    3,
+    true,
+  );
+});
+test('an imported Wasm file is still readable from the bundle and unrelated bytes are rejected', async (t) => {
+  await run(
+    t,
+    `
+    import {initWasm,inline} from '@css-inline/css-inline-wasm';
+    import {readFile} from 'node:fs/promises';
+    export default {async fetch(){
+      const path=new URL(import.meta.resolve('@css-inline/css-inline-wasm/index_bg.wasm'));
+      const bytes=await readFile(path);
+      if(bytes.readUInt32LE(0)!==0x6d736100)throw new Error('bad header');
+      const changed=Buffer.from(bytes);changed[changed.length-1]^=1;
+      let rejected=false;
+      try{await initWasm(changed)}catch{rejected=true}
+      if(!rejected)throw new Error('unrelated binary accepted');
+      await initWasm(bytes);
+      const out=inline('<html><head><style>p { color: red; }</style></head><body><p>hello</p></body></html>');
+      if(!out.includes('style="color: red'))throw new Error(out);
+      return new Response('ok');
+    }}`,
+    1,
+  );
+});
+test('the SQLite callback table supports JS functions and propagates their results', async (t) => {
+  await run(
+    t,
+    `
+    import init from '@sqlite.org/sqlite-wasm';
+    export default {async fetch(){
+      const sqlite=await init(); const db=new sqlite.oo1.DB(':memory:');
+      try{
+        db.createFunction('increment',(_,n)=>n+1);
+        if(db.selectValue('SELECT increment(41)')!==42)throw new Error('callback');
+        return new Response('ok');
+      }finally{db.close()}
+    }}`,
+    2,
+  );
+});
+test('embedded Graphviz and Oniguruma modules are linked at build time', async (t) => {
+  await run(
+    t,
+    `
+    import {instance} from '@viz-js/viz';
+    import {createOnigurumaEngine} from '@shikijs/engine-oniguruma';
+    import load from '@shikijs/engine-oniguruma/wasm-inlined';
+    export default {async fetch(){
+      const graph=await instance();
+      const svg=graph.renderString('digraph{ X -> Y }',{format:'svg'});
+      const engine=await createOnigurumaEngine(load);
+      const scan=engine.createScanner(['<svg']);
+      try{
+        const match=scan.findNextMatchSync(svg,0);
+        if(!match||match.captureIndices[0].start!==svg.indexOf('<svg'))throw new Error('match');
+        return new Response('ok');
+      }finally{scan.dispose?.()}
+    }}`,
+    2,
+    true,
+  );
+});

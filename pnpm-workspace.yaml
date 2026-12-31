@@ -14,6 +14,11 @@ hoistPattern:
 # The fixtures use the JS fallbacks. esbuild and workerd resolve their
 # platform binaries from optional dependencies without postinstall scripts.
 allowBuilds:
+  argon2: false
+  bcrypt: false
+  lz4: false
+  zlib-sync: false
+  lzma-native: false
   '@audc/bufferutil': false
   '@mongodb-js/zstd': false
   '@trufflesuite/bigint-buffer': false

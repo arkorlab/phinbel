@@ -1,0 +1,180 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import test from 'node:test';
+
+import { createResolver } from 'phinbel/core';
+
+import { build } from './worker-build.mjs';
+import { request } from './workerd.mjs';
+
+const require = createRequire(import.meta.url);
+
+async function check(t, body, names, plain = false) {
+  const { code, findings } = await build(t, body, !plain);
+  const replaced = new Set(findings.filter((f) => f.action === 'replace').map((f) => f.source));
+  for (const name of names) assert.ok(replaced.has(name), name);
+  const response = await request(code, [], plain ? '2025-10-01' : '2026-12-17');
+  assert.deepEqual(response, { status: 200, body: 'ok' });
+}
+
+test('generated JavaScript is scoped to the registered compiler and preserves bindings', async () => {
+  const file = require.resolve('ajv/dist/compile/index.js');
+  const source = await readFile(file, 'utf8');
+  const resolver = createResolver();
+  const output = resolver.transform(file, source);
+  assert.match(output, /adapters\/generated\.js/);
+  assert.equal(resolver.transform(file, output), undefined);
+  assert.equal(resolver.transform(join(import.meta.dirname, 'index.js'), source), undefined);
+  assert.equal(
+    resolver.transform(file, 'function build(Function){ return new Function("return 1") }'),
+    undefined,
+  );
+  assert.equal(
+    resolver.transform(file, 'const note="new Function()"; Function.prototype.toString.call(f)'),
+    undefined,
+  );
+  assert.equal(resolver.transform(file, 'const f = eval(code)'), undefined);
+  for (const options of [
+    { mode: 'audit' },
+    { registry: false },
+    { exclude: ['ajv'] },
+    { overrides: { ajv: './custom.js' } },
+  ])
+    assert.equal(createResolver(options).transform(file, source), undefined);
+});
+
+test('schema compilation and CSV conversion on a plain Worker leave the application Function alone', async (t) => {
+  await check(
+    t,
+    `
+  import Ajv from 'ajv';
+  import {csvParse} from 'd3-dsv';
+  import {validator} from '@exodus/schemasafe';
+  export default {fetch(){
+    const validate=new Ajv({allErrors:true}).compile({type:'array',items:{type:'integer', minimum:1}});
+    const valid=validator({type:'object',properties:{a:{type:'boolean'}},required:['a']});
+    if(!validate([1,2]) || validate([0,'x']) || validate.errors.length!==2)throw new Error('validator');
+    if(!valid({a:false}) || valid({a:42}))throw new Error('schemasafe');
+    const rows=csvParse('a,"b,b"\\nx,y\\nlast');
+    if(rows[0]['b,b']!=='y' || rows[1]['b,b']!=='')throw new Error('DSV');
+    try{ new Function('return 1')(); }catch(err){ if(err instanceof EvalError)return new Response('ok'); }
+    throw new Error('application code generation changed');
+  }}`,
+    ['ajv', '@exodus/schemasafe', 'd3-dsv'],
+    true,
+  );
+});
+
+test('template compilers and Avro round-trip structured values on Workers', async (t) => {
+  await check(
+    t,
+    `
+  import ejs from 'ejs';
+  import {Eta} from 'eta';
+  import avro from 'avsc';
+  export default {async fetch(){
+    if(ejs.render('<% for(const s of items) { %><%= s %><% } %>',{items:['<','&']})!=='&lt;&amp;')throw new Error('escaping');
+    if(await ejs.render('<%= await value %>',{value:Promise.resolve(42)},{async:true})!=='42')throw new Error('async template');
+    if(new Eta().renderString('<%= it.name %>',{name:'Ada'})!=='Ada')throw new Error('eta');
+    const type=avro.Type.forSchema({type:'record',name:'Person',fields:[{name:'name',type:'string'},{name:'n',type:'int'}]});
+    const input={name:'雪',n:-3};
+    if(!type.isValid(input) || type.isValid({name:'Ada'}) || type.fromBuffer(type.toBuffer(input)).name!=='雪')throw new Error('avro');
+    return new Response('ok');
+  }}`,
+    ['ejs', 'eta', 'avsc'],
+  );
+});
+
+test('SQL, bound values, transactions, blobs and snapshots work in workerd', async (t) => {
+  await check(
+    t,
+    `
+  import Database from 'better-sqlite3';
+  import Local from 'libsql';
+  import init from 'sql.js';
+  import fs from 'node:fs';
+  export default {async fetch(){
+    const db=new Database(':memory:');
+    db.exec('CREATE TABLE t (name TEXT UNIQUE, bytes BLOB, id INTEGER)');
+    const insert=db.prepare('INSERT INTO t VALUES(@name, ?, :id)');
+    const row={name:"O'Reilly",id:9007199254740993n};
+    const tx=db.transaction(()=>{
+      if(!db.inTransaction)throw new Error('missing transaction');
+      const info=insert.run(row,Buffer.from([4,8]));
+      if(info.changes!==1 || info.lastInsertRowid!==1)throw new Error('changes');
+      const inner=db.transaction(()=>{insert.run({...row,name:'other'},Buffer.alloc(0));throw new Error('undo')});
+      try{inner()}catch(e){if(e.message!=='undo')throw e}
+    });
+    tx.immediate();
+    const [record]=db.prepare('SELECT * FROM t').safeIntegers().all();
+    if(record.name!==row.name || record.id!==row.id || !Buffer.isBuffer(record.bytes)||record.bytes[1]!==8)throw new Error('row');
+    try{tx();throw new Error('unique not enforced')}catch(e){if(e.code!=='SQLITE_CONSTRAINT_UNIQUE')throw e}
+    if(db.inTransaction || db.prepare('SELECT count(*) FROM t').pluck().get()!==1)throw new Error('rollback');
+    const copy=new Database(db.serialize());
+    if(copy.prepare('SELECT name FROM t WHERE id=?').bind(row.id).raw().get()[0]!==row.name)throw new Error('backup');
+    const local=new Local('file::memory:');
+    if(local.prepare('SELECT 1 as n').columns()[0].name!=='n')throw new Error('columns');
+    const SQL=await init();
+    const original=new SQL.Database(copy.serialize());
+    if(original.exec('SELECT name FROM t')[0].values[0][0]!==row.name)throw new Error('sql.js');
+    const file='/tmp/test.db';
+    const disk=Database(file);
+    disk.exec('CREATE TABLE test(n INTEGER); BEGIN; INSERT INTO test VALUES(1); COMMIT');
+    disk.close();
+    const reopened=Database(file,{readonly:true});
+    if(reopened.prepare('SELECT n FROM test').pluck().get()!==1)throw new Error('temporary file');
+    for(const handle of [db,copy,local,original,reopened])handle.close();
+    fs.unlinkSync(file);
+    return new Response('ok');
+  }}`,
+    ['better-sqlite3', 'libsql', 'sql.js'],
+  );
+});
+
+test('database bindings and errors do not silently change data', () => {
+  const Database = require('../dist/adapters/sqlite/better.cjs');
+  const db = Database(':memory:');
+  try {
+    const q = db.prepare("SELECT '?' as a, :x as b, @x as c, ? as d /* ? */ -- @a");
+    assert.deepEqual(q.get({ x: 2 }, [3]), { a: '?', b: 2, c: 2, d: 3 });
+    assert.throws(() => q.get({ x: 1 }), RangeError);
+    assert.throws(() => q.get({}, 2), RangeError);
+    assert.throws(() => q.get({ x: 1 }, 2, 3), RangeError);
+    assert.throws(() => q.get({ x: 1 }, true), TypeError);
+    assert.throws(() => q.get({ x: 1 }, 2n ** 63n), RangeError);
+    assert.throws(() => db.prepare('SELECT 1; SELECT 2'), RangeError);
+    assert.throws(() => db.transaction(async () => {})(), TypeError);
+    assert.equal(db.inTransaction, false);
+    assert.throws(() => Database('saved.db'), /memory|temporary/);
+    assert.throws(() => Database('/tmp/../unsafe.db'), /memory|temporary/);
+  } finally {
+    db.close();
+  }
+  assert.throws(() => db.prepare('SELECT 1'), /not open/);
+});
+
+test('image operations produce decodable pixels and independent clones', async (t) => {
+  await check(
+    t,
+    `
+  import sharp from 'sharp';
+  export default {async fetch(){
+    const input=Buffer.from([255,0,0,0,255,0,0,0,255,255,255,255]);
+    const original=sharp(input,{raw:{width:2,height:2,channels:3}});
+    const large=await original.clone().resize(4,4,{kernel:'nearest'}).ensureAlpha(.5).png().toBuffer({resolveWithObject:true});
+    const meta=await sharp(large.data).metadata();
+    if(meta.format!=='png'||meta.width!==4||meta.height!==4||!meta.hasAlpha||large.info.channels!==4)throw new Error('metadata');
+    const pixels=await sharp(large.data).extract({left:2,top:0,width:1,height:1}).raw().toBuffer();
+    if(pixels.toString('hex')!=='00ff0080')throw new Error('pixel');
+    const jpeg=await original.jpeg({quality:90}).toBuffer();
+    if((await sharp(jpeg).metadata()).width!==2)throw new Error('jpeg');
+    const image=sharp({create:{width:9,height:4,channels:4,background:'#0080ff'}});
+    const png=await new Promise((res,rej)=>image.resize(2,2).png().toBuffer((e,b)=>e?rej(e):res(b)));
+    if((await sharp(png).raw().toBuffer()).toString('hex')!=='0080ffff'.repeat(4))throw new Error('create');
+    return new Response('ok');
+  }}`,
+    ['sharp'],
+  );
+});

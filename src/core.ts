@@ -344,6 +344,10 @@ export function createResolver(options: Options = {}) {
   const { rules, unsupported: reasons } = registry;
   const sourceRules = getSourceRules(registry);
   const unsupported = new Map(Object.entries(reasons));
+  const guarded = new Map<string, string>();
+  for (const rule of [...rules, ...sourceRules]) {
+    if (rule.unverifiedReason) guarded.set(rule.name, rule.unverifiedReason);
+  }
   const root = absolute(options.root ?? process.cwd());
   const overrides = new Map(Object.entries(options.overrides ?? {}));
   const builtins = new Map(
@@ -393,11 +397,15 @@ export function createResolver(options: Options = {}) {
         reason:
           source === 'node-liblzma'
             ? 'The Node entry needs streams and Buffer. Enable nodejs_compat or use the browser entry.'
-            : 'SSH needs Node.js networking, streams and crypto. Enable nodejs_compat.',
+            : source === 'ssh2' || source.startsWith('ssh2-')
+              ? 'SSH needs Node.js networking, streams and crypto. Enable nodejs_compat.'
+              : source + ' requires Node.js built-ins. Enable nodejs_compat.',
       });
       return;
     }
-    const result = rewriteSource(source, version, entry, file, code);
+    const result = rewriteSource(source, version, entry, file, code, (file) =>
+      dependencies?.fileDependencies?.add(file),
+    );
     if (result === code) return;
     if (notify({ ...context, action: 'replace', reason: rule.reason })) return result;
   }
@@ -438,11 +446,23 @@ export function createResolver(options: Options = {}) {
     const reason = unsupported.get(source);
     if (reason) return report('unsupported', reason);
     const candidates = rules.filter((rule) => rule.name === source && rule.version === version);
-    if (sourceRules.some((rule) => rule.name === source && rule.versions.includes(version))) return;
-    if (!candidates.length) return report('skip', 'No verified rule for this version.');
+    const guard = guarded.get(source);
+    const entry = relative(pkg.dir, resolved).split(sep).join('/');
+    if (
+      sourceRules.some(
+        (rule) =>
+          rule.name === source &&
+          rule.versions.includes(version) &&
+          (!guard || rule.entries.includes(entry)),
+      )
+    )
+      return;
+    if (!candidates.length)
+      return guard
+        ? report('unsupported', guard)
+        : report('skip', 'No verified rule for this version.');
     // A release can ship separate CommonJS and ESM loaders. Match the host's
     // selected file against the package-relative paths in the registry.
-    const entry = relative(pkg.dir, resolved).split(sep).join('/');
     const rule = candidates.find(
       (rule) => rule.entry === entry || (rule.strategy === 'bundled' && rule.replacement === entry),
     );
@@ -594,7 +614,7 @@ export function createResolver(options: Options = {}) {
       if (context.skip?.()) return;
       return decide(pkg.source, file, file, pkg, kind, context.dependencies);
     };
-    if (overrides.has(pkg.source) || unsupported.has(pkg.source)) {
+    if (overrides.has(pkg.source) || unsupported.has(pkg.source) || guarded.has(pkg.source)) {
       const { ordinary, cached } = serverEntries(context.resolveExtensions);
       const entries = context.cacheComponents ? cached : ordinary;
       const isEntry = entries.some((resolve) => {

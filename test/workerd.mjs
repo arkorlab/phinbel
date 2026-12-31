@@ -9,6 +9,7 @@ export async function request(
   contents,
   compatibilityFlags = config.compatibilityFlags,
   compatibilityDate = config.compatibilityDate,
+  modules = {},
 ) {
   const worker = new Miniflare({
     workers: [
@@ -17,7 +18,10 @@ export async function request(
           ...config,
           compatibilityFlags,
           compatibilityDate,
-          manifest: { mainModule: 'index.js', modules: { 'index.js': { type: 'esm', contents } } },
+          manifest: {
+            mainModule: 'index.js',
+            modules: { ...modules, 'index.js': { type: 'esm', contents } },
+          },
         },
       },
     ],

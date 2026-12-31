@@ -1,33 +1,16 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { promisify } from 'node:util';
 
 import { poly1305 } from '@noble/ciphers/_poly1305.js';
 import { createResolver } from 'phinbel/core';
 
+import { build } from './worker-build.mjs';
 import { request } from './workerd.mjs';
 
 const require = createRequire(import.meta.url);
-const cli = join(import.meta.dirname, '../dist/cli.js');
-
-async function build(t, code, nodeCompat = true) {
-  const root = await mkdtemp(join(import.meta.dirname, 'worker-modules-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  await writeFile(join(root, 'worker.mjs'), code);
-  if (!nodeCompat) await writeFile(join(root, 'phinbel.json'), JSON.stringify({ nodeCompat }));
-  const { stdout } = await promisify(execFile)(
-    process.execPath,
-    [cli, 'build', 'worker.mjs', '-o', 'out.mjs', '--strict', '--json'],
-    { cwd: root },
-  );
-  const { findings, errors } = JSON.parse(stdout);
-  assert.deepEqual(errors, []);
-  return { code: await readFile(join(root, 'out.mjs'), 'utf8'), findings };
-}
 
 test('only the old XZ wrapper forwards its discarded memlimit', async (t) => {
   const root = await mkdtemp(join(import.meta.dirname, 'worker-scope-'));

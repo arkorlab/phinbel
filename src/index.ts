@@ -4,6 +4,7 @@ import { createUnplugin } from 'unplugin';
 
 import { loadOptions, type PluginOptions } from './config.js';
 import { createResolver } from './core.js';
+import { workerWasm } from './embedded-wasm.js';
 import { browserDisabled, browserProbe } from './esbuild-browser.js';
 import { applyRspack } from './rspack.js';
 import { runtimeSources } from './rules.js';
@@ -88,6 +89,7 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
       name,
       esbuild: {
         setup(build) {
+          workerWasm(build);
           const { absWorkingDir = process.cwd(), conditions } = build.initialOptions;
           const options = loadOptions(inline, absWorkingDir);
           const resolver = createResolver(options);
