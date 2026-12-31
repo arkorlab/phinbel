@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { extname, join } from 'node:path';
+import { extname, join, matchesGlob } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -24,6 +24,14 @@ const context = {
   target: 'cloudflare',
 };
 const glob = '**/node_modules/fast-crc32c/loader.js';
+
+function entryRule(rules, glob) {
+  const path = glob.replace('**/', 'app/node_modules/consumer/');
+  // Importer rules also test the file's contents and do not select package entries.
+  return Object.entries(rules).find(
+    ([pattern]) => pattern.startsWith('**/node_modules/') && matchesGlob(path, pattern),
+  )?.[1];
+}
 
 // Keep apps in the project so their adapters resolve the published Upwind
 // package and the local phinbel/upwind export with normal Node resolution.
@@ -96,7 +104,7 @@ test('Phinbel uses the project directory supplied by Upwind unless root is expli
   const legacy = { ...context, nextVersion: '16.2.0', projectDir: app };
   function configuredRoot(ctx, root) {
     const config = configure({ root }, {}, ctx);
-    const [entry] = config.turbopack.rules[glob].loaders;
+    const [entry] = entryRule(config.turbopack.rules, glob).loaders;
     return JSON.parse(entry.options.phinbel).root;
   }
   assert.equal(configuredRoot(legacy), app);
@@ -111,8 +119,8 @@ test('Turbopack checks the resolved package entry only on production server buil
   const config = configure({}, { turbopack: { rules: { '*.svg': { loaders: ['svg-loader'] } } } });
   const rules = config.turbopack.rules;
   assert.deepEqual(rules['*.svg'], { loaders: ['svg-loader'] });
-  assert.deepEqual(rules[glob].condition, { all: ['production', { not: 'browser' }] });
-  const [entry] = rules[glob].loaders;
+  assert.deepEqual(entryRule(rules, glob).condition, { all: ['production', { not: 'browser' }] });
+  const [entry] = entryRule(rules, glob).loaders;
   const loader = require(entry.loader);
   const call = (resourcePath, opts = entry.options) =>
     loader.call({ resourcePath, getOptions: () => opts }, 'original');
@@ -121,6 +129,21 @@ test('Turbopack checks the resolved package entry only on production server buil
   assert.equal(call(resolved, { phinbel: '{"exclude":["fast-crc32c"]}' }), 'original');
   assert.equal(call(resolved, { phinbel: '{"mode":"audit"}' }), 'original');
   assert.equal(call(require.resolve('fast-crc32c/impls/js_crc32c.js')), 'original');
+});
+
+test('Turbopack groups exact entries without covering user rules or unrelated subpaths', (t) => {
+  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
+  const project = { loaders: ['custom-loader'] };
+  const { rules } = configure({}, { turbopack: { rules: { [glob]: project } } }).turbopack;
+  assert.equal(rules[glob], project);
+  const { [glob]: existing, ...added } = rules;
+  assert.equal(entryRule(added, glob), undefined);
+  const grouped = entryRule(added, '**/node_modules/fast-crc32c/index.js');
+  assert.ok(grouped);
+  assert.equal(entryRule(added, '**/node_modules/@smithy/util-base64/dist-es/index.js'), grouped);
+  assert.equal(entryRule(added, '**/node_modules/ssh2/lib/agent.js'), grouped);
+  assert.equal(entryRule(added, '**/node_modules/fast-crc32c/custom.js'), undefined);
+  assert.equal(entryRule(added, '**/node_modules/other/index.js'), undefined);
 });
 
 test('Turbopack redirects runtime imports in eligible graphs and preserves project aliases', async (t) => {
@@ -280,15 +303,15 @@ test('Turbopack checks runtime requirements on browser-selected entries in Edge 
     return configure({ ...options, ...extra }).turbopack.rules;
   }
   const rules = rulesFor();
-  assert.deepEqual(rules[mapped].condition, { all: ['production', { not: 'browser' }] });
-  const [entry] = rules[mapped].loaders;
+  assert.deepEqual(entryRule(rules, mapped).condition, { all: ['production', { not: 'browser' }] });
+  const [entry] = entryRule(rules, mapped).loaders;
   const loader = require(entry.loader);
   const resourcePath = require.resolve('keccak/js.js');
   const source = await readFile(resourcePath, 'utf8');
   const load = (options) => loader.call({ resourcePath, getOptions: () => options }, source);
   assert.throws(() => load(entry.options), /keccak.*global Buffer/);
   assert.equal(load({ phinbel: '{}' }), source);
-  assert.equal(rulesFor({ exclude: ['keccak'] })[mapped], undefined);
+  assert.equal(entryRule(rulesFor({ exclude: ['keccak'] }), mapped), undefined);
   const overridden = rulesFor({ overrides: { keccak: './replacement.cjs' } });
   assert.equal(overridden[mapped], undefined);
   assert.ok(overridden[turboGlob('keccak')]);
@@ -300,7 +323,7 @@ test('Turbopack loads BigInt entries without opting into their broken tsconfigs'
   const config = configure();
   for (const name of names) {
     assert.ok(!config.transpilePackages.includes(name));
-    assert.ok(config.turbopack.rules['**/node_modules/' + name + '/dist/node.js']);
+    assert.ok(entryRule(config.turbopack.rules, '**/node_modules/' + name + '/dist/node.js'));
   }
   assert.ok(config.transpilePackages.includes('@vekexasia/bigint-buffer2'));
   const explicit = configure({}, { transpilePackages: names });
@@ -340,7 +363,7 @@ test('Turbopack sends each loader only the entry rules for its package', (t) => 
   const registry = { ...defaultRegistry, rules: [...defaultRegistry.rules, driverRule] };
   const config = configure({ registry, nodeCompat: false });
   const selected = (entry) => {
-    const [loader] = config.turbopack.rules['**/node_modules/' + entry].loaders;
+    const [loader] = entryRule(config.turbopack.rules, '**/node_modules/' + entry).loaders;
     return JSON.parse(loader.options.phinbel).registry;
   };
   // A single package can have both source edits and conditional redirects.
@@ -773,7 +796,7 @@ test('the plugin obeys the Upwind target and phase even when the environment dis
   assert.deepEqual(configure({}, {}, dev), {});
   assert.deepEqual(configure({}, {}, { ...context, projectDir, target: 'node' }), {});
   process.env.UPWIND_BUILD_TARGET = 'node';
-  assert.ok(configure().turbopack.rules[glob]);
+  assert.ok(entryRule(configure().turbopack.rules, glob));
 });
 
 async function buildNext(t, root, bundler, options, config = {}) {

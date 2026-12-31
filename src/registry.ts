@@ -30,15 +30,9 @@ type Registry = Required<Pick<CompatibilityRegistry, 'rules' | 'unsupported'>> &
 
 const builtinNames = new Set([...sourceRules, ...runtimeRules].map((rule) => rule.name));
 const keyOf = ({ name, version, entry }: CompatibilityRule) => name + '@' + version + '/' + entry;
-const shippedRules = new Map(
-  shipped.map((rule) => {
-    if (rule.variant) {
-      Object.freeze(rule.variant.versions);
-      Object.freeze(rule.variant);
-    }
-    return [keyOf(rule), Object.freeze(rule)];
-  }),
-);
+// The registry round-trip test validates the shipped table. Only a custom
+// registry restoring built-in strategies needs the verification index.
+let shippedRules: Map<string, (typeof shipped)[number]> | undefined;
 
 export function getSourceRules(registry: Registry): typeof sourceRules {
   return sourceRules.filter((rule) => registry.builtins?.includes(rule.name));
@@ -143,6 +137,7 @@ export function defineRegistry(registry: CompatibilityRegistry): Registry {
     // JSON can round-trip shipped adapters, but cannot redirect to arbitrary
     // files under Phinbel or select another installed dependency.
     if (rule.strategy !== undefined) {
+      shippedRules ??= new Map(shipped.map((item) => [keyOf(item), item]));
       const known = shippedRules.get(key);
       if (!known || !isDeepStrictEqual(rule, known))
         throw new TypeError('Expected a verified built-in rule for ' + key);
@@ -165,14 +160,22 @@ export function defineRegistry(registry: CompatibilityRegistry): Registry {
   });
 }
 
-export const defaultRegistry = defineRegistry({
-  rules: shipped,
-  builtins: [...builtinNames],
-  unsupported: {
+for (const rule of shipped) {
+  if (rule.variant) {
+    Object.freeze(rule.variant.versions);
+    Object.freeze(rule.variant);
+  }
+  Object.freeze(rule);
+}
+
+export const defaultRegistry: Registry = Object.freeze({
+  rules: Object.freeze(shipped),
+  builtins: Object.freeze([...builtinNames]),
+  unsupported: Object.freeze({
     'better-sqlite3': 'This SQLite driver loads a native Node.js addon.',
     bcrypt: 'Native bcrypt needs a Node.js addon. Review an explicit JS adapter.',
     sharp: 'Native sharp requires libvips. Review a Workers-specific image adapter.',
-  },
+  }),
 });
 
 export const rules = defaultRegistry.rules;

@@ -1,4 +1,8 @@
-import { parse, type ParserPlugin } from '@babel/parser';
+import { createRequire } from 'node:module';
+
+import type { parse, ParserPlugin } from '@babel/parser';
+
+const require = createRequire(import.meta.url);
 
 export function parseModule(file: string, contents: string): ReturnType<typeof parse> {
   const plugins: ParserPlugin[] = [
@@ -9,7 +13,8 @@ export function parseModule(file: string, contents: string): ReturnType<typeof p
   ];
   if (/\.[cm]?tsx?$/.test(file)) plugins.push('typescript');
   if (!/\.[cm]?ts$/.test(file)) plugins.push('jsx');
-  return parse(contents, {
+  const parser = require('@babel/parser') as typeof import('@babel/parser');
+  return parser.parse(contents, {
     sourceType: 'unambiguous',
     createImportExpressions: true,
     // Leave diagnostics for the module body to Next.

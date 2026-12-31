@@ -2,8 +2,9 @@ import fs, { readFileSync, realpathSync, statSync } from 'node:fs';
 import { createRequire, findPackageJSON, isBuiltin } from 'node:module';
 import { basename, dirname, isAbsolute, join, relative, resolve as absolute, sep } from 'node:path';
 
-import enhancedResolve from 'enhanced-resolve';
+import type enhancedResolve from 'enhanced-resolve';
 
+import { requestNames } from './filters.js';
 import { getRegistry, getSourceRules, type CompatibilityRegistry } from './registry.js';
 import { awsCjsOnly, runtimeSources, xzImportOnly } from './rules.js';
 import { nativeBinding } from './runtime-bindings.js';
@@ -152,8 +153,13 @@ interface EntryContext {
 
 const extensions = ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.jsx', '.tsx', '.json'];
 
+const require = createRequire(import.meta.url);
+
 function fileResolver(options: enhancedResolve.ResolveOptionsOptionalFS) {
-  const resolver = enhancedResolve.ResolverFactory.createResolver({
+  // Most builds use only the host resolver. Load the synchronous resolver
+  // on the first override or Turbopack entry probe.
+  const { ResolverFactory } = require('enhanced-resolve') as typeof enhancedResolve;
+  const resolver = ResolverFactory.createResolver({
     ...options,
     // The default filesystem caches package.json for four seconds, which
     // can outlive a complete watch rebuild.
@@ -181,7 +187,7 @@ function workerResolver(kind: ImportKind) {
     extensions,
   });
 }
-const worker = { import: workerResolver('import'), require: workerResolver('require') };
+const worker: Partial<Record<ImportKind, ReturnType<typeof workerResolver>>> = {};
 
 export function resolveWorker(
   root: string,
@@ -189,13 +195,15 @@ export function resolveWorker(
   kind?: ImportKind,
   dependencies?: enhancedResolve.ResolveContext,
 ) {
-  if (kind) return worker[kind](root, target, dependencies);
+  const resolve = (kind: ImportKind) =>
+    (worker[kind] ??= workerResolver(kind))(root, target, dependencies);
+  if (kind) return resolve(kind);
   // Some hosts expose only the file, without the dependency category.
   try {
-    return worker.import(root, target, dependencies);
+    return resolve('import');
   } catch (error) {
     try {
-      return worker.require(root, target, dependencies);
+      return resolve('require');
     } catch {
       throw error;
     }
@@ -349,14 +357,7 @@ export function createResolver(options: Options = {}) {
   const builtins = new Map(
     [...runtimeSources].filter(([, rule]) => registry.builtins?.includes(rule.name)),
   );
-  const names = new Set([
-    ...builtins.keys(),
-    ...rules.map((rule) => rule.name),
-    ...sourceRules.map((rule) => rule.name),
-    ...unsupported.keys(),
-    ...overrides.keys(),
-  ]);
-  for (const name of options.exclude ?? []) names.delete(name);
+  const names = requestNames(options, registry, sourceRules);
   const has = (source: string) => names.has(source);
 
   function notify(finding: Finding) {

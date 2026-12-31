@@ -1,4 +1,17 @@
-import plugins from '../index.js';
+import type { RsbuildPlugin } from '@rsbuild/core';
 
-export const phinbel: typeof plugins.rsbuild = plugins.rsbuild;
+import type { PluginOptions } from '../config.js';
+import rspackPlugin from './rspack.js';
+
+export function phinbel(inline?: PluginOptions): RsbuildPlugin {
+  return {
+    name: 'phinbel',
+    setup(api) {
+      api.modifyRspackConfig((config) => {
+        config.plugins.push(rspackPlugin(inline));
+      });
+    },
+  };
+}
+
 export default phinbel;
