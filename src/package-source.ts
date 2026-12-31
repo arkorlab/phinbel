@@ -18,6 +18,50 @@ import { watchRules, watchSource } from './watch-source.js';
 type Row = [string, string | string[], string | string[], string, boolean?];
 const files: Row[] = [
   [
+    'ffmpeg',
+    '1.1.3',
+    ['dist/index.js', 'dist/index.cjs'],
+    'Probe and convert local media using the single-thread FFmpeg and FFprobe Wasm entry points.',
+    true,
+  ],
+  [
+    'ffmpeg-stream',
+    '1.0.1',
+    'lib/index.js',
+    'Use buffered local FFmpeg Wasm conversions. There are no background processes.',
+    true,
+  ],
+  [
+    'fluent-ffmpeg',
+    '2.1.3',
+    ['lib/fluent-ffmpeg.js', 'lib/processor.js', 'lib/ffprobe.js', 'lib/capabilities.js'],
+    'Use the linked FFmpeg Wasm tools instead of discovering executables on PATH.',
+    true,
+  ],
+  ['node-ffprobe', '3.0.0', 'lib/ffprobe.js', 'Probe local files with FFprobe Wasm.', true],
+  ['ffprobe', '1.1.2', 'index.js', 'Probe local files with FFprobe Wasm.', true],
+  [
+    'get-video-dimensions',
+    '1.0.0',
+    'index.js',
+    'Read the coded dimensions of the first video track with Mediabunny.',
+    true,
+  ],
+  [
+    '@ffmpeg-installer/ffmpeg',
+    '1.1.0',
+    'index.js',
+    'Resolve the installed FFmpeg Wasm module path and report its version. Not a native executable.',
+    true,
+  ],
+  [
+    '@ffprobe-installer/ffprobe',
+    '2.1.2',
+    'index.js',
+    'Resolve the installed FFprobe Wasm module path and report its version. Not a native executable.',
+    true,
+  ],
+  [
     'simple-git',
     '4.3.0',
     ['dist/index.mjs', 'dist/index.cjs'],
@@ -1167,6 +1211,70 @@ export function packageSource(
   const assets = packageAssets(file, entry, track);
   const bundled = '/bundle/node_modules/' + name + '/' + entry;
   switch (name) {
+    case '@ffmpeg-installer/ffmpeg':
+    case '@ffprobe-installer/ffprobe':
+      return code.includes('Could not find ff') && code.includes('verifyFile')
+        ? 'module.exports=require(' +
+            adapterRequest(file, 'commands/ffmpeg.js') +
+            ').installer("' +
+            name.split('/')[1] +
+            '");'
+        : code;
+    case 'get-video-dimensions':
+      return code.includes("require('mz/child_process').execFile")
+        ? 'module.exports=require(' +
+            adapterRequest(file, 'commands/dimensions.js') +
+            ').dimensions;'
+        : code;
+    case 'ffmpeg':
+    case 'ffmpeg-stream':
+    case 'node-ffprobe':
+    case 'ffprobe':
+    case 'fluent-ffmpeg': {
+      if (name === 'fluent-ffmpeg') {
+        if (entry === 'lib/fluent-ffmpeg.js')
+          return code.replace(
+            "path.join(__dirname, 'presets')",
+            "'/bundle/node_modules/fluent-ffmpeg/lib/presets'",
+          );
+        if (entry === 'lib/capabilities.js')
+          return code.replace(
+            /proto\._get(Ffmpeg|Ffprobe)Path = function\(callback\) \{\n[\s\S]*?\n  \};/g,
+            (body, tool: string) => {
+              if (!body.includes('async.waterfall(')) return body;
+              const key = tool.toLowerCase();
+              return (
+                'proto._get' +
+                tool +
+                'Path = function(callback) {callback(null,cache.' +
+                key +
+                'Path || "' +
+                key +
+                '");};'
+              );
+            },
+          );
+      }
+      if (name === 'node-ffprobe') {
+        // Its sloppy-mode implicit assignment would throw in a Worker
+        // module, leaving the promise unsettled on both success and failure.
+        code = code
+          .replace("proc.on('exit', code => { exitCode = code })", '')
+          .replace(
+            "proc.on('close', () => resolve(JSON.parse(probeData.join(''))))",
+            "proc.on('close', code => { if(code)return reject(new Error(errData.join('')||'FFprobe failed'));try{resolve(JSON.parse(probeData.join('')))}catch(e){reject(e)} })",
+          );
+      }
+      if (name === 'ffmpeg')
+        code = code.replace(
+          'if (fallback !== "ffprobe") return fallback;',
+          'if (fallback !== "ffprobe" || ffmpegPath.endsWith(".wasm")) return fallback;',
+        );
+      const id = adapterRequest(file, 'commands/ffmpeg.js');
+      return code
+        .replace(/from "(?:node:)?child_process"/g, 'from ' + id)
+        .replace(/require\(["'](?:node:)?child_process["']\)/g, 'require(' + id + ')');
+    }
     case 'simple-git':
       return code
         .replace(/from "node:child_process"/, 'from ' + adapterRequest(file, 'git/command.js'))

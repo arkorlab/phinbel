@@ -6,6 +6,7 @@ import { adapterRequest, packageAssets } from './package-assets.js';
 // of the exact published version together. Never compile a buffer at runtime.
 type Row = [string, string | string[], string | string[], boolean?];
 const files: Row[] = [
+  ['@ffmpeg/core', '0.12.10', 'dist/esm/ffmpeg-core.js'],
   ['zstd-codec', '0.1.5', ['lib/module.js', 'lib/zstd-codec-binding-wasm.js'], true],
   ['xmllint-wasm', '5.3.0', ['index-browser.mjs', 'index-node.js', 'xmllint-browser.mjs']],
   ['lightningcss-wasm', '1.33.0', ['index.mjs', 'wasm-node.mjs']],
@@ -102,6 +103,30 @@ export function wasmSource(
   track?: (file: string) => void,
 ) {
   switch (name) {
+    case '@ffmpeg/core': {
+      const init = 'var Module=typeof createFFmpegCore!="undefined"?createFFmpegCore:{};';
+      if (
+        code.includes('import phinbelWasm from ') ||
+        !code.includes(init) ||
+        !code.includes('Module["_ffprobe"](args.length,stringsToPtr(args))')
+      )
+        return code;
+      // This release's JS wrapper discards ffprobe's C return value.
+      return link(
+        code,
+        './ffmpeg-core.wasm',
+        init,
+        init +
+          'if(!Module.instantiateWasm&&!Module.wasmBinary)Module.instantiateWasm=({' +
+          instantiate +
+          '}).instantiateWasm;',
+      )
+        .replace('scriptDirectory=self.location.href', 'scriptDirectory=""')
+        .replace(
+          'Module["_ffprobe"](args.length,stringsToPtr(args))',
+          'Module["ret"]=Module["_ffprobe"](args.length,stringsToPtr(args))',
+        );
+    }
     case 'xmllint-wasm':
       return xmlLint(entry, code);
     case 'zstd-codec': {

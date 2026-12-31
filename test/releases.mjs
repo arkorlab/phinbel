@@ -26,6 +26,7 @@ import './build-tools.test.mjs';
 import './local-builds.test.mjs';
 import './registration.test.mjs';
 import './git.test.mjs';
+import './media.test.mjs';
 import './syntax.test.mjs';
 import './worker-files.test.mjs';
 import './watch.test.mjs';

@@ -25,6 +25,23 @@ hoistPattern:
 # The fixtures use the JS fallbacks. esbuild and workerd resolve their
 # platform binaries from optional dependencies without postinstall scripts.
 allowBuilds:
+  # The installer fixtures only need their entry points. Never run a platform-specific postinstall.
+  '@ffmpeg-installer/darwin-arm64': false
+  '@ffmpeg-installer/darwin-x64': false
+  '@ffmpeg-installer/linux-arm': false
+  '@ffmpeg-installer/linux-arm64': false
+  '@ffmpeg-installer/linux-ia32': false
+  '@ffmpeg-installer/linux-x64': false
+  '@ffmpeg-installer/win32-ia32': false
+  '@ffmpeg-installer/win32-x64': false
+  '@ffprobe-installer/darwin-arm64': false
+  '@ffprobe-installer/darwin-x64': false
+  '@ffprobe-installer/linux-arm': false
+  '@ffprobe-installer/linux-arm64': false
+  '@ffprobe-installer/linux-ia32': false
+  '@ffprobe-installer/linux-x64': false
+  '@ffprobe-installer/win32-ia32': false
+  '@ffprobe-installer/win32-x64': false
   mmmagic: false
   tree-sitter: false
   tree-sitter-json: false
