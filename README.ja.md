@@ -32,7 +32,7 @@ pnpm exec phinbel build src/worker.ts -o dist/worker.mjs --strict
 
 Node.js 互換性のない Worker には `nodeCompat: false` を指定します。使えない Node.js 組み込みモジュールの静的な ES インポートは CLI がビルド時にエラーにします。`require()` や動的な `import()` は呼び出したときに失敗するため、依存ライブラリーがエラーを捕捉して JavaScript 実装に切り替えられます。
 
-ビルドの失敗で依存経路を取得できなかった場合、CLI は必要に応じてメモリー上で再解析します。エラーと警告には初回の結果を使います。
+ビルドに失敗した場合、CLI は必要に応じてメモリー上で再解析し、依存先への最短経路を調べます。`build --strict` で拒否されたモジュールの先にある依存関係も報告します。元のエラーと警告を保持し、失敗したバンドルは書き出しません。
 
 ## 置換先の依存関係を追加する
 
@@ -113,7 +113,7 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 | `@lukeed/csprng`              | 1.0.0–1.1.0             | アダプター     | `random(size)` → `Buffer`        |
 | `get-random-values`           | 1.0.0–5.0.1             | アダプター     | `crypto.getRandomValues`         |
 | `nanoid`                      | 0.1.0–2.1.11            | アダプター     | `nanoid(size)`                   |
-| `nanoid`                      | 3.0.0–3.3.0             | アダプター     | 旧版の生成関数                   |
+| `nanoid`                      | 3.0.0–5.1.7             | アダプター     | 入口別の生成関数                 |
 | `nanoid`                      | 3.1.17–6.0.2            | 同梱           | `Web Crypto`                     |
 
 - `@lukeed/csprng` の Node.js 向けエントリーと `bigint-buffer` および Truffle 版は、実行環境に `Buffer` がなければアダプター内の互換実装を使って `Buffer` を返します。`@lukeed/csprng` のブラウザー向けエントリーはそのまま使います。
@@ -122,12 +122,25 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 - `@mongodb-js/zstd` は `nodejs_compat` なしで動作し、`compress` と `decompress` は `Promise<Buffer>` を返します。JavaScript 版は Worker のスレッド上で入力全体を処理します。入力と展開後のサイズを制限してください。圧縮後のバイト列やエラーの詳細はネイティブ版と異なる場合があります。
 - `uuid` 1〜3 系では `uuid()`、`uuid('binary')`、出力先の配列と書き込み位置の指定に対応します。1〜2 系では `parse` と `unparse` も使えます。`uuid/v4` などのサブパスは置換の対象外です。
 - 固定幅の BigInt 変換では下位バイトを残します。`bigint-buffer` と Truffle 版は絶対値、`@vekexasia/bigint-buffer2` は2の補数を使います。
-- `sse4_crc32` はソフトウェアで計算します。1〜5 系は逐次更新用の `CRC32` クラス、6〜7 系は `fromStream` に対応します。
-- AWS SDK と Smithy のアダプターは Base64 のパディング検査や文字列入力の扱いをバージョンに合わせます。UTF-8 の先頭の BOM はブラウザー向けでは取り除き、Node.js 向けでは残します。どちらを使うかはバンドラーの `browser` マッピングとエクスポート条件に従います。Smithy 4.3 以降では、依存先の `@smithy/core` が 3.27.0 以上なら `toUint8Array` は入力の `Uint8Array` をそのまま返します。
-- `nanoid` 0〜2 系では関数を直接呼び出す CommonJS API、既定の長さ、ID に使う記号を維持します。3.0.0〜3.3.0 では同梱の本番用 ESM ファイルが使える場合は優先します。その他のエントリーではアダプターが各版の `urlAlphabet` と、3.3 未満で生成関数の作成時に長さを固定する挙動を維持します。3.1.14 は公開版の `exports` が不正で解決できないため対象外です。Web Crypto の `getRandomValues` は1回につき 65,536 バイトまでです。
+- `sse4_crc32` はソフトウェアで計算します。1〜5 系は逐次更新用の `CRC32` クラス、6〜7 系は `fromStream` に対応します。 6〜7 系の `calculate()` は引数なしで 0 を返します。初期値は省略するか数値を渡してください。明示的に `undefined` や `null` を渡すと `TypeError` になります。
+- AWS SDK と Smithy のアダプターは Base64 のパディング検査や文字列入力の扱いをバージョンに合わせます。UTF-8 の先頭の BOM はブラウザー向けでは取り除き、Node.js 向けでは残します。どちらを使うかはバンドラーの `browser` マッピングとエクスポート条件に従います。Smithy 4.3 以降では、依存先の `@smithy/core` が 3.27.0 以上なら `toUint8Array` は入力の `Uint8Array` をそのまま返します。 検査の厳しい版では、ブラウザー向けの元実装が受理する `YQ==Zg==` などの不正なパディングも拒否します。文字列入力に未対応の版にはバイト列を渡してください。
+- `nanoid` 0〜2 系は関数を直接呼び出す CommonJS API、既定の長さ、URL 用の文字集合を維持します。5.1.7 までの `customRandom` は選択されたエントリーに合わせて乱数の要求量を決めます。たとえば10文字の文字集合から10桁生成するとき、Node.js 向けは24バイト、ブラウザー向けは25バイトを要求します。3.3 未満では生成関数の作成時に長さが決まります。3.1.14 は公開版の `exports` が不正で解決できないため対象外です。Web Crypto の `getRandomValues` は1回につき 65,536 バイトまでです。
 - `fast-crc32c` の3パッケージ、`bufferutil` 1〜2 系、`utf-8-validate` 2〜3 系、`keccak` はグローバルの `Buffer` を使うため、`nodejs_compat` を有効にしてください。`keccak` は `readable-stream` が使う Node.js 組み込みモジュール、`sse4_crc32` 6〜7 系は `node:stream` も必要です。互換性日付を 2025-10-01 として検証しています。互換機能がない環境では `nodeCompat: false` で要件を満たさない場合に報告します。Workers 側の設定は変更しません。
 
 `bcrypt`、`better-sqlite3`、`sharp` は要確認として報告します。未登録のパッケージはそのまま通します。実際に Worker にリクエストを送り、利用する API の動作を確認してください。
+
+### 旧版のエントリー解決
+
+バンドラーがパッケージのルートを解決できない場合、Phinbel は読み込み元に対応するインストール先と公開版のメタデータを照合します。`bigint-buffer` 0.1.0、0.1.2、0.1.3 の不正なブラウザーマッピング、`@aws-sdk/util-utf8-node`、`@aws-sdk/util-base64-node`、`@aws-sdk/util-buffer-from` 1.0.0-gamma.2〜4 の ESM ファイル欠落、`node-liblzma` 2.0.0、2.0.3 の `require()` 用エントリー欠落を補います。対応するルールが有効な場合に限ります。除外指定、明示的な上書き、バンドラーが解決できたファイルの優先順位は変わりません。`audit` では解決できないままにします。
+
+次の Smithy 3パッケージの 1.0.0 は依存指定に `workspace:^` が残っており、Phinbel の実行前にインストールが止まる場合があります。1.0.1 以降を推奨します。1.0.0 が必要な場合は、`pnpm-workspace.yaml` で該当する依存先だけを固定できます。
+
+```yaml
+overrides:
+  '@smithy/util-base64@1.0.0>@smithy/util-buffer-from': '1.0.1'
+  '@smithy/util-utf8@1.0.0>@smithy/util-buffer-from': '1.0.1'
+  '@smithy/util-buffer-from@1.0.0>@smithy/is-array-buffer': '1.0.1'
+```
 
 ### Worker で使える Node.js 組み込みモジュール
 
@@ -226,6 +239,7 @@ const message = await text(note.contentIterator({ maxSize: 1024 }));
 - ほかのバンドラーや自動判定できない場合は `nodeCompat: true` でネイティブ実装を選択できます。明示した `nodeCompat` の値が優先されます。Phinbel が Cloudflare の設定を変更することはありません。
 - `nodeCompat: false` の場合や Node.js 互換性を確認できない場合は、Worker 向けに同梱の JavaScript 実装を使います。Upwind では既定で Edge ルートに適用し、通常の Node.js ルートでは組み込み実装を維持します。明示的な外部化、既存の互換実装、プロジェクトのエイリアスを優先します。除外する名前は `exclude: ['node:zlib', 'zlib']` のように個別に指定します。
 - どちらの実装も gzip、DEFLATE（zlib 形式と raw 形式）、形式を自動判別する `unzip`、Brotli、Zstandard で同期 API、コールバック、Transform ストリームを使えます。`crc32`、`crc32c`、`codes`、`constants` も提供します。名前付きインポートを使うと、バンドラーが使わないコーデックを除外できます。
+- JS 版の Brotli は最初のストリーム末尾で停止します。Zstandard はスキップ可能なフレームを含め、連続するフレームを処理します。`info: true` で `engine.bytesWritten` を参照でき、`rejectGarbageAfterEnd: true` で末尾の余分なデータを拒否できます。`maxOutputLength` は一括処理用です。ストリームでは読み出す側で出力量を制限してください。
 - JavaScript 版は Worker のスレッド上で処理します。Brotli と Zstandard の展開、Zstandard の圧縮では入力全体をメモリーに保持します。Zstandard の圧縮で明示的にフラッシュすると、単一フレーム内に非圧縮ブロックを書き出します。このとき、出力済みの入力を保持するのはチェックサムを指定した場合だけです。入力サイズを制限し、一括処理では `maxOutputLength` を指定してください。圧縮後のバイト列は Node.js と異なる場合があります。高度な圧縮パラメーター、ネイティブのフラッシュ動作、処理途中の `params()` による変更が必要な場合は実行環境の公開 API を使います。この場合も Workers では Node.js 内部のハンドルを利用できません。
 
 #### イテレーターで扱うストリーム
@@ -246,17 +260,17 @@ const message = await text(pull(input, compressGzip(), decompressGzip()));
 
 `phinbel()` または CLI を使えば、次のパッケージにも追加設定なしで対応します。バンドラーが読み込んだ検証済みのファイルだけをメモリー上で書き換えます。インストール済みのファイルや、他のパッケージからの `child_process`、`cpu-features`、`node-gyp-build` の読み込みには影響しません。
 
-| パッケージ             | 検証したバージョン | 処理内容                                                                                                 |
-| ---------------------- | ------------------ | -------------------------------------------------------------------------------------------------------- |
-| `safer-buffer`         | 2.0.0〜2.1.2       | 制限付きの Buffer API を維持し、Node.js の内部 API から文字列長の上限を取得する処理を省きます。          |
-| `ulid`                 | 2.0.0〜2.4.0       | `window` のない Worker では Web Crypto で乱数を取得します。3 系の置換先は上の表に記載しています。        |
-| `crypto-random-string` | 1.0.0〜5.0.0       | Node.js 向けの乱数取得を Web Crypto に置き換え、各版の文字集合と非同期 API を維持します。                |
-| `bcryptjs`             | 3.0.0〜3.0.3       | ESM 版と UMD 版から Node.js の `crypto` の読み込みを取り除き、同梱の Web Crypto 処理を使います。         |
-| `ssh2`                 | 0.2.1〜2.0.0       | CPU 検出と任意のネイティブアドオンを省き、JavaScript 実装と Poly1305 のアダプターを使います。            |
-| `ssh2-streams`         | 0.0.1〜0.4.10      | ファイル操作の定数を公開 API から取得し、実行時のコード生成を避けます。                                  |
-| `ssh2-sftp-client`     | 13.0.1             | ビルド時にパッケージのバージョンを読み取ります。                                                         |
-| `node-liblzma`         | 0.4.1-rc4〜5.2.0   | 各版の JavaScript API を維持し、ネイティブ実装や WebAssembly を同梱の XZ コーデックに置き換えます。      |
-| `@upstash/qstash`      | 2.11.0〜2.13.0     | 共有 ESM チャンクを含め、ローカル開発サーバー用の `import($("fs"))` などの動的な読み込みを取り除きます。 |
+| パッケージ             | 検証したバージョン | 処理内容                                                                                                         |
+| ---------------------- | ------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| `safer-buffer`         | 2.0.0〜2.1.2       | 制限付きの Buffer API を維持し、Node.js の内部 API から文字列長の上限を取得する処理を省きます。                  |
+| `ulid`                 | 2.0.0〜2.4.0       | `window` のない Worker では Web Crypto で乱数を取得します。3 系の置換先は上の表に記載しています。                |
+| `crypto-random-string` | 1.0.0〜5.0.0       | Node.js 向けの乱数取得に Web Crypto を使い、5.0.0 のブラウザー向けでも非同期 API が Promise を返すようにします。 |
+| `bcryptjs`             | 3.0.0〜3.0.3       | ESM 版と UMD 版から Node.js の `crypto` の読み込みを取り除き、同梱の Web Crypto 処理を使います。                 |
+| `ssh2`                 | 0.2.1〜2.0.0       | CPU 検出と任意のネイティブアドオンを省き、JavaScript 実装と Poly1305 のアダプターを使います。                    |
+| `ssh2-streams`         | 0.0.1〜0.4.10      | ファイル操作の定数を公開 API から取得し、実行時のコード生成を避けます。                                          |
+| `ssh2-sftp-client`     | 13.0.1             | ビルド時にパッケージのバージョンを読み取ります。                                                                 |
+| `node-liblzma`         | 0.4.1-rc4〜5.2.0   | 各版の JavaScript API を維持し、ネイティブ実装や WebAssembly を同梱の XZ コーデックに置き換えます。              |
+| `@upstash/qstash`      | 2.11.0〜2.13.0     | 共有 ESM チャンクを含め、ローカル開発サーバー用の `import($("fs"))` などの動的な読み込みを取り除きます。         |
 
 - `safe-buffer` と `safer-buffer` は実行環境の `Buffer` を優先し、使えない場合はアダプター内の互換実装を使います。`safer-buffer` のルートは `SlowBuffer`、`allocUnsafe`、`allocUnsafeSlow` を公開しません。`buffer` と `node:buffer` の直接読み込みには別の組み込みルールが適用されます。
 - `ulid`、`crypto-random-string`、`bcryptjs` は `nodejs_compat` なしで使えます。`bcrypt` を `bcryptjs` に切り替える場合は、利用する API の互換性を確認したうえで `overrides` を指定してください。
@@ -379,13 +393,20 @@ export default {
 
 Upwind は登録順にプラグインを実行します。Phinbel が依存先を切り替えるのは Cloudflare 向けの本番サーバービルドだけです。開発時、ブラウザー向け、Node 向けのビルドには適用しません。既定では Upwind の `projectDir` を基準に `phinbel.config.ts` と置換先を解決します。例えば `pnpm exec next build apps/web` では `apps/web` が基準です。設定ファイルは省略でき、`phinbel({ mode: 'strict' })` などの引数が優先されます。
 
+Turbopack では `bigint-buffer` と `@trufflesuite/bigint-buffer` を `transpilePackages` に自動追加せずに処理します。一部の版が継承する TypeScript 設定ファイルはパッケージに含まれません。プロジェクト側の明示的な指定は維持されるため、`gts/tsconfig-google.json` が見つからない場合はこの2パッケージをリストから外してください。
+
 Turbopack は React Server と Edge ランタイム用のエントリーも判定し、元のモジュール形式に合わせて ESM または CommonJS で置換先を読み込みます。上書きの対象は Turbopack が解決できる JavaScript または TypeScript のパッケージルートで、JSX と TSX にも対応します。明示的な置換は Upwind の既定の外部化設定に優先します。アプリや先に実行するプラグインが `serverExternalPackages` に指定したパッケージを置換する場合は、その指定を外してください。外部化された親パッケージは必要に応じて `transpilePackages` に追加してください。
 
 Turbopack と webpack は、先頭に `'use client'` があるパッケージのエントリーを置換せず、React がクライアントコンポーネントとして認識できるようにします。App Router でクライアントコンポーネントをサーバー描画するときも、その依存関係をブラウザー側と同じに保ちます。同じライブラリーをサーバーコンポーネントから読み込む場合は置換します。webpack は SSR レイヤー、Turbopack は Next.js が提供する `server-only` の解決結果を使って判定するため、`server-only` の別名設定を変更しないでください。Pages Router のページで共有されるコードはこの判定の対象外です。
 
 Cache Components が有効なときは、Turbopack が `next-js` 条件で選んだエントリーも置換の対象になります。拡張子が省略されたエントリーには、Next.js の既定の順序かプロジェクトの `turbopack.resolveExtensions` を使います。置換先は引き続き Workers 向けの条件と拡張子の順序で解決します。
 
-Next.js 16.5.3 の Edge ランタイムでは、Turbopack の App Router と webpack の Pages Router API ルートで置換を検証しています。ルートハンドラーだけの App Router 構成で `pnpm exec next build --webpack` を使うと、クライアント参照マニフェストが見つからず Edge ルートのビルドに失敗することがあります。Next.js 単体でも再現したため、この構成では Turbopack を使ってください。
+**Next.js 16.5.3 で Edge ランタイムを明示する場合**は Turbopack を使ってください。Upwind 0.11.0 と組み合わせて、App Router のルートハンドラーと Pages Router の API ルートの両方をローカルの Worker で実行できました。webpack では Phinbel を使わない構成でも次の2件が再現しました。
+
+- ルートハンドラーだけの App Router 構成では、Next.js 単体でもクライアント参照マニフェストが見つからず、Edge ルートのデータ収集に失敗することがあります。
+- Pages Router の Edge API ルートでは、ビルドに成功しても生成された Worker が HTTP 500 を返すことがあります。Upwind と固定の応答を返すだけのハンドラーでも再現しました。
+
+標準のサーバールートはどちらのバンドラーでも動作を確認しています。
 
 [詳しい設定と制約](README.md) · [バンドラー別のテスト](test/bundlers.test.mjs) · [貢献ガイド](CONTRIBUTING.md) · [脆弱性の報告](SECURITY.md)
 

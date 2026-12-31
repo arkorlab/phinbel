@@ -27,6 +27,8 @@ export function applyRspack(compiler: Compiler, resolver: Resolver, options: Opt
       ...runtimeSources.keys(),
       ...Object.keys(options.overrides ?? {}),
       ...rules.map((rule) => rule.name),
+      // Two import-only XZ releases need a root lookup for require().
+      'node-liblzma',
       ...Object.keys(unsupported),
     ].filter(resolver.has),
   );

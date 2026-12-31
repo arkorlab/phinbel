@@ -24,6 +24,7 @@ import { rollup } from 'rollup';
 import { build as vite } from 'vite';
 import webpack from 'webpack';
 
+import { legacyXz } from './legacy-xz.mjs';
 import { request } from './workerd.mjs';
 
 async function install(dir, name, manifest, files) {
@@ -678,6 +679,22 @@ test('bundlers rewrite minified QStash imports and inline XZ modules before pars
       runInNewContext(code, context);
       await assert.rejects(context.local(), /QStash/);
       assert.equal(await context.roundTrip(), 'Worker');
+    });
+  }
+});
+
+test('bundlers recover the import-only XZ root from a nested require', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await legacyXz(root);
+  const entry = join(root, 'main.mjs');
+  await writeFile(entry, "import value from './legacy/use.cjs'; globalThis.result = value");
+  for (const [name, build] of Object.entries(builds)) {
+    await t.test(name, async () => {
+      const code = await build(entry, { mode: 'strict' });
+      const context = {};
+      runInNewContext(code, context);
+      assert.equal(context.result, 'legacy-xz');
     });
   }
 });

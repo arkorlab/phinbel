@@ -11,6 +11,8 @@ import { createAdapter } from '@stayingupwind/adapter';
 import { defaultRegistry } from 'phinbel/registry';
 import phinbel, { phinbel as namedPlugin } from 'phinbel/upwind';
 
+import { legacyXz } from './legacy-xz.mjs';
+
 const require = createRequire(import.meta.url);
 // pnpm sets npm_lifecycle_event on every OS. CI enables the same builds in the full suite.
 const runBuilds =
@@ -34,6 +36,15 @@ async function appFixture(t, suffix = '') {
 function configure(options = {}, config = {}, ctx = context) {
   assert.equal(phinbel(options).modifyConfig(config, ctx), undefined);
   return config;
+}
+
+function importRule(config, name) {
+  return Object.values(config.turbopack?.rules ?? {}).find((rule) => {
+    const options = rule.loaders?.[0].options;
+    if (!options?.builtinImports) return false;
+    const names = JSON.parse(options.phinbel).registry.builtins;
+    return name ? names.includes(name) : names.some((id) => id.startsWith('node:'));
+  });
 }
 
 test('the Upwind plugin can be created without importing the adapter', async () => {
@@ -119,9 +130,7 @@ test('Turbopack redirects runtime imports in eligible graphs and preserves proje
       serverExternalPackages,
       turbopack: { resolveAlias: aliases },
     });
-    return Object.values(config.turbopack.rules ?? {}).find(
-      (r) => r.loaders?.[0].options.builtinImports,
-    );
+    return importRule(config);
   };
   const runtime = [
     'node:buffer',
@@ -200,6 +209,7 @@ test('Turbopack redirects runtime imports in eligible graphs and preserves proje
     assert.equal(settings.condition.all.find((x) => x.content).content.test(imports), false);
   }
   assert.equal(rule({ registry: { builtins: ['node:util', 'node:module'] } }), undefined);
+  assert.ok(rule({ nodeCompat: true, registry: { builtins: ['node:util'] } }));
   const compat = await apply(rule({ nodeCompat: true }), iter + source);
   assert.equal(compat.match(/adapters\/zlib\/native-streams\.js/g).length, 2);
   assert.equal(compat.match(/adapters\/zlib\/native-iter\.js/g).length, 1);
@@ -228,6 +238,50 @@ test('Turbopack redirects runtime imports in eligible graphs and preserves proje
   assert.ok(!preserved.includes("import zlib from 'node:zlib'"));
 });
 
+test('Turbopack only redirects literal server requires of import-only XZ roots', async (t) => {
+  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
+  const root = await appFixture(t);
+  const resourcePath = await legacyXz(root);
+  const name = 'node-liblzma';
+  const rule = (options = {}, config = {}) => importRule(configure(options, config), name);
+  assert.equal(rule({ mode: 'audit' }), undefined);
+  assert.equal(rule({ registry: false }), undefined);
+  assert.equal(rule({ exclude: [name] }), undefined);
+  assert.equal(rule({ overrides: { [name]: './shim.js' } }), undefined);
+  assert.equal(rule({}, { serverExternalPackages: [name] }), undefined);
+  assert.equal(rule({}, { turbopack: { resolveAlias: { [name]: './shim.js' } } }), undefined);
+  const { loader, options } = rule().loaders[0];
+  const watched = [];
+  const apply = (code, file = resourcePath) =>
+    require(loader).call(
+      {
+        resourcePath: file,
+        getOptions: () => options,
+        addDependency: (file) => watched.push(file),
+      },
+      code,
+    );
+  const source = "module.exports = require('node-liblzma')";
+  assert.equal(
+    await apply(source),
+    'module.exports = require("./node_modules/node-liblzma/lib/lzma.js")',
+  );
+  assert.ok(watched.includes(join(root, 'legacy/node_modules/node-liblzma/package.json')));
+  const commented = "require(/* legacy */ 'node-liblzma')";
+  assert.ok(rule().condition.all.some((item) => item.content?.test(commented)));
+  assert.equal(
+    await apply(commented),
+    'require(/* legacy */ "./node_modules/node-liblzma/lib/lzma.js")',
+  );
+  assert.equal(await apply(source, join(root, 'recent.cjs')), source);
+  for (const unchanged of [
+    "'use client'; " + source,
+    "function local(require) { return require('node-liblzma') }",
+    "import('node-liblzma'); require('node-liblzma/wasm')",
+  ])
+    assert.equal(await apply(unchanged), unchanged);
+});
+
 test('Turbopack checks runtime requirements on browser-selected entries in Edge builds', async (t) => {
   t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
   const mapped = '**/node_modules/keccak/js.js';
@@ -248,6 +302,22 @@ test('Turbopack checks runtime requirements on browser-selected entries in Edge 
   const overridden = rulesFor({ overrides: { keccak: './replacement.cjs' } });
   assert.equal(overridden[mapped], undefined);
   assert.ok(overridden[turboGlob('keccak')]);
+});
+
+test('Turbopack loads BigInt entries without opting into their broken tsconfigs', (t) => {
+  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
+  const names = ['bigint-buffer', '@trufflesuite/bigint-buffer'];
+  const config = configure();
+  for (const name of names) {
+    assert.ok(!config.transpilePackages.includes(name));
+    assert.ok(config.turbopack.rules['**/node_modules/' + name + '/dist/node.js']);
+  }
+  assert.ok(config.transpilePackages.includes('@vekexasia/bigint-buffer2'));
+  const explicit = configure({}, { transpilePackages: names });
+  for (const name of names) assert.ok(explicit.transpilePackages.includes(name));
+  delete process.env.TURBOPACK;
+  const webpack = configure();
+  for (const name of names) assert.ok(webpack.transpilePackages.includes(name));
 });
 
 test('Turbopack skips excluded subpaths before validating active overrides', (t) => {
@@ -1066,12 +1136,15 @@ for (const bundler of ['turbopack', 'webpack']) {
         `,
         );
       }
+      await legacyXz(root);
       await mkdir(join(root, 'app/checksum'), { recursive: true });
       await writeFile(
         join(root, 'app/checksum/route.js'),
         `
       import pair from 'consumer'
+      import legacy from '../../legacy/use.cjs'
       import bigint, { toBigIntBE } from '@vekexasia/bigint-buffer2'
+      import { toBufferBE } from '@trufflesuite/bigint-buffer'
       import { toBase64 } from '@smithy/util-base64'
       import { toUtf8 } from '@smithy/util-utf8'
       import { fromUtf8 } from '@aws-sdk/util-utf8-node'
@@ -1095,6 +1168,10 @@ for (const bundler of ['turbopack', 'webpack']) {
         const bytes = bigint.toBufferBE(BigInt(checksum), 4)
         const direct = pair[2].crc32(Buffer.from('123456789'))
         const adapted = pair[3].crc32c('56789', pair[3].crc32c('1234'))
+        // The published JS fallback keeps the high byte. Only the adapter
+        // gives us the native result with this width.
+        if (toBufferBE(0x1234n, 1)[0] !== 0x34) throw new Error('Missing BigInt adapter')
+        if (legacy !== 'legacy-xz') throw new Error('Wrong XZ package')
         return new Response([
           toBigIntBE(bytes).toString(16), bigint.getImplementation(), pair[1],pair[4],
           direct.toString(16), adapted.toString(16), toBase64(toUtf8(fromUtf8('☕'))),

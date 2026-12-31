@@ -90,9 +90,11 @@ const workerBuiltins = (nodeCompat = true, fs = nodeCompat): Plugin => ({
 
 type Parents = Map<string, string | undefined>;
 
-// A rejected build has no metafile. On the diagnostic retry, remember the
-// first incoming edge before esbuild loads each file, even if loading fails.
-function recordParents(parents: Parents): Plugin {
+type Graph = Map<string, string[]>;
+
+// A rejected build has no metafile. Record all resolved edges on the
+// in-memory retry, even when esbuild fails to load the child module.
+function recordImports(graph: Graph): Plugin {
   return {
     name: 'phinbel-diagnostic-trails',
     setup(ctx) {
@@ -101,8 +103,10 @@ function recordParents(parents: Parents): Plugin {
         // Skip nested resolver probes from this plugin, Phinbel and workerBuiltins.
         if (pluginData !== undefined) return;
         const result = await ctx.resolve(path, { ...context, pluginData: probe });
-        if (result.namespace === 'file' && !result.external && !parents.has(result.path)) {
-          parents.set(result.path, context.importer || undefined);
+        if (result.namespace === 'file' && !result.external && result.path) {
+          const children = graph.get(context.importer) ?? [];
+          children.push(result.path);
+          graph.set(context.importer, children);
         }
         return result;
       });
@@ -110,21 +114,27 @@ function recordParents(parents: Parents): Plugin {
   };
 }
 
-// Traverse the actual bundle graph once. A single shortest path per input
-// avoids exponential output for shared dependencies and handles cycles.
-function bundleParents(meta: Metafile, entry: string): Parents {
-  const entryPoint = Object.values(meta.outputs).find((output) => output.entryPoint)?.entryPoint;
-  const root = resolve(entryPoint ?? entry);
-  const parents = new Map<string, string | undefined>([[root, undefined]]);
-  const inputs = new Map(Object.entries(meta.inputs).map(([path, info]) => [resolve(path), info]));
+// esbuild resolves siblings concurrently. Choose one stable shortest path
+// per input, including in failed builds and graphs with shared dependencies.
+function shortestPaths(root: string, graph: Graph): Parents {
+  const parents: Parents = new Map([[root, undefined]]);
   for (const path of parents.keys()) {
-    for (const edge of inputs.get(path)?.imports ?? []) {
-      if (edge.external) continue;
-      const child = resolve(edge.path);
+    for (const child of graph.get(path)?.sort() ?? []) {
       if (!parents.has(child)) parents.set(child, path);
     }
   }
   return parents;
+}
+
+function bundleParents(meta: Metafile, entry: string): Parents {
+  const entryPoint = Object.values(meta.outputs).find((output) => output.entryPoint)?.entryPoint;
+  const graph: Graph = new Map();
+  for (const [path, info] of Object.entries(meta.inputs))
+    graph.set(
+      resolve(path),
+      info.imports.filter((edge) => !edge.external).map((edge) => resolve(edge.path)),
+    );
+  return shortestPaths(resolve(entryPoint ?? entry), graph);
 }
 
 function traces(parents: Parents) {
@@ -224,7 +234,7 @@ async function main() {
   let parents: Parents = new Map();
   let warnings: string[] = [];
   let errors: string[] = [];
-  async function bundle(diagnostics?: Plugin) {
+  async function bundle(diagnostics?: Plugin, report = findings) {
     const { default: phinbel } = await import('./bundlers/esbuild.js');
     return build({
       entryPoints: [resolve(entry)],
@@ -241,12 +251,10 @@ async function main() {
         phinbel({
           ...config,
           configFile: false,
-          // Trace the same graph as build but defer strict failures until we
-          // have all findings and their importer paths.
-          mode: checking && mode === 'strict' ? 'safe' : mode,
-          onFinding: (finding) => {
-            if (!diagnostics) findings.push(finding);
-          },
+          // An in-memory check or diagnostic retry can walk past rejected
+          // entries without ever writing an unsupported bundle.
+          mode: (checking || diagnostics) && mode === 'strict' ? 'safe' : mode,
+          onFinding: (finding) => report.push(finding),
         }),
         workerBuiltins(config.nodeCompat, config.nodeCompat ?? wranglerTarget(process.cwd())?.fs),
       ],
@@ -257,9 +265,23 @@ async function main() {
     parents = bundleParents(result.metafile, entry);
     warnings = format(result.warnings, 'warning');
   } catch (error) {
-    if (findings.some((finding) => finding.importer !== resolve(entry))) {
-      // Reproduce the graph in memory, retaining only the original diagnostics.
-      await bundle(recordParents(parents)).catch(() => {});
+    const rejected =
+      !checking && mode === 'strict' && findings.some((f) => f.action === 'unsupported');
+    if (rejected || findings.some((f) => f.importer !== resolve(entry))) {
+      const graph: Graph = new Map();
+      const retry: Finding[] = [];
+      const result = await bundle(recordImports(graph), retry).catch(() => undefined);
+      parents = result
+        ? bundleParents(result.metafile, entry)
+        : shortestPaths(graph.get('')?.[0] ?? resolve(entry), graph);
+      // Strict resolution can stop at the first unsupported ancestor.
+      // Keep its original errors and report any additional reachable files.
+      if (rejected) {
+        const reported = new Set(findings.map((f) => JSON.stringify(f)));
+        for (const finding of retry) {
+          if (!reported.has(JSON.stringify(finding))) findings.push(finding);
+        }
+      }
     }
     if (error instanceof Error && 'errors' in error && Array.isArray(error.errors)) {
       errors = error.errors.length ? format(error.errors, 'error') : [message(error)];

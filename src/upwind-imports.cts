@@ -13,6 +13,7 @@ async function replace(
   contents: string,
   resolver: ReturnType<typeof core.createResolver>,
   resolve?: Resolve,
+  dependencies?: Parameters<typeof resolver.resolve>[4],
 ) {
   const imports: { start: number; end: number; source: string; commonjs: boolean }[] = [];
   const tree = boundary.parseModule(file, contents);
@@ -69,7 +70,7 @@ async function replace(
   // directory for an external, so check that it actually selected a file.
   const shims = new Map<string, boolean>();
   for (const { start, end, source, commonjs } of imports.reverse()) {
-    if (resolve && !source.startsWith('node:')) {
+    if (resolve && source !== 'node-liblzma' && !source.startsWith('node:')) {
       if (!shims.has(source)) {
         const original = await resolve(dir, source).catch(() => undefined);
         shims.set(
@@ -80,7 +81,13 @@ async function replace(
       }
       if (shims.get(source)) continue;
     }
-    const target = resolver.resolve(source, file, null, commonjs ? 'require' : 'import');
+    const target = resolver.resolve(
+      source,
+      file,
+      null,
+      commonjs ? 'require' : 'import',
+      dependencies,
+    );
     if (!target) continue;
     const request = './' + path.relative(dir, target).split(path.sep).join('/');
     contents = contents.slice(0, start) + JSON.stringify(request) + contents.slice(end);

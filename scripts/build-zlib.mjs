@@ -1,4 +1,5 @@
-import { copyFile, writeFile } from 'node:fs/promises';
+import { copyFile, readFile, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 
 import { build } from 'esbuild';
@@ -39,7 +40,53 @@ const { metafile } = await build({
   format: 'esm',
   target: 'es2023',
 });
-for (const name of ['constants.d.ts', 'stream.d.ts']) {
+// brotli-lib 0.2.0 validates the bit reader's final position but discards
+// it. Expose it when bundling so bytesWritten and strict mode never have
+// to decompress prefixes repeatedly. Keep the installed dependency intact.
+const decoder = fileURLToPath(new URL('chunks/decode.js', import.meta.resolve('brotli-lib')));
+let patchedDecoder = false;
+const brotli = await build({
+  entryPoints: ['brotli-lib'],
+  outfile: dir + 'brotli.js',
+  bundle: true,
+  metafile: true,
+  platform: 'browser',
+  format: 'esm',
+  charset: 'utf8',
+  target: 'es2023',
+  plugins: [
+    {
+      name: 'brotli-position',
+      setup(build) {
+        build.onLoad({ filter: /[\\/]decode\.js$/ }, async ({ path }) => {
+          if (path !== decoder) return;
+          let contents = (await readFile(path, 'utf8')).replaceAll('\r\n', '\n');
+          function edit(before, after) {
+            if (contents.split(before).length !== 2)
+              throw new Error('Recheck brotli-lib decoder layout: ' + before);
+            contents = contents.replace(before, after);
+          }
+          // The Huffman repeat loop keeps its cursor in locals until it
+          // exits. Save those also on its one early error path.
+          edit('makeError(s, -2);', '{ s.halfOffset = _ho; s.bitOffset = _bo; makeError(s, -2); }');
+          // The bit reader pads input with zeroes. An overread can therefore
+          // look like a format error before the normal final health check.
+          edit(
+            'decompress(s);\n\tjumpToByteBoundary(s);\n\tcheckHealth(s);',
+            'try { decompress(s); jumpToByteBoundary(s); } finally { checkHealth(s); }\n' +
+              'options.onEnd((s.halfOffset << 1) + (s.bitOffset >> 3) - 4);',
+          );
+          edit('outputSize: output_size,', 'outputSize: output_size, onEnd: options.onEnd,');
+          patchedDecoder = true;
+          return { contents };
+        });
+      },
+    },
+  ],
+});
+if (!patchedDecoder) throw new Error('Missing brotli-lib decoder');
+
+for (const name of ['constants.d.ts', 'stream.d.ts', 'brotli.d.ts']) {
   await copyFile('src/adapters/zlib/' + name, dir + name);
 }
 
@@ -138,4 +185,4 @@ await writeFile(
   ].join('\n'),
 );
 
-await writeNotices(dir, metafile, native, portable);
+await writeNotices(dir, metafile, brotli.metafile, native, portable);

@@ -45,6 +45,14 @@ function bundleCandidates(
     // packages listed in transpilePackages to Next.js.
     targets.add(name);
   }
+  // Turbopack runs our JS loader on these packages without transpilation.
+  // Opting them in also parses their published tsconfig, which extends a
+  // missing gts file. Preserve anything the project explicitly opted into.
+  if (process.env.TURBOPACK) {
+    for (const name of ['bigint-buffer', '@trufflesuite/bigint-buffer']) {
+      if (!config.transpilePackages?.includes(name)) targets.delete(name);
+    }
+  }
   config.transpilePackages = [...targets];
 }
 
@@ -110,46 +118,72 @@ function installTurbopack(
       merged[glob] ??= { condition: { all: ['production', { not: 'browser' }] }, loaders };
     }
   }
-  // Built-ins have no on-disk entry to load. Inspect only candidate importers
-  // in Edge routes, and Node routes explicitly targeting a Worker.
+  // Built-ins and failed lookups have no on-disk entry to load. Only
+  // inspect candidate server importers, keeping aliases and externals intact.
+  const skipImport = (id: string) =>
+    options.exclude?.includes(id) ||
+    config.serverExternalPackages?.includes(id) ||
+    config.turbopack?.resolveAlias?.[id] !== undefined;
+  function inspectImports(
+    glob: string,
+    names: string[],
+    content: RegExp,
+    edgeOnly: boolean,
+    exclude?: string[],
+  ) {
+    const settings: Options = {
+      mode: options.mode,
+      nodeCompat: options.nodeCompat,
+      exclude,
+      registry: { builtins: names },
+    };
+    merged[glob] ??= {
+      condition: {
+        all: [
+          'production',
+          edgeOnly ? 'edge-light' : { not: 'browser' },
+          { not: { path: '**/node_modules/next/**' } },
+          { content },
+        ],
+      },
+      loaders: [
+        {
+          loader,
+          options: { phinbel: JSON.stringify(settings), builtinImports: true },
+        },
+      ],
+    };
+  }
   const runtime = runtimeRules.filter(
     (rule) =>
       registry.builtins?.includes(rule.name) && (options.nodeCompat === true || rule.portable),
   );
-  if (runtime.length) {
-    const sources = runtime.flatMap((rule) => rule.sources);
-    const exclude = sources.filter(
-      (id) =>
-        options.exclude?.includes(id) ||
-        config.serverExternalPackages?.includes(id) ||
-        config.turbopack?.resolveAlias?.[id] !== undefined,
+  const sources = runtime.flatMap((rule) => rule.sources);
+  const exclude = sources.filter(skipImport);
+  if (exclude.length < sources.length) {
+    // Only the shipped built-in names (letters, colons and slashes) enter
+    // this pattern. Exclusions and app aliases cannot add patterns.
+    const enabled = sources.filter((id) => !exclude.includes(id));
+    const quote = /["'`]/.source;
+    const content = new RegExp(quote + '(?:' + enabled.join('|') + ')' + quote);
+    inspectImports(
+      '*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}',
+      runtime.map((r) => r.name),
+      content,
+      options.nodeCompat === undefined,
+      exclude,
     );
-    if (exclude.length < sources.length) {
-      // Only the shipped built-in names (letters, colons and slashes) enter
-      // this pattern. Exclusions and app aliases cannot add patterns.
-      const enabled = sources.filter((id) => !exclude.includes(id));
-      const quote = /["'`]/.source;
-      const content = new RegExp(quote + '(?:' + enabled.join('|') + ')' + quote);
-      const target =
-        options.nodeCompat !== undefined ? { not: 'browser' as const } : ('edge-light' as const);
-      const settings: Options = {
-        mode: options.mode,
-        exclude,
-        nodeCompat: options.nodeCompat,
-        registry: { builtins: runtime.map((rule) => rule.name) },
-      };
-      merged['*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}'] ??= {
-        condition: {
-          all: ['production', target, { not: { path: '**/node_modules/next/**' } }, { content }],
-        },
-        loaders: [
-          {
-            loader,
-            options: { phinbel: JSON.stringify(settings), builtinImports: true },
-          },
-        ],
-      };
-    }
+  }
+  // Two XZ releases export their main module for import only. Core checks
+  // the exact installed manifest before redirecting a literal require().
+  const xz = 'node-liblzma';
+  if (
+    registry.builtins?.includes(xz) &&
+    options.mode !== 'audit' &&
+    !packages.has(xz) &&
+    !skipImport(xz)
+  ) {
+    inspectImports('**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}', [xz], /["'`]node-liblzma["'`]/, false);
   }
   config.turbopack = { ...config.turbopack, rules: merged };
 }
