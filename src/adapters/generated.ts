@@ -45,3 +45,9 @@ export function compileAsync(...parts: unknown[]) {
 export function expression(source: string) {
   return build(false, ['return (\n' + source.replace(/;\s*$/, '') + '\n)'])();
 }
+
+// Jison uses this label as a build-time placeholder for its token-stack
+// optimization. It is not a jump target and Sval rejects labels on 'var'.
+export function grammar(source: string) {
+  return expression(source.replace(/\b_token_stack:\s*(?=var\s+lex\s*=)/g, ''));
+}

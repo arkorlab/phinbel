@@ -1,6 +1,7 @@
 // Only the listed compiler modules are eligible for interpreted codegen.
 // Core verifies the package manifest and the on-disk path before inspecting JS.
 const compilers: [string, string, ...string[]][] = [
+  ['jora', '1.0.0-beta.16', 'src/lang/compile.js', 'cjs/lang/compile.cjs'],
   ['eta', '3.5.0', 'dist/browser.umd.js'],
   [
     'webpack',

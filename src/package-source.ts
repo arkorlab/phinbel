@@ -15,6 +15,66 @@ import { watchRules, watchSource } from './watch-source.js';
 type Row = [string, string | string[], string | string[], string, boolean?];
 const files: Row[] = [
   [
+    'docx-templates',
+    '4.15.1',
+    'lib/jsSandbox.js',
+    'Use scoped template expressions with explicit helpers for trusted Word documents.',
+    true,
+  ],
+  [
+    'posthtml-expressions',
+    '2.0.0',
+    ['lib/index.js', 'lib/locals.js', 'lib/placeholders.js'],
+    'Evaluate trusted HTML template expressions without a Node VM.',
+    true,
+  ],
+  [
+    '@vanilla-extract/integration',
+    '8.0.11',
+    ['dist/vanilla-extract-integration.cjs.dev.js', 'dist/vanilla-extract-integration.cjs.prod.js'],
+    'Run trusted stylesheet modules with the same bundled CSS adapter.',
+    true,
+  ],
+  [
+    'jison',
+    '0.4.18',
+    'lib/util/set.js',
+    'Define mixin function names with configurable property descriptors.',
+  ],
+  [
+    'liquid-node',
+    '3.0.1',
+    'lib/liquid/template.js',
+    'Preserve the template receiver in Promise continuations under strict mode.',
+    true,
+  ],
+  [
+    'html-docx-js',
+    '0.3.1',
+    [
+      'build/internal.js',
+      'build/templates/document.js',
+      'build/templates/mht_document.js',
+      'build/templates/mht_part.js',
+    ],
+    'Make the published Word templates valid ES modules without dynamic scopes.',
+    true,
+  ],
+  [
+    'haml',
+    '0.4.3',
+    'lib/haml.js',
+    'Interpret generated JavaScript for trusted Haml templates without V8 eval.',
+    true,
+  ],
+  [
+    'haml-coffee',
+    '1.14.1',
+    'index.js',
+    'Use the shipped JavaScript Haml compiler and interpret trusted CoffeeScript templates.',
+    true,
+  ],
+  [
     'sqlite3',
     '5.1.7',
     'lib/sqlite3.js',
@@ -798,6 +858,104 @@ export function packageSource(
   const assets = packageAssets(file, entry, track);
   const bundled = '/bundle/node_modules/' + name + '/' + entry;
   switch (name) {
+    case 'posthtml-expressions':
+      if (!code.includes("const vm = require('vm')")) return code;
+      return code
+        .replace(
+          "require('vm')",
+          () => 'require(' + adapterRequest(file, 'compilers/expressions.js') + ')',
+        )
+        .replace('vm.createContext({ module })', 'vm.createContext({})');
+    case 'docx-templates':
+      if (!code.includes('var vm_1 = __importDefault(require("vm"));')) return code;
+      return code
+        .replace(
+          'require("vm")',
+          () => 'require(' + adapterRequest(file, 'compilers/expressions.js') + ')',
+        )
+        .replace(
+          "new vm_1.default.Script(code !== null && code !== void 0 ? code : '')",
+          "code??''",
+        )
+        .replace('script.runInContext(context)', 'vm_1.default.runInContext(script,context)')
+        .replace(
+          "new Function('with(this) { return eval(__code__); }')",
+          'function(){return vm_1.default.runInContext(this.__code__,this)}',
+        );
+    case '@vanilla-extract/integration':
+      return code.replace(
+        "var evalCode = require('eval');",
+        () =>
+          'var evalCode=function(source,file,scope){return require(' +
+          adapterRequest(file, 'modules/load.js') +
+          ').fromString("const __adapter__=require(\'phinbel:adapter\');\\n"+source,file,{bindings:{' +
+          '"phinbel:adapter":scope.__adapter__,"@vanilla-extract/css/adapter":adapter,' +
+          '"@vanilla-extract/css":require("@vanilla-extract/css"),' +
+          '"@vanilla-extract/css/fileScope":require("@vanilla-extract/css/fileScope")}});};',
+      );
+    case 'jison':
+      return code.replaceAll(
+        'setMixin[e].name = e;',
+        'Object.defineProperty(setMixin[e],"name",{value:e,configurable:true});',
+      );
+    case 'liquid-node':
+      if (!code.includes('copyErrors = (function(_this)')) return code;
+      return code.replace(
+        /}\)\.then\(function\(result\) \{\s*this\.errors = context\.errors;\s*return result;\s*}, function\(error\) \{\s*this\.errors = context\.errors;\s*throw error;\s*}\);/,
+        '}).then(copyErrors, error=>{copyErrors();throw error;});',
+      );
+    case 'html-docx-js': {
+      if (entry === 'build/internal.js')
+        return code.replace(
+          /fs\.readFileSync\(__dirname \+ '\/assets\/([\w.]+)'\)/g,
+          (original, name) =>
+            ['content_types.xml', 'rels.xml', 'document.xml.rels'].includes(name)
+              ? assets.text('build/assets/' + name)
+              : original,
+        );
+      const fields =
+        entry === 'build/templates/document.js'
+          ? 'width,height,orient,margins'
+          : entry === 'build/templates/mht_document.js'
+            ? 'htmlSource,contentParts'
+            : 'contentType,contentEncoding,contentLocation,encodedContent';
+      return code.replace('with (obj) {', '{const {' + fields + '}=obj;');
+    }
+    case 'haml': {
+      const start = code.indexOf('function execute(js, self, locals) {');
+      const end = code.indexOf('Haml = function Haml(haml, config) {');
+      if (start < 0 || end <= start || !code.includes('with(locals || {})')) return code;
+      const adapter = adapterRequest(file, 'generated.js');
+      return (
+        code.slice(0, start) +
+        'function execute(js,self,locals){try{return require(' +
+        adapter +
+        ').compile("locals","html_escape","with(locals||{}){return ("+js+");}").call(self,locals,html_escape);}catch(e){return "<pre class=\\"error\\">"+html_escape(e.stack)+"</pre>";}}\n' +
+        code
+          .slice(end)
+          .replace('new Function("locals",', () => 'require(' + adapter + ').compile("locals",')
+      );
+    }
+    case 'haml-coffee': {
+      if (!code.includes("module.exports = require('./src/hamlc');")) return code;
+      const compiler = assets.read('dist/compiler/hamlcoffee.js').toString('utf8');
+      if (
+        !compiler.includes('require.define("/hamlc.coffee"') ||
+        !compiler.includes('CoffeeScript = window.CoffeeScript;')
+      )
+        return code;
+      return (
+        'const coffee=require("coffee-script"),generate=require(' +
+        adapterRequest(file, 'generated.js') +
+        ').compile;\n' +
+        'module.exports=(function(){\n' +
+        compiler
+          .replaceAll('CoffeeScript = window.CoffeeScript;', 'CoffeeScript = coffee;')
+          .replaceAll("CoffeeScript = require('coffee-script');", 'CoffeeScript = coffee;')
+          .replaceAll('new Function(CoffeeScript.compile(', 'generate(CoffeeScript.compile(') +
+        '\nreturn require("/hamlc.coffee");})();'
+      );
+    }
     case 'sqlite3': {
       const start = code.indexOf('sqlite3.cached = {');
       const end = code.indexOf('const Database = sqlite3.Database;');

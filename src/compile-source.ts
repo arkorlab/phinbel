@@ -48,7 +48,7 @@ export function compileSource(name: string, code: string, adapter: string) {
           parent.isCallExpression() &&
           parent.node.callee === path.node
         )
-          edit(path.node, 'expression');
+          edit(path.node, name === 'jison' ? 'grammar' : 'expression');
         return;
       }
       if (parent.isNewExpression() || parent.isCallExpression()) {
