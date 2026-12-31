@@ -75,3 +75,30 @@ test('DuckDB Node API reads Arrow chunks, binds parameters and checks connection
  await assert.rejects(DuckDBInstance.create('/tmp/db'));`,
     /duckdb-eh.*\.wasm$/,
   ));
+
+test('nodejs-polars eager frames validate shapes, keep nulls and aggregate primitive columns', (t) =>
+  checkWorker(
+    t,
+    `import pl from 'nodejs-polars';`,
+    `const df=pl.DataFrame({id:new Int32Array([1,2,3]),n:[4,null,8],tag:['x','y','z']});
+ assert.deepEqual(df.shape,{height:3,width:3});
+ assert.deepEqual(df.columns,['id','n','tag']);
+ const s=df.getColumn('n');
+ assert.equal(s.sum(),12);
+ assert.equal(s.mean(),6);
+ assert.equal(s.min(),4);
+ assert.equal(s.max(),8);
+ assert.equal(s.nullCount(),1);
+ assert.equal(s.get(-1),8);
+ assert.equal(df.schema.id.variant,'Int32');
+ assert.deepEqual(df.row(1),[2,null,'y']);
+ assert.deepEqual(df.head(1).toRecords(),[{id:1,n:4,tag:'x'}]);
+ assert.deepEqual(df.dropNulls().toObject(),{id:[1,3],n:[4,8],tag:['x','z']});
+ assert.deepEqual(s.sort({descending:true,nullsLast:true}).toArray(),[8,4,null]);
+ assert.deepEqual(s.toArray(),[4,null,8]);
+ assert.deepEqual(s.filter([false,true,true]).toArray(),[null,8]);
+ assert.equal(pl.DataFrame([{a:7},{a:8}]).getColumn('a').sum(),15);
+ assert.throws(()=>df.getColumn('missing'));
+ assert.throws(()=>pl.DataFrame({a:[1,2],b:[3]}));
+ assert.throws(()=>df.getColumn('tag').sum());`,
+  ));

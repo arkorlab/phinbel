@@ -342,6 +342,7 @@
     "node-watch": "0.7.4",
     "node-worker-threads-pool": "1.5.1",
     "nodejieba": "3.5.8",
+    "nodejs-polars": "0.26.2",
     "nsfw": "3.7.0",
     "officegen": "0.6.5",
     "onnxruntime-node": "1.31.1",

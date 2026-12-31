@@ -19,6 +19,13 @@ import { watchRules, watchSource } from './watch-source.js';
 type Row = [string, string | string[], string | string[], string, boolean?];
 const files: Row[] = [
   [
+    'nodejs-polars',
+    '0.26.2',
+    'bin/native-polars.js',
+    'Keep the public JS wrappers with primitive eager columns, rows and aggregates. No Rust lazy plans or native I/O.',
+    true,
+  ],
+  [
     'node-tesseract-ocr',
     '2.2.1',
     'src/index.js',
@@ -1274,6 +1281,10 @@ export function packageSource(
   const assets = packageAssets(file, entry, track);
   const bundled = '/bundle/node_modules/' + name + '/' + entry;
   switch (name) {
+    case 'nodejs-polars':
+      return code.includes('module.exports = nativeBinding;')
+        ? 'module.exports = require(' + adapterRequest(file, 'polars.cjs') + ');'
+        : code;
     case 'node-tesseract-ocr':
       return code.includes('require("child_process").exec')
         ? 'module.exports=require(' + adapterRequest(file, 'ml/tesseract.js') + ');'
