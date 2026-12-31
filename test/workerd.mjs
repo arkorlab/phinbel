@@ -21,6 +21,7 @@ export async function requests(
   compatibilityDate,
   modules = {},
   count = 2,
+  parallel = false,
 ) {
   const worker = new Miniflare({
     workers: [
@@ -38,11 +39,14 @@ export async function requests(
     ],
   });
   try {
-    const results = [];
-    for (let i = 0; i < count; i++) {
-      const response = await worker.dispatchFetch('https://example.test/');
-      results.push({ status: response.status, body: await response.text() });
+    async function dispatch(i) {
+      const address = 'https://example.test/' + (parallel ? i : '');
+      const response = await worker.dispatchFetch(address);
+      return { status: response.status, body: await response.text() };
     }
+    if (parallel) return await Promise.all(Array.from({ length: count }, (_, i) => dispatch(i)));
+    const results = [];
+    for (let i = 0; i < count; i++) results.push(await dispatch(i));
     return results;
   } finally {
     await worker.dispose();

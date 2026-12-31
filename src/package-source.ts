@@ -5,9 +5,59 @@ import { optionalRules, optionalSource } from './optional-source.js';
 import { adapterRequest, packageAssets } from './package-assets.js';
 import { pdfReader, pdfWorker, pdfFiles } from './pdf-source.js';
 import { wasmRules, wasmSource } from './wasm-source.js';
+import { watchRules, watchSource } from './watch-source.js';
 
 type Row = [string, string | string[], string | string[], string, boolean?];
 const files: Row[] = [
+  [
+    'lmdb',
+    '3.5.12',
+    ['index.js', 'node-index.js', 'dist/index.cjs'],
+    'Use transactions over a request-local byte store. No memory mapping, encryption, duplicate keys or native LMDB files.',
+    true,
+  ],
+  [
+    'node-lmdb',
+    '0.10.1',
+    'index.js',
+    'Use typed reads and writes with explicit request-local transactions, without a native LMDB environment.',
+    true,
+  ],
+  [
+    'classic-level',
+    '3.0.0',
+    'index.js',
+    'Keep Level data in a sorted memory store with a request-local snapshot in /tmp. Native databases cannot be opened.',
+    true,
+  ],
+  [
+    'leveldown',
+    '6.1.1',
+    'leveldown.js',
+    'Keep Level data in a sorted memory store with a request-local snapshot in /tmp. Native databases cannot be opened.',
+    true,
+  ],
+  [
+    'pouchdb',
+    '9.0.0',
+    ['lib/index.js', 'lib/index.es.js'],
+    'Isolate local database caches and change events between Worker requests. Close a database before reopening its path.',
+    true,
+  ],
+  [
+    'pouchdb-node',
+    '9.0.0',
+    ['lib/index.js', 'lib/index.es.js'],
+    'Isolate local database caches and change events between Worker requests. Close a database before reopening its path.',
+    true,
+  ],
+  [
+    'proper-lockfile',
+    '4.1.2',
+    ['lib/adapter.js', 'lib/lockfile.js'],
+    'Keep exclusive lock directories and record timestamps on files in the request-local filesystem.',
+    true,
+  ],
   [
     '@node-rs/jieba',
     '2.0.4',
@@ -552,6 +602,7 @@ const files: Row[] = [
   ],
 ];
 export const packageRules = [
+  ...watchRules,
   ...napiRules,
   ...moduleRules,
   ...wasmRules,
@@ -573,6 +624,12 @@ export function packageSource(
   code: string,
   track?: (file: string) => void,
 ) {
+  if (
+    watchRules.some(
+      (r) => r.name === name && r.versions.includes(version) && r.entries.includes(entry),
+    )
+  )
+    return watchSource(name, file, code);
   const napi = napiRules.find(
     (r) => r.name === name && r.versions.includes(version) && r.entries.includes(entry),
   );
@@ -592,6 +649,81 @@ export function packageSource(
   const assets = packageAssets(file, entry, track);
   const bundled = '/bundle/node_modules/' + name + '/' + entry;
   switch (name) {
+    case 'node-lmdb':
+      return code.includes("require('node-gyp-build')(__dirname)")
+        ? 'module.exports = require(' + adapterRequest(file, 'level/node-lmdb.cjs') + ');'
+        : code;
+    case 'lmdb': {
+      const create = adapterRequest(file, 'level/lmdb.cjs');
+      if (entry.endsWith('.cjs')) {
+        return code.includes("require('node-gyp-build-optional-packages')")
+          ? 'const db=require(' +
+              create +
+              ") (require('ordered-binary'),require('msgpackr')); module.exports=Object.assign({default:db},db);"
+          : code;
+      }
+      if (!code.includes("from './native.js'")) return code;
+      return (
+        'import create from ' +
+        create +
+        ";import * as ordered from 'ordered-binary'; import * as messages from 'msgpackr';" +
+        'const db=create(ordered,messages);export default db;export const {open,ABORT,IF_EXISTS,compareKeys,compareKey,keyValueToBuffer,bufferToKeyValue}=db;'
+      );
+    }
+    case 'classic-level':
+    case 'leveldown':
+      return code.includes("const binding = require('./binding')")
+        ? 'module.exports = require(' +
+            adapterRequest(file, name === 'leveldown' ? 'level/down.cjs' : 'level/classic.cjs') +
+            ');'
+        : code;
+    case 'pouchdb':
+    case 'pouchdb-node':
+      // Worker requests can concurrently open different data at the same path.
+      // Never share the LevelUP connection or its listeners across requests.
+      if (
+        !code.includes('\nvar dbStores = new Map();') ||
+        !code.includes('var levelChanges = new Changes();') ||
+        !code.includes('function LevelPouch(opts, callback) {') ||
+        !code.includes('prepareForDestruction(this);')
+      )
+        return code;
+      return code
+        .replace('\nvar dbStores = new Map();', '')
+        .replace('var levelChanges = new Changes();', '')
+        .replace(
+          'function LevelPouch(opts, callback) {',
+          '$&\n  var dbStores = new Map();\n  var levelChanges = new Changes();',
+        )
+        .replace('prepareForDestruction(this);', "if (this.adapter !== 'leveldb') $&");
+    case 'proper-lockfile': {
+      const host = "require('graceful-fs')";
+      if (!code.includes(host)) return code;
+      const result = code.replace(
+        host,
+        () => 'require(' + adapterRequest(file, 'watch/lock.cjs') + ')',
+      );
+      if (entry !== 'lib/lockfile.js') return result;
+      // Two requests may hold different files with exactly the same /tmp
+      // path. Address the package's timer table by the marker's instance ID.
+      return result
+        .replace("const onExit = require('signal-exit');", '')
+        .replace(/\/\/ Remove acquired locks on exit[^]*?(?=module\.exports\.lock = lock;)/, '')
+        .replace(
+          'const locks = {};',
+          'const locks = Object.create(null);\n' +
+            'function lockId(file,options){return options.fs.lockId?.(getLockFile(file,options))??file;}',
+        )
+        .replace(
+          'if (locks[file] === lock) {\n        delete locks[file];',
+          'if (locks[lock.instanceId] === lock) {\n        delete locks[lock.instanceId];',
+        )
+        .replace(
+          'const lock = locks[file] = {',
+          'const instanceId=lockId(file,options);const lock = locks[instanceId] = {instanceId,',
+        )
+        .replaceAll('locks[file]', 'locks[lockId(file,options)]');
+    }
     case '@node-rs/jieba': {
       const path = adapterRequest(file, 'jieba/index.js');
       if (entry === 'dict.js') {

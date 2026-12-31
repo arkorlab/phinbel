@@ -76,12 +76,13 @@ function sqlite(code) {
   return code;
 }
 
-async function portable(name, entry, transform) {
+async function portable(name, entry, transform = (source) => source, nodeBuffer = false) {
   const path = fileURLToPath(import.meta.resolve(entry));
   const { metafile } = await build({
     entryPoints: [path],
     outfile: outdir + '/' + name + '.cjs',
     platform: 'browser',
+    ...(nodeBuffer ? { alias: { buffer: 'node:buffer' }, external: ['node:buffer'] } : {}),
     target: 'es2023',
     format: 'cjs',
     bundle: true,
@@ -113,9 +114,13 @@ const lzma = await portable('lzma', xz.href, (code) =>
     'export { Output } from "./define.mjs"; export { lzma, encoderFor, LzmaEncoder, SEARCH, encodeLzma2, decodeLzma2 };',
   ),
 );
+// Level uses Buffer.isBuffer for binary keys and values. A second Buffer
+// implementation silently turns a Worker's binary keys into UTF-8 strings.
+const level = await portable('memory-level', 'memory-level', undefined, true);
+const down = await portable('memdown', 'memdown', undefined, true);
 const canvas = await buildCanvas(outdir, portable, edit);
 await buildNapi(outdir);
 await buildRuntime(outdir);
-await writeNotices(outdir + '/', password, database, lzma, canvas);
+await writeNotices(outdir + '/', password, database, lzma, canvas, level, down);
 
 await import('./build-callbacks.mjs');

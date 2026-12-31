@@ -14,6 +14,11 @@ hoistPattern:
 # The fixtures use the JS fallbacks. esbuild and workerd resolve their
 # platform binaries from optional dependencies without postinstall scripts.
 allowBuilds:
+  msgpackr-extract: false
+  node-lmdb: false
+  lmdb: false
+  leveldown: false
+  classic-level: false
   '@parcel/watcher': false
   nsfw: false
   nodejieba: false

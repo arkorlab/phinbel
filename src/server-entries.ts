@@ -2,6 +2,15 @@
 // compatibility is available. Hosts that already selected it need no change.
 // Do not enable the node condition for the rest of the dependency graph.
 const entries: [string, string, string, string, string][] = [
+  ['level', '10.0.0', 'browser.js', 'index.js', 'a request-local Level database'],
+  ['pouchdb', '9.0.0', 'lib/index-browser.js', 'lib/index.js', 'a request-local LevelDB adapter'],
+  [
+    'pouchdb',
+    '9.0.0',
+    'lib/index-browser.es.js',
+    'lib/index.es.js',
+    'a request-local LevelDB adapter',
+  ],
   ['ws', '8.23.4', 'browser.js', 'index.js', 'WebSocketServer and the Node.js stream API'],
   ['websocket', '1.0.35', 'lib/browser.js', 'index.js', 'the protocol client and server classes'],
   ['form-data', '4.0.7', 'lib/browser.js', 'lib/form_data.js', 'multipart buffers and streams'],

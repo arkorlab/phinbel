@@ -16,6 +16,8 @@ import { packageRules } from '../dist/package-source.js';
 import { request } from './workerd.mjs';
 import './server-entries.test.mjs';
 import './worker-files.test.mjs';
+import './watch.test.mjs';
+import './level.test.mjs';
 import './napi.test.mjs';
 import './graphics.test.mjs';
 import './compilers.test.mjs';
