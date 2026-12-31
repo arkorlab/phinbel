@@ -47,7 +47,9 @@ pnpm exec wrangler dev --local
 
 Request `/?name=cloud`. The response should be `{"name":"CLOUD"}`. The dry run checks the deployment layout without publishing. Keep only the current build's files in `compiled/`. A stale module can otherwise be uploaded too.
 
-For [compatibility dates](https://developers.cloudflare.com/workers/configuration/compatibility-flags/) before `2026-08-04`, enable `nodejs_compat` for this example. Some Node modules require additional flags on older dates. Dependencies that construct URLs from `import.meta.url` may also need `new_module_registry` before `2026-11-17`. The linked WebP codecs work with both module registries.
+For [compatibility dates](https://developers.cloudflare.com/workers/configuration/compatibility-flags/) before `2026-08-04`, enable `nodejs_compat` for this example. Some Node modules require additional flags on older dates.
+
+The linked WebP codecs work with both module registries. When `import.meta.url` is missing, the CLI uses `file:///bundle/` as the base for static Wasm and job URLs it has linked. Other uses such as `createRequire(import.meta.url)` may still require `new_module_registry` before `2026-11-17`.
 
 ### Defer initialization in a fetch-only Worker
 

@@ -7,7 +7,7 @@ import type { Node } from '@babel/types';
 import { transform, type PluginBuild } from 'esbuild';
 
 import type { Options } from './core.js';
-import { adapterRequest } from './package-assets.js';
+import { adapterRequest, workerBaseURL } from './package-assets.js';
 import { getRegistry, getSourceRules } from './registry.js';
 import { taskRules } from './task-source.js';
 
@@ -54,8 +54,10 @@ function value(node: Node | undefined, scope: Scope) {
 // Accept only a literal job path at the correct argument of a supported
 // import. Other URLs, arbitrary source strings, aliases and dynamic names
 // must not cause build-host filesystem reads.
-function location(node: Node | undefined, scope: Scope): string | undefined {
+type Job = { id: string; base?: Node };
+function location(node: Node | undefined, scope: Scope): Job | undefined {
   let arg = value(node, scope);
+  let base;
   if (arg?.type === 'CallExpression') {
     const binding = imported(arg.callee, scope);
     if (
@@ -88,10 +90,11 @@ function location(node: Node | undefined, scope: Scope): string | undefined {
       meta.property.name !== 'url'
     )
       return;
+    base = meta;
     arg = relative;
   }
   if (arg?.type === 'StringLiteral' && /^\.\/(?:[\w-]+\/)*[\w.-]+\.[cm]?[jt]s$/.test(arg.value))
-    return arg.value;
+    return { id: arg.value, base };
 }
 
 function filename(options: Node | undefined, scope: Scope) {
@@ -141,12 +144,12 @@ export async function taskLinks(
   const { default: traverse } = createRequire(import.meta.url)(
     '@babel/traverse',
   ) as typeof import('@babel/traverse');
-  const jobs = new Map<string, Set<string>>();
+  const jobs = new Map<string, Job[]>();
   const add = (name: string, arg: Node | undefined, scope: Scope) => {
-    const id = location(arg, scope);
-    if (!id) return;
-    if (!jobs.has(name)) jobs.set(name, new Set());
-    jobs.get(name)!.add(id);
+    const job = location(arg, scope);
+    if (!job) return;
+    if (!jobs.has(name)) jobs.set(name, []);
+    jobs.get(name)!.push(job);
   };
   traverse(tree, {
     NewExpression({ node, scope }) {
@@ -192,8 +195,9 @@ export async function taskLinks(
   });
   const imports: string[] = [];
   const watchFiles = new Set<string>();
+  const bases = new Map<Node, string>();
   const base = dirname(file);
-  for (const [name, ids] of jobs) {
+  for (const [name, entries] of jobs) {
     const rule = allowed.find((r) => r.name === name);
     if (!rule) continue;
     const found = await build.resolve(name, {
@@ -215,8 +219,9 @@ export async function taskLinks(
       continue;
     }
     if (pkg.name !== name || !rule.versions.includes(pkg.version)) continue;
-    for (const id of ids) {
+    for (const { id, base: urlBase } of entries) {
       const job = resolve(base, id);
+      if (urlBase) bases.set(urlBase, job);
       if (watchFiles.has(job)) continue;
       const stat = statSync(job, { throwIfNoEntry: false });
       if (
@@ -266,12 +271,21 @@ export async function taskLinks(
           ';\n' +
           'link(' +
           JSON.stringify(id) +
-          ',import.meta.url,function(module,exports,require,__filename,__dirname,__phinbelURL){\n' +
+          ',' +
+          workerBaseURL +
+          ',function(module,exports,require,__filename,__dirname,__phinbelURL){\n' +
           code.replace(/^#![^\n]*/, '') +
           '\n});',
       });
       imports.push('import ' + JSON.stringify(key) + ';');
     }
   }
-  return { imports, watchFiles: [...watchFiles] };
+  // Several job calls may use the same URL binding. Change each base once,
+  // and only after the corresponding file has actually been linked.
+  const edits = [];
+  for (const [node, job] of bases) {
+    if (watchFiles.has(job))
+      edits.push({ start: node.start!, end: node.end!, value: workerBaseURL });
+  }
+  return { imports, watchFiles: [...watchFiles], edits };
 }

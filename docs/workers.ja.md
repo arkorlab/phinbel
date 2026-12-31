@@ -47,7 +47,9 @@ pnpm exec wrangler dev --local
 
 `/?name=cloud` にアクセスすると `{"name":"CLOUD"}` が返ります。ドライランでは公開せずに配布ファイルを確認できます。古いモジュールが混入しないよう、`compiled/` には今回のビルド結果だけを置きます。
 
-この例を `2026-08-04` より前の[互換性日付](https://developers.cloudflare.com/workers/configuration/compatibility-flags/)で使う場合は `nodejs_compat` を指定してください。古い日付では、Node.js のモジュールによって追加のフラグが必要です。`import.meta.url` を使って URL を作る依存パッケージは、`2026-11-17` より前の日付で `new_module_registry` が必要になる場合があります。Phinbel が組み込む WebP コーデックは新旧どちらの設定でも動作します。
+この例を `2026-08-04` より前の[互換性日付](https://developers.cloudflare.com/workers/configuration/compatibility-flags/)で使う場合は `nodejs_compat` を指定してください。古い日付では、Node.js のモジュールによって追加のフラグが必要です。
+
+Phinbel が組み込む WebP コーデックは新旧どちらのモジュールレジストリーでも動作します。`import.meta.url` がない場合、CLI が静的に取り込んだ Wasm とジョブファイルの URL は `file:///bundle/` を基準に解決します。`createRequire(import.meta.url)` など、それ以外の参照には `2026-11-17` より前の日付で `new_module_registry` が必要になる場合があります。
 
 ### fetch だけを使う Worker で初期化を遅らせる
 

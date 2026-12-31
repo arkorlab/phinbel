@@ -6,7 +6,7 @@ import type { Plugin } from 'esbuild';
 
 import { callbackSource, type Edit } from './callback-source.js';
 import type { Options } from './core.js';
-import { adapterRequest } from './package-assets.js';
+import { adapterRequest, workerBaseURL } from './package-assets.js';
 import { getRegistry, getSourceRules } from './registry.js';
 import { mentionsTasks, taskLinks, taskModules } from './task-assets.js';
 
@@ -207,12 +207,12 @@ export function workerURLs(entry: string, options: Options): Plugin {
           changes.push({
             start,
             end,
-            value: helper + '(' + url + ',import.meta.url,' + variable + ')',
+            value: helper + '(' + url + ',' + workerBaseURL + ',' + variable + ')',
           });
         }
         const jobs =
           options.nodeCompat === false
-            ? { imports: [], watchFiles: [] }
+            ? { imports: [], watchFiles: [], edits: [] }
             : await taskLinks(build, modules, options, path, ast);
         if (!imports.length && !jobs.imports.length) return;
         if (imports.length > callbackImports)
@@ -224,6 +224,7 @@ export function workerURLs(entry: string, options: Options): Plugin {
               ';',
           );
         imports.push(...jobs.imports);
+        changes.push(...jobs.edits);
         let result = code;
         for (const { start, end, value } of changes.sort(
           (a, b) => b.start - a.start || b.end - a.end,

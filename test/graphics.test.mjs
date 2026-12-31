@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import { build } from './worker-build.mjs';
@@ -111,6 +112,36 @@ test('resvg preserves alpha and scales the image. Invalid SVG and cancellation p
     }}`,
     [/index_bg-.*\.wasm$/],
   );
+});
+
+test('PDFKit embeds its original sRGB profile with either module registry', async (t) => {
+  const profile = await readFile(
+    new URL('data/sRGB_IEC61966_2_1.icc', import.meta.resolve('pdfkit')),
+  );
+  const { code, modules } = await build(
+    t,
+    `
+    import { PDFDocument } from 'pdfkit';
+    import { toBytes } from 'pdfkit/output';
+    export default { async fetch() {
+      const doc = new PDFDocument({ subset: 'PDF/A-2b', compress: false });
+      const output = toBytes(doc);
+      doc.text('Color profile');
+      doc.end();
+      return new Response(Buffer.from(await output).toString('base64'));
+    }};
+  `,
+  );
+  for (const [date, flags] of [
+    ['2025-10-01', ['nodejs_compat']],
+    ['2026-12-17', []],
+  ]) {
+    const { status, body } = await request(code, flags, date, modules);
+    assert.equal(status, 200, body.slice(0, 200));
+    const pdf = Buffer.from(body, 'base64');
+    assert.ok(pdf.includes('/DestOutputProfile'), date);
+    assert.ok(pdf.includes(profile), date);
+  }
 });
 
 test('PDFKit writes standard fonts. PDF.js extracts text and paints into the Worker canvas', async (t) => {

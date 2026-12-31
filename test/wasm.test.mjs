@@ -11,6 +11,7 @@ async function run(t, source, count, plain = false) {
   assert.doesNotMatch(code, /data:application\/wasm;name=phinbel/);
   const response = await request(code, [], plain ? '2025-10-01' : '2026-12-17', modules);
   assert.deepEqual(response, { status: 200, body: 'ok' });
+  return { code, modules };
 }
 
 test('bundler, CJS and web Wasm loaders preserve their compression formats', async (t) => {
@@ -37,13 +38,14 @@ test('bundler, CJS and web Wasm loaders preserve their compression formats', asy
   );
 });
 test('an imported Wasm file is still readable from the bundle and unrelated bytes are rejected', async (t) => {
-  await run(
+  const { code, modules } = await run(
     t,
     `
     import {initWasm,inline} from '@css-inline/css-inline-wasm';
     import {readFile} from 'node:fs/promises';
     export default {async fetch(){
       const path=new URL(import.meta.resolve('@css-inline/css-inline-wasm/index_bg.wasm'));
+      if(path.protocol!=='file:'||!path.pathname.startsWith('/bundle/'))throw new Error('wrong URL');
       const bytes=await readFile(path);
       if(bytes.readUInt32LE(0)!==0x6d736100)throw new Error('bad header');
       const changed=Buffer.from(bytes);changed[changed.length-1]^=1;
@@ -57,6 +59,8 @@ test('an imported Wasm file is still readable from the bundle and unrelated byte
     }}`,
     1,
   );
+  const legacy = await request(code, ['nodejs_compat'], '2025-10-01', modules);
+  assert.deepEqual(legacy, { status: 200, body: 'ok' });
 });
 test('the SQLite callback table supports JS functions and propagates their results', async (t) => {
   await run(

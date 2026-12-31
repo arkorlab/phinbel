@@ -1,4 +1,4 @@
-import { packageAssets } from './package-assets.js';
+import { packageAssets, workerBaseURL } from './package-assets.js';
 
 const fonts = [
   'Courier',
@@ -42,6 +42,16 @@ export function standardFonts(
     code.includes('/* phinbel: fonts */')
   )
     return code;
+  // The browser build registers its embedded ICC bytes in a private map.
+  // Use the same key for registration and PDF/A output on older Workers.
+  if (
+    name === 'pdfkit' &&
+    code.includes('registerFile(getIccProfilePath(), fromBase64(iccProfileBase64));')
+  )
+    code = code.replace(
+      'let iccProfilePath;',
+      `let iccProfilePath = new URL('./data/sRGB_IEC61966_2_1.icc', ${workerBaseURL}).href;`,
+    );
   const ids = fonts.map((name) => name.replace('-', ''));
   const head =
     name === 'pdfkit'

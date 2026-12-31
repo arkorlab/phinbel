@@ -86,6 +86,41 @@ test('file pools link TypeScript and ESM and discard queued aborted work', async
   );
 });
 
+test('linked jobs resolve without import.meta.url and leave unrelated URLs alone', async (t) => {
+  const { code } = await build(
+    t,
+    `
+    import Piscina from 'piscina';
+    import {fileURLToPath} from 'node:url';
+    import assert from 'node:assert/strict';
+    const job = new URL('./job.mjs', import.meta.url);
+    export default {async fetch(){
+      assert.equal(import.meta.url, undefined);
+      assert.throws(()=>new URL('./unrelated.mjs', import.meta.url));
+      assert.equal(job.href,'file:///bundle/job.mjs');
+      const pools = [
+        new Piscina({filename: job}),
+        new Piscina({filename: job.href}),
+        new Piscina({filename: fileURLToPath(new URL('./job.mjs',import.meta.url))}),
+        new Piscina({filename: './plain.cjs'}),
+      ];
+      try {
+        const results = await Promise.all(pools.map(p=>p.run(7)));
+        assert.deepEqual(results, [14,14,14,21]);
+        return new Response('ok');
+      } finally { await Promise.all(pools.map(p=>p.close())); }
+    }};
+    `,
+    true,
+    {
+      'job.mjs': 'export default n => n*2',
+      'plain.cjs': 'module.exports = n => n*3',
+    },
+  );
+  for (const result of await requests(code, ['nodejs_compat'], '2025-10-01'))
+    assert.deepEqual(result, { status: 200, body: 'ok' });
+});
+
 test('one bundle gives concurrent requests distinct job module state', async (t) => {
   const { code, findings } = await build(
     t,

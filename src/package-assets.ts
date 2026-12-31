@@ -2,6 +2,10 @@ import { readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { gzipSync } from 'node:zlib';
 
+// The CLI emits linked files alongside the Worker. The legacy module
+// registry omits import.meta.url but still mounts those files in /bundle.
+export const workerBaseURL = '(import.meta.url ?? "file:///bundle/")';
+
 // A relative request works for nested dependencies and Turbopack, which
 // treats absolute paths in JS source as server-root URLs.
 export function adapterRequest(file: string, path: string) {
