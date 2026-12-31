@@ -78,7 +78,8 @@ export function compileSource(name: string, code: string, adapter: string) {
           edit(path.node, 'compile');
         } else if (
           parent.node.callee.type === 'Identifier' &&
-          ((name === 'pg-query-emscripten' && parent.node.callee.name === 'newFunc') ||
+          (((name === 'pg-query-emscripten' || name === '@npcz/magic') &&
+            parent.node.callee.name === 'newFunc') ||
             ((name === 're2-wasm' || name === 'node-unrar-js' || name === 'zstd-codec') &&
               parent.node.callee.name === 'new_'))
         ) {

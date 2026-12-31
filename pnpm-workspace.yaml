@@ -2,6 +2,7 @@
 # the workspace root's Vite/Next Sass 1 peers and Vue 3 rendering tests.
 packages:
   - 'test/fixtures/rendering'
+  - 'test/fixtures/syntax'
 
 # Only the explicit install step may change node_modules.
 verifyDepsBeforeRun: false
@@ -15,10 +16,20 @@ hoistPattern:
   - '*'
   - '!buffer'
   - '!process'
+  # A hidden Vue 2 compiler from the renderer fixture must not satisfy
+  # graphql-tag-pluck's undeclared optional Vue 3 dependency.
+  - '!@vue/compiler-sfc'
 
 # The fixtures use the JS fallbacks. esbuild and workerd resolve their
 # platform binaries from optional dependencies without postinstall scripts.
 allowBuilds:
+  mmmagic: false
+  tree-sitter: false
+  tree-sitter-json: false
+  tree-sitter-javascript: false
+  tree-sitter-typescript: false
+  tree-sitter-css: false
+  tree-sitter-html: false
   libxmljs2: false
   unix-dgram: false
   '@scarf/scarf': false

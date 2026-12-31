@@ -6,9 +6,11 @@ import { build } from 'esbuild';
 import { rewriteSource } from '../dist/source-rules.js';
 import { buildCanvas } from './build-canvas.mjs';
 import { buildCompilers } from './build-compilers.mjs';
+import { buildMagic } from './build-magic.mjs';
 import { buildNapi } from './build-napi.mjs';
 import { buildRuntime } from './build-runtime.mjs';
 import { buildSass } from './build-sass.mjs';
+import { buildSyntax } from './build-syntax.mjs';
 import { writeNotices } from './notices.mjs';
 
 const outdir = 'dist/adapters/portable';
@@ -125,6 +127,8 @@ const canvas = await buildCanvas(outdir, portable, edit);
 await buildNapi(outdir);
 await buildRuntime(outdir);
 await buildCompilers(outdir);
+await buildSyntax(outdir);
+await buildMagic(outdir);
 await writeNotices(outdir + '/', password, database, lzma, canvas, level, down, sass);
 
 await import('./build-callbacks.mjs');

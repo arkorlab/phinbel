@@ -17,6 +17,68 @@ import { watchRules, watchSource } from './watch-source.js';
 type Row = [string, string | string[], string | string[], string, boolean?];
 const files: Row[] = [
   [
+    'oxfmt',
+    '0.85.0',
+    'dist/index.js',
+    'Use Prettier standalone for the shared formatting API and report unsupported options.',
+  ],
+  [
+    'mmmagic',
+    '0.5.3',
+    'lib/index.js',
+    'Use libmagic Wasm, its matching database, and a private filesystem for byte and file detection.',
+    true,
+  ],
+  [
+    'tree-sitter',
+    '0.21.1',
+    'index.js',
+    'Load the Web Tree-sitter parser synchronously with linked language grammars.',
+    true,
+  ],
+  [
+    '@ast-grep/napi',
+    '0.51.4',
+    'index.js',
+    'Load the matching ast-grep Wasm engine and its JavaScript, TypeScript, TSX, HTML and CSS grammars. ESM only.',
+    true,
+  ],
+  [
+    'tree-sitter-json',
+    '0.24.8',
+    'bindings/node/index.js',
+    'Load the compiled grammar shipped by this release instead of a platform-specific native binary.',
+    true,
+  ],
+  [
+    'tree-sitter-javascript',
+    '0.25.0',
+    'bindings/node/index.js',
+    'Load the compiled grammar shipped by this release instead of a platform-specific native binary.',
+    true,
+  ],
+  [
+    'tree-sitter-typescript',
+    '0.23.2',
+    'bindings/node/index.js',
+    'Load the compiled grammar shipped by this release instead of a platform-specific native binary.',
+    true,
+  ],
+  [
+    'tree-sitter-css',
+    '0.25.0',
+    'bindings/node/index.js',
+    'Load the compiled grammar shipped by this release instead of a platform-specific native binary.',
+    true,
+  ],
+  [
+    'tree-sitter-html',
+    '0.23.2',
+    'bindings/node/index.js',
+    'Load the compiled grammar shipped by this release instead of a platform-specific native binary.',
+    true,
+  ],
+  [
     'libxmljs2',
     '0.37.0',
     'index.js',
@@ -992,6 +1054,44 @@ export function packageSource(
   const assets = packageAssets(file, entry, track);
   const bundled = '/bundle/node_modules/' + name + '/' + entry;
   switch (name) {
+    case 'oxfmt':
+      return code.includes('export { defineConfig, format };')
+        ? 'export {defineConfig,format} from ' + adapterRequest(file, 'format.js') + ';'
+        : code;
+    case 'mmmagic': {
+      const anchor = code.indexOf('module.exports = {');
+      return anchor < 0 || !code.includes("require('../build/Release/magic')")
+        ? code
+        : 'var Magic=require(' + adapterRequest(file, 'magic.cjs') + ');\n' + code.slice(anchor);
+    }
+    case 'tree-sitter':
+      return code.includes("require('node-gyp-build')(__dirname)")
+        ? 'module.exports=require(' + adapterRequest(file, 'tree-sitter.cjs') + ');'
+        : code;
+    case '@ast-grep/napi': {
+      const binding = adapterRequest(file, 'ast-grep.js');
+      return code.includes('module.exports.SgRoot = nativeBinding.SgRoot')
+        ? 'export * from ' + binding + '; export {default} from ' + binding + ';'
+        : code;
+    }
+    case 'tree-sitter-typescript':
+      return code.includes('node-gyp-build')
+        ? 'import ts from "../../tree-sitter-typescript.wasm";import jsx from "../../tree-sitter-tsx.wasm";' +
+            'import tsTypes from "../../typescript/src/node-types.json";import jsxTypes from "../../tsx/src/node-types.json";' +
+            'export const typescript={name:"typescript",language:ts,nodeTypeInfo:tsTypes},tsx={name:"tsx",language:jsx,nodeTypeInfo:jsxTypes};export default {typescript,tsx};'
+        : code;
+    case 'tree-sitter-css':
+    case 'tree-sitter-javascript':
+    case 'tree-sitter-html':
+    case 'tree-sitter-json':
+      return code.includes('node-gyp-build')
+        ? 'import language from "../../' +
+            name +
+            '.wasm"; import nodeTypeInfo from "../../src/node-types.json";' +
+            'export const name=' +
+            JSON.stringify(name.slice(12)) +
+            '; export {language,nodeTypeInfo};export default {name, language, nodeTypeInfo};'
+        : code;
     case 'libxmljs2':
       return code.includes("const bindings = require('./lib/bindings');")
         ? 'module.exports = require(' + adapterRequest(file, 'xml.js') + ');'
