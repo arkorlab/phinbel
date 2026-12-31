@@ -29,6 +29,7 @@ import './git.test.mjs';
 import './media.test.mjs';
 import './ml.test.mjs';
 import './commands.test.mjs';
+import './callbacks.test.mjs';
 import './flock.test.mjs';
 import './grpc.test.mjs';
 import './worker-limits.test.mjs';

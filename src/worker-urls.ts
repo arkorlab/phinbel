@@ -4,6 +4,7 @@ import { dirname, extname, join, resolve } from 'node:path';
 
 import type { Plugin } from 'esbuild';
 
+import { callbackSource, type Edit } from './callback-source.js';
 import type { Options } from './core.js';
 import { adapterRequest } from './package-assets.js';
 import { getRegistry, getSourceRules } from './registry.js';
@@ -23,7 +24,6 @@ export function workerURLs(entry: string, options: Options): Plugin {
   return {
     name: 'phinbel-worker-urls',
     setup(build) {
-      if (options.nodeCompat === false) return;
       const enabled = getSourceRules(getRegistry(options.registry));
       const assets = resources.filter(
         ([pkg, , , owner = pkg]) =>
@@ -32,7 +32,11 @@ export function workerURLs(entry: string, options: Options): Plugin {
             (n) => options.exclude?.includes(n) || Object.hasOwn(options.overrides ?? {}, n),
           ),
       );
-      if (!enabled.length) return;
+      const supportCallbacks =
+        enabled.some((r) => r.name === 'deasync') &&
+        !options.exclude?.includes('deasync') &&
+        !Object.hasOwn(options.overrides ?? {}, 'deasync');
+      if (!enabled.length || (!supportCallbacks && options.nodeCompat === false)) return;
       const modules = taskModules(build, entry);
       build.onLoad({ filter: /\.wasm$/, namespace: 'file' }, ({ path, suffix }) => {
         if (suffix === '?phinbel-url') return { contents: readFileSync(path), loader: 'file' };
@@ -40,9 +44,12 @@ export function workerURLs(entry: string, options: Options): Plugin {
       build.onLoad({ filter: /\.[cm]?[jt]sx?$/, namespace: 'file' }, async ({ path, suffix }) => {
         if (suffix || path !== resolve(entry)) return;
         const code = readFileSync(path, 'utf8');
+        const callbacks = supportCallbacks && code.includes('deasync');
         if (
-          !mentionsTasks(code) &&
-          (!code.includes('import.meta') || !code.includes('.wasm') || !code.includes('URL'))
+          !callbacks &&
+          (options.nodeCompat === false ||
+            (!mentionsTasks(code) &&
+              (!code.includes('import.meta') || !code.includes('.wasm') || !code.includes('URL'))))
         )
           return;
         const require = createRequire(import.meta.url);
@@ -116,8 +123,53 @@ export function workerURLs(entry: string, options: Options): Plugin {
           },
         });
         const imports: string[] = [];
-        let result = code;
-        for (const { id, variable, start, end, url } of urls.reverse()) {
+        const changes: Edit[] = [];
+        const watchFiles: string[] = [];
+        if (callbacks) {
+          const { edits, bindings } = callbackSource(ast);
+          if (edits.length) {
+            const found = await build.resolve('deasync', {
+              resolveDir: dirname(path),
+              importer: path,
+              kind: 'import-statement',
+            });
+            if (
+              !found.external &&
+              !found.errors.length &&
+              found.namespace === 'file' &&
+              !found.suffix &&
+              found.path.endsWith(join('node_modules', 'deasync', 'index.js'))
+            ) {
+              const manifest = join(dirname(found.path), 'package.json');
+              watchFiles.push(manifest);
+              const pkg = JSON.parse(readFileSync(manifest, 'utf8'));
+              if (pkg.name === 'deasync' && pkg.version === '0.1.33' && pkg.main === 'index.js') {
+                options.onFinding?.({
+                  source: pkg.name,
+                  version: pkg.version,
+                  importer: path,
+                  resolved: found.path,
+                  action: 'replace',
+                  reason:
+                    'Await pending error-first callbacks in statically linked async entry functions. Other callers must settle immediately.',
+                });
+                if (options.mode !== 'audit') {
+                  changes.push(...edits);
+                  imports.push(
+                    'import {' +
+                      bindings.join(',') +
+                      '} from ' +
+                      adapterRequest(path, 'callback.js') +
+                      ';',
+                  );
+                }
+              }
+            }
+          }
+        }
+        const callbackImports = imports.length;
+        for (const { id, variable, start, end, url } of urls) {
+          if (options.nodeCompat === false) break;
           const row = assets.find(
             ([name, , file]) => name + '/' + file === id.replace(/^\.\/node_modules\//, ''),
           );
@@ -152,19 +204,18 @@ export function workerURLs(entry: string, options: Options): Plugin {
             'import ' + variable + ' from ' + JSON.stringify(id) + ';',
             'import ' + url + ' from ' + JSON.stringify(id + '?phinbel-url') + ';',
           );
-          result =
-            result.slice(0, start) +
-            helper +
-            '(' +
-            url +
-            ',import.meta.url,' +
-            variable +
-            ')' +
-            result.slice(end);
+          changes.push({
+            start,
+            end,
+            value: helper + '(' + url + ',import.meta.url,' + variable + ')',
+          });
         }
-        const jobs = await taskLinks(build, modules, options, path, ast);
+        const jobs =
+          options.nodeCompat === false
+            ? { imports: [], watchFiles: [] }
+            : await taskLinks(build, modules, options, path, ast);
         if (!imports.length && !jobs.imports.length) return;
-        if (imports.length)
+        if (imports.length > callbackImports)
           imports.unshift(
             'import {assetURL as ' +
               helper +
@@ -173,10 +224,16 @@ export function workerURLs(entry: string, options: Options): Plugin {
               ';',
           );
         imports.push(...jobs.imports);
+        let result = code;
+        for (const { start, end, value } of changes.sort(
+          (a, b) => b.start - a.start || b.end - a.end,
+        )) {
+          result = result.slice(0, start) + value + result.slice(end);
+        }
         const at = ast.program.directives.at(-1)?.end ?? ast.program.interpreter?.end ?? 0;
         return {
           contents: result.slice(0, at) + '\n' + imports.join('\n') + '\n' + result.slice(at),
-          watchFiles: jobs.watchFiles,
+          watchFiles: [...watchFiles, ...jobs.watchFiles],
           loader: ext as 'js' | 'ts' | 'jsx' | 'tsx',
         };
       });

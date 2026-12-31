@@ -30,8 +30,7 @@ const files: Row[] = [
     'deasync',
     '0.1.33',
     'index.js',
-    'Use synchronous error-first callbacks. Pending callbacks and event-loop pumping cannot run synchronously on Workers and throw ENOTSUP.',
-    true,
+    'Use synchronous error-first callbacks. A pending callback needs an async call site linked by the CLI. Synchronous waits throw ENOTSUP.',
   ],
   [
     'fs-ext',
