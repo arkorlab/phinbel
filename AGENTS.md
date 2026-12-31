@@ -15,5 +15,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, tests and pull requests.
 - Keep the workflow's full action SHAs and `.github/workflows/actions.lock` in sync. Update
   both READMEs when changing the public API.
 - `release.yaml` is bound to the npm trusted publisher. Keep the OIDC job free of checkouts,
-  package scripts and long-lived tokens. Only the initial registration step can use a temporary
-  credential. Test tag verification with `bash .github/scripts/test-release.sh`.
+  package scripts and npm access tokens. Test tag verification with `bash .github/scripts/test-release.sh`.

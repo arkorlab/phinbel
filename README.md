@@ -10,22 +10,28 @@ Some libraries choose between a native addon and JavaScript at runtime. When a b
 
 ## Install Phinbel
 
-Use Node.js 24.10 or newer. Once 0.1.1 is available on npm, run this in your application.
+Use Node.js 24.10 or newer. Run this in your application to install [Phinbel from npm](https://www.npmjs.com/package/phinbel).
 
 ```sh
-pnpm add -D phinbel@0.1.1
+pnpm add -D phinbel
 ```
 
 ### Try the source build
 
-To try Phinbel before publication, run these commands with pnpm 12.18.0 at the repository root. `pnpm pack` runs `pnpm run build` automatically.
+To try changes on `main` before their release, run these commands with pnpm 12.18.0 at the repository root. `pnpm pack` runs `pnpm run build` automatically.
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm pack
+pnpm pack --out phinbel-local.tgz
 ```
 
-In the application, install the resulting file with `pnpm add -D --ignore-scripts /path/to/phinbel-0.1.1.tgz`. This skips install scripts for this command. On supported platforms, esbuild loads its binary from an optional dependency without running its install script. The app still needs its dependencies installed. Phinbel never installs replacements or changes the lockfile at build time.
+In your application, replace `/path/to/phinbel` with the path to your Phinbel checkout and run the following command.
+
+```sh
+pnpm add -D --ignore-scripts "/path/to/phinbel/phinbel-local.tgz"
+```
+
+This skips install scripts for this command. On supported platforms, esbuild loads its binary from an optional dependency without running its install script. The app still needs its dependencies installed. Phinbel never installs replacements or changes the lockfile at build time.
 
 ## Bundlers
 
@@ -150,6 +156,8 @@ overrides:
 ```
 
 ### Node.js built-ins on Workers
+
+These adapters are on `main` and will ship in the next release. To try them now, [build from source](#try-the-source-build).
 
 Keep the usual Node imports. The CLI and plugins recognize the names below with and without `node:`, including CommonJS calls and literal dynamic imports. No `phinbel add` or project overrides are needed. Each row can be selected independently in `registry.builtins` using its `node:` name.
 
@@ -484,7 +492,7 @@ privately as described in the [security policy](SECURITY.md).
 
 ## Releases
 
-GitHub Actions tests and packs each signed tag before a maintainer approves publication. The first release, `0.1.1`, uses pnpm with a temporary token. Later releases use the npm CLI with Trusted Publishing. The workflow verifies the published tarball and its provenance before drafting the GitHub Release. See the [release instructions](CONTRIBUTING.md#releasing-phinbel).
+GitHub Actions tests and packs each signed tag before a maintainer approves publication. Releases after [0.1.1](https://github.com/arkorlab/phinbel/releases/tag/v0.1.1) use npm Trusted Publishing. The workflow verifies the published tarball and its provenance before drafting the GitHub Release. See the [release instructions](CONTRIBUTING.md#releasing-phinbel).
 
 ## License
 
