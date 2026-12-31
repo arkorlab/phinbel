@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync } from 'node:fs';
-import { isBuiltin } from 'node:module';
+import { builtinModules, isBuiltin } from 'node:module';
 import { relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
@@ -59,7 +59,11 @@ const workerBuiltins = (nodeCompat = true, fs = nodeCompat): Plugin => ({
       nodeCompat
         ? `${id} requires the Worker filesystem. Enable nodejs_compat with compatibility date 2025-09-15 or later, or enable_nodejs_fs_module.`
         : `${id} is unavailable with nodeCompat: false. Enable nodejs_compat and set nodeCompat to true, or use a browser shim.`;
-    ctx.onResolve({ filter: /^[a-z_]/ }, async ({ path, pluginData, ...context }) => {
+    // Keep ordinary package imports in esbuild even with the CLI's second
+    // plugin installed. Runtime URLs may expose modules unknown to Node.
+    const bare = builtinModules.filter((name) => !name.startsWith('node:')).join('|');
+    const filter = new RegExp('^((node|cloudflare|workerd):|(' + bare + ')$)');
+    ctx.onResolve({ filter }, async ({ path, pluginData, ...context }) => {
       if (pluginData === browserProbe) return;
       let id = path;
       if (!/^(node|cloudflare|workerd):/.test(path)) {

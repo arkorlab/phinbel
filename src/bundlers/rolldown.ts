@@ -1,4 +1,10 @@
-import plugins from '../index.js';
+import type { Plugin } from 'rolldown';
 
-export const phinbel: typeof plugins.rolldown = plugins.rolldown;
+import type { PluginOptions } from '../config.js';
+import { rollupHooks } from '../rollup.js';
+
+export function phinbel(inline?: PluginOptions): Plugin {
+  return rollupHooks('rolldown', inline);
+}
+
 export default phinbel;

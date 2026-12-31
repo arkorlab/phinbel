@@ -4,8 +4,9 @@ import type enhancedResolve from 'enhanced-resolve';
 import type { UnpluginOptions } from 'unplugin';
 
 import { createResolver, type Options } from './core.js';
+import { requestNames, transformFilter } from './filters.js';
+import { getRegistry } from './registry.js';
 import { workerExternal } from './runtime-bindings.js';
-import { sourceFilter } from './source-rules.js';
 import { workerTarget, type WorkerTarget } from './wrangler.js';
 
 export function compilerRuntime(
@@ -21,9 +22,15 @@ export function compilerRuntime(
   return { target, allowNative: target ? target.globalBuffer === true : undefined };
 }
 
-export function sourceLoader(options: Options, target?: WorkerTarget) {
+export function sourceLoader(
+  options: Options,
+  registry: ReturnType<typeof getRegistry>,
+  target?: WorkerTarget,
+) {
+  const test = transformFilter(options, registry);
+  if (!test) return;
   return {
-    test: sourceFilter,
+    test,
     resourceQuery: /^$/,
     resourceFragment: /^$/,
     enforce: 'pre' as const,
@@ -59,7 +66,7 @@ export function webpackHooks(
   options: Options,
   skipEntry?: (file: string) => boolean,
   skipLayer?: (layer: string | null | undefined) => boolean,
-): UnpluginOptions {
+) {
   const name = 'phinbel';
   let resolver: ReturnType<typeof createResolver>;
   // Probe with the host's resolver, then change the request *before* module
@@ -103,6 +110,8 @@ export function webpackHooks(
   return {
     name,
     webpack(compiler) {
+      const registry = getRegistry(options.registry);
+      if (!requestNames(options, registry).size) return;
       const runtime = compilerRuntime(options, compiler);
       resolver = createResolver(options, runtime);
       if ((options.nodeCompat ?? runtime.allowNative) !== false && options.mode !== 'audit') {
@@ -113,25 +122,28 @@ export function webpackHooks(
             workerExternal(request, contextInfo?.issuer),
         ];
       }
-      compiler.options.module.rules.unshift({
-        ...sourceLoader(options, runtime.target),
-        ...(skipEntry && { exclude: skipEntry }),
-        ...(skipLayer && { issuerLayer: (layer: string) => !skipLayer(layer) }),
-      });
+      const loader = sourceLoader(options, registry, runtime.target);
+      if (loader)
+        compiler.options.module.rules.unshift({
+          ...loader,
+          ...(skipEntry && { exclude: skipEntry }),
+          ...(skipLayer && { issuerLayer: (layer: string) => !skipLayer(layer) }),
+        });
       compiler.hooks.normalModuleFactory.tap(name, (factory) => {
-        factory.hooks.resolve.tapPromise(name, async (data) => {
-          if (!resolver.has(data.request) || skipLayer?.(data.contextInfo.issuerLayer)) return;
+        factory.hooks.resolve.tapAsync(name, (data, done) => {
+          if (!resolver.has(data.request) || skipLayer?.(data.contextInfo.issuerLayer))
+            return done();
           const host = factory.getResolver('normal', {
             ...data.resolveOptions,
             dependencyType: data.dependencyType,
           });
-          await redirect(data, host, {
+          redirect(data, host, {
             fileDependencies: data.fileDependencies,
             missingDependencies: data.missingDependencies,
             contextDependencies: data.contextDependencies,
-          });
+          }).then(() => done(), done);
         });
       });
     },
-  };
+  } satisfies UnpluginOptions;
 }

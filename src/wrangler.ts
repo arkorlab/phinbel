@@ -2,9 +2,9 @@ import { closeSync, existsSync, openSync, readFileSync, readSync } from 'node:fs
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 
-import { parse as parseJSONC, type ParseError } from 'jsonc-parser';
-import { parse as parseTOML } from 'smol-toml';
+import type { ParseError } from 'jsonc-parser';
 
+const require = createRequire(import.meta.url);
 const features = ['nodeCompat', 'globalBuffer', 'fs', 'zlib'] as const;
 export type WorkerTarget = Record<(typeof features)[number], boolean | undefined>;
 
@@ -86,8 +86,10 @@ export function wranglerTarget(root: string) {
     const data = readFileSync(path, 'utf8');
     const errors: ParseError[] = [];
     const config = path.endsWith('.toml')
-      ? parseTOML(data)
-      : parseJSONC(data, errors, { allowTrailingComma: true });
+      ? (require('smol-toml') as typeof import('smol-toml')).parse(data)
+      : (require('jsonc-parser') as typeof import('jsonc-parser')).parse(data, errors, {
+          allowTrailingComma: true,
+        });
     if (errors.length || !config || typeof config !== 'object' || Array.isArray(config)) return;
     if (config.compatibility_date === undefined && config.compatibility_flags === undefined) return;
     const target = enabled(config?.compatibility_flags, config?.compatibility_date);
@@ -207,9 +209,8 @@ export function workerTarget(
     return wranglerTarget(root);
   try {
     if (cloudflare) {
-      const readWorker = createRequire(import.meta.url)(
-        './cloudflare-config.cjs',
-      ) as typeof import('./cloudflare-config.cjs');
+      const readWorker =
+        require('./cloudflare-config.cjs') as typeof import('./cloudflare-config.cjs');
       const worker = readWorker(readFileSync(config, 'utf8'));
       return worker && enabled(worker.flags, worker.date);
     }

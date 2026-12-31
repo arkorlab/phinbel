@@ -1,23 +1,33 @@
+import { createRequire } from 'node:module';
 import { dirname, join, relative, sep } from 'node:path';
-
-import { parse } from 'es-module-lexer/js';
 
 import { sourceRules } from './rules.js';
 
 // Keep this filter narrow. The resolver also checks the real package name,
 // version and file relative to its manifest before applying any edit.
 const separator = String.raw`[\\/]`;
-const files = new Set(
-  sourceRules.flatMap(({ name, entries }) => entries.map((entry) => name + '/' + entry)),
-);
-export const sourceFilter = new RegExp(
-  separator +
-    'node_modules' +
+function filePattern(rules: typeof sourceRules) {
+  const files = new Set(
+    rules.flatMap(({ name, entries }) => entries.map((entry) => name + '/' + entry)),
+  );
+  return new RegExp(
     separator +
-    '(' +
-    [...files].map((path) => path.replaceAll('.', '\\.').replaceAll('/', separator)).join('|') +
-    ')$',
-);
+      'node_modules' +
+      separator +
+      '(' +
+      [...files].map((path) => path.replaceAll('.', '\\.').replaceAll('/', separator)).join('|') +
+      ')$',
+  );
+}
+
+export const sourceFilter = filePattern(sourceRules);
+
+export function activeSourceFilter(rules: typeof sourceRules) {
+  if (!rules.length) return;
+  return rules.length === sourceRules.length ? sourceFilter : filePattern(rules);
+}
+
+const require = createRequire(import.meta.url);
 
 function qstash(code: string) {
   // QStash wraps Node module names in a helper (_n, or e.g. $ after
@@ -28,6 +38,7 @@ function qstash(code: string) {
       code,
     );
   if (!helper) return code;
+  const { parse } = require('es-module-lexer/js') as typeof import('es-module-lexer/js');
   const [imports] = parse(code);
   for (const item of imports.toReversed()) {
     if (item.type !== 'dynamic' || item.specifier !== undefined) continue;

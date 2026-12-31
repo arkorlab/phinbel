@@ -1,4 +1,14 @@
-import plugins from '../index.js';
+import type { WebpackPluginInstance } from 'webpack';
 
-export const phinbel: typeof plugins.webpack = plugins.webpack;
+import { loadOptions, type PluginOptions } from '../config.js';
+import { webpackHooks } from '../webpack.js';
+
+export function phinbel(inline?: PluginOptions): WebpackPluginInstance {
+  return {
+    apply(compiler) {
+      webpackHooks(loadOptions(inline, compiler.context)).webpack(compiler);
+    },
+  };
+}
+
 export default phinbel;
