@@ -8,8 +8,14 @@ import { requests } from './workerd.mjs';
 
 const cli = join(import.meta.dirname, '../dist/cli.js');
 
-export async function build(t, code, nodeCompat = true, files = {}) {
-  const root = await mkdtemp(join(import.meta.dirname, 'worker-modules-'));
+export async function build(
+  t,
+  code,
+  nodeCompat = true,
+  files = {},
+  directory = import.meta.dirname,
+) {
+  const root = await mkdtemp(join(directory, 'worker-modules-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   await writeFile(join(root, 'worker.mjs'), code);
   for (const [file, source] of Object.entries(files)) await writeFile(join(root, file), source);
@@ -30,7 +36,7 @@ export async function build(t, code, nodeCompat = true, files = {}) {
 }
 
 // Issue two requests in one isolate, with a fresh Worker filesystem for each.
-export async function checkWorker(t, imports, body, wasm, files) {
+export async function checkWorker(t, imports, body, wasm, files, directory) {
   const { code, modules } = await build(
     t,
     `
@@ -43,6 +49,7 @@ export async function checkWorker(t, imports, body, wasm, files) {
   `,
     true,
     files,
+    directory,
   );
   if (wasm)
     assert.ok(

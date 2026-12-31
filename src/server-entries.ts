@@ -2,6 +2,55 @@
 // compatibility is available. Hosts that already selected it need no change.
 // Do not enable the node condition for the rest of the dependency graph.
 const entries: [string, string, string, string, string][] = [
+  [
+    '@vue/compiler-core',
+    '3.5.48',
+    'dist/compiler-core.esm-bundler.js',
+    'index.js',
+    'the Vue SSR expression parser and identifier prefixing',
+  ],
+  [
+    '@vue/compiler-dom',
+    '3.5.48',
+    'dist/compiler-dom.esm-bundler.js',
+    'index.js',
+    'the Vue SSR expression parser and identifier prefixing',
+  ],
+  [
+    'sass',
+    '2.3.0',
+    'sass.default.js',
+    'sass.node.mjs',
+    'Sass stylesheets and Worker filesystem imports',
+  ],
+  [
+    'sass',
+    '2.3.0',
+    'sass.default.cjs',
+    'sass.node.js',
+    'Sass stylesheets and Worker filesystem imports',
+  ],
+  [
+    '@vue/server-renderer',
+    '3.5.48',
+    'dist/server-renderer.esm-bundler.js',
+    'dist/server-renderer.cjs.js',
+    'Vue component templates with server-side rendering',
+  ],
+  [
+    'isomorphic-dompurify',
+    '4.11.0',
+    'dist/browser.mjs',
+    'dist/index.mjs',
+    'the official jsdom-backed HTML sanitizer',
+  ],
+  [
+    'isomorphic-dompurify',
+    '4.11.0',
+    'dist/browser.js',
+    'dist/index.js',
+    'the official jsdom-backed HTML sanitizer',
+  ],
   ['level', '10.0.0', 'browser.js', 'index.js', 'a request-local Level database'],
   ['pouchdb', '9.0.0', 'lib/index-browser.js', 'lib/index.js', 'a request-local LevelDB adapter'],
   [

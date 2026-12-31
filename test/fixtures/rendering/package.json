@@ -1,0 +1,10 @@
+{
+  "name": "phinbel-rendering-fixtures",
+  "private": true,
+  "devDependencies": {
+    "sass": "2.3.0",
+    "sass-embedded": "2.3.0",
+    "vue": "2.7.16",
+    "vue-server-renderer": "2.7.16"
+  }
+}

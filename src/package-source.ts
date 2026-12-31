@@ -1,3 +1,4 @@
+import { dartSass } from './dart-source.js';
 import { standardFonts, svgFonts } from './document-source.js';
 import { esbuildWasm } from './esbuild-source.js';
 import { instrumentationRules, instrumentationSource } from './instrumentation-source.js';
@@ -14,6 +15,34 @@ import { watchRules, watchSource } from './watch-source.js';
 
 type Row = [string, string | string[], string | string[], string, boolean?];
 const files: Row[] = [
+  [
+    'sass',
+    '2.3.0',
+    'sass.dart.js',
+    'Compile the Dart SDK’s constant functions and use the Worker URL module.',
+    true,
+  ],
+  [
+    'sass-embedded',
+    '2.3.0',
+    'dist/lib/index.js',
+    'Use the same release of Dart Sass for JS instead of starting an external Dart process.',
+    true,
+  ],
+  [
+    'serialize-javascript',
+    '6.0.2',
+    'index.js',
+    'Generate a fresh serialization marker inside each invocation, never during module import.',
+    true,
+  ],
+  [
+    'happy-dom',
+    '21.0.4',
+    'lib/window/VMGlobalPropertyScript.js',
+    'Provide the static Window intrinsics for DOM operations. Script execution and VM isolation are unavailable.',
+    true,
+  ],
   [
     'docx-templates',
     '4.15.1',
@@ -858,6 +887,33 @@ export function packageSource(
   const assets = packageAssets(file, entry, track);
   const bundled = '/bundle/node_modules/' + name + '/' + entry;
   switch (name) {
+    case 'sass':
+      return dartSass(code);
+    case 'sass-embedded':
+      return code.includes('var compile_1 = require("./src/compile");')
+        ? 'module.exports = require(' + adapterRequest(file, 'portable/sass.cjs') + ');'
+        : code;
+    case 'serialize-javascript': {
+      const start = code.indexOf('var UID                 = generateUID();');
+      const end = code.indexOf('\n', code.indexOf('var PLACE_HOLDER_REGEXP = new RegExp('));
+      const at = 'module.exports = function serialize(obj, options) {';
+      if (start < 0 || end <= start || code.indexOf(at) < end) return code;
+      const setup = code.slice(start, end);
+      return (code.slice(0, start) + code.slice(end)).replace(at, () => at + '\n' + setup);
+    }
+    case 'happy-dom': {
+      if (!code.includes('export default new Script(')) return code;
+      const fields = [...code.matchAll(/^this\.(\w+) = globalThis\.\1;$/gm)].map((m) => m[1]);
+      if (!fields.includes('Array') || !fields.includes('Function') || !fields.includes('Date'))
+        return code;
+      // Only install intrinsic values on the new window. Do not pass it
+      // the host global object or attempt to execute document scripts.
+      return (
+        'export default {runInContext(w){for(const name of ' +
+        JSON.stringify(fields) +
+        '){if(name==="eval")continue;w[name]=["global","GLOBAL","root"].includes(name)?w:globalThis[name];}}};'
+      );
+    }
     case 'posthtml-expressions':
       if (!code.includes("const vm = require('vm')")) return code;
       return code

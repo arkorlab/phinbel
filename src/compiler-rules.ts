@@ -1,6 +1,12 @@
 // Only the listed compiler modules are eligible for interpreted codegen.
 // Core verifies the package manifest and the on-disk path before inspecting JS.
 const compilers: [string, string, ...string[]][] = [
+  [
+    '@vue/server-renderer',
+    '3.5.48',
+    'dist/server-renderer.cjs.js',
+    'dist/server-renderer.cjs.prod.js',
+  ],
   ['jora', '1.0.0-beta.16', 'src/lang/compile.js', 'cjs/lang/compile.cjs'],
   ['eta', '3.5.0', 'dist/browser.umd.js'],
   [

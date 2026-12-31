@@ -18,6 +18,7 @@ import './server-entries.test.mjs';
 import './server-packages.test.mjs';
 import './metrics.test.mjs';
 import './template-packages.test.mjs';
+import './worker-rendering.test.mjs';
 import './worker-files.test.mjs';
 import './watch.test.mjs';
 import './level.test.mjs';

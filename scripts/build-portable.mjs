@@ -8,6 +8,7 @@ import { buildCanvas } from './build-canvas.mjs';
 import { buildCompilers } from './build-compilers.mjs';
 import { buildNapi } from './build-napi.mjs';
 import { buildRuntime } from './build-runtime.mjs';
+import { buildSass } from './build-sass.mjs';
 import { writeNotices } from './notices.mjs';
 
 const outdir = 'dist/adapters/portable';
@@ -119,10 +120,11 @@ const lzma = await portable('lzma', xz.href, (code) =>
 // implementation silently turns a Worker's binary keys into UTF-8 strings.
 const level = await portable('memory-level', 'memory-level', undefined, true);
 const down = await portable('memdown', 'memdown', undefined, true);
+const sass = await buildSass(outdir);
 const canvas = await buildCanvas(outdir, portable, edit);
 await buildNapi(outdir);
 await buildRuntime(outdir);
 await buildCompilers(outdir);
-await writeNotices(outdir + '/', password, database, lzma, canvas, level, down);
+await writeNotices(outdir + '/', password, database, lzma, canvas, level, down, sass);
 
 await import('./build-callbacks.mjs');
