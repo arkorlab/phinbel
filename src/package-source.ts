@@ -17,6 +17,69 @@ import { watchRules, watchSource } from './watch-source.js';
 type Row = [string, string | string[], string | string[], string, boolean?];
 const files: Row[] = [
   [
+    'exiftool-vendored',
+    '39.6.0',
+    'dist/ExifTool.js',
+    'Read image dimensions and embedded EXIF tags from bytes without spawning ExifTool. No metadata editing.',
+    true,
+  ],
+  [
+    'webp-converter',
+    '3.0.1',
+    ['dist/index.js', 'dist/index.cjs'],
+    'Encode static PNG/JPEG images to WebP and decode them through libwebp Wasm.',
+    true,
+  ],
+  [
+    '@jsquash/webp',
+    '1.5.0',
+    ['codec/enc/webp_enc.js', 'codec/dec/webp_dec.js', 'codec/enc/webp_enc_simd.js'],
+    'Keep the image-data shim inside the WebP binding without writing Worker globals.',
+    true,
+  ],
+  [
+    'gm',
+    '1.25.1',
+    'lib/command.js',
+    'Keep the GraphicsMagick builder and callbacks. Identify, resize, crop and encode PNG/JPEG, and rasterize PDFs with PDFium.',
+    true,
+  ],
+  [
+    'imagemagick',
+    '0.1.3',
+    'imagemagick.js',
+    'Run supported identify and convert operations with local image codecs and the Worker filesystem.',
+    true,
+  ],
+  [
+    'pdf-to-text',
+    '0.0.7',
+    'index.js',
+    'Extract plain UTF-8 text from PDF pages using PDFium without a pdftotext executable.',
+    true,
+  ],
+  [
+    'pdf-text-extract',
+    '1.5.0',
+    'index.js',
+    'Extract plain UTF-8 text from PDF pages using PDFium without a pdftotext executable.',
+    true,
+  ],
+  [
+    'node-poppler',
+    '11.0.0',
+    'src/index.js',
+    'Read local PDF text with PDFium. No Poppler binaries or external command support.',
+    true,
+  ],
+  [
+    'pdf-image',
+    '2.0.0',
+    'index.js',
+    'Use PDFium to rasterize local PDF pages to PNG or JPEG without starting ImageMagick.',
+    true,
+  ],
+  [
     'oxfmt',
     '0.85.0',
     'dist/index.js',
@@ -1054,6 +1117,75 @@ export function packageSource(
   const assets = packageAssets(file, entry, track);
   const bundled = '/bundle/node_modules/' + name + '/' + entry;
   switch (name) {
+    case 'exiftool-vendored':
+      return code.includes('exports.exiftool = new ExifTool();')
+        ? 'module.exports=require(' + adapterRequest(file, 'image/exif.js') + ');'
+        : code;
+    case 'webp-converter': {
+      if (!code.includes('function runWebp(tool, args)')) return code;
+      const binding = adapterRequest(file, 'image/webp.js');
+      return entry.endsWith('.cjs')
+        ? 'module.exports=require(' + binding + ');'
+        : 'export * from ' + binding + '; export {default} from ' + binding + ';';
+    }
+    case '@jsquash/webp':
+      return code
+        .replace(
+          /const isServiceWorker=globalThis\.ServiceWorkerGlobalScope[^;]*;[\s\S]*?(?=var moduleOverrides=Object\.assign)/,
+          'const LocalImageData=globalThis.ImageData??class ImageData{constructor(data,width,height){this.data=data;this.width=width;this.height=height}};',
+        )
+        .replace(
+          'Emval.toHandle(emval_get_global()[name])',
+          'Emval.toHandle(name==="ImageData"?LocalImageData:emval_get_global()[name])',
+        );
+    case 'gm': {
+      const start = code.indexOf('proto._spawn = function _spawn (args, bufferOutput, callback) {');
+      const end = code.indexOf('proto.args = function args ()', start);
+      if (start < 0 || end < 0) return code;
+      return (
+        code.slice(0, start).replace("var spawn = require('cross-spawn');", '') +
+        'proto._spawn = require(' +
+        adapterRequest(file, 'image/command.js') +
+        ').gm;\n' +
+        code.slice(end)
+      );
+    }
+    case 'imagemagick': {
+      const end = code.indexOf('function parseIdentify(input)');
+      return end < 0 || !code.includes('function exec2(file, args')
+        ? code
+        : 'var exec2 = require(' +
+            adapterRequest(file, 'image/command.js') +
+            ').imagemagick;\n' +
+            code.slice(end);
+    }
+    case 'pdf-to-text':
+      return code.includes('module.exports = new PDF();')
+        ? 'module.exports = require(' + adapterRequest(file, 'pdf/text.js') + ').pdf;'
+        : code;
+    case 'pdf-text-extract':
+      return code.includes('module.exports = pdfTextExtract')
+        ? 'module.exports = require(' + adapterRequest(file, 'pdf/text.js') + ').extract;'
+        : code;
+    case 'node-poppler':
+      return code.includes('module.exports.Poppler = Poppler;')
+        ? 'const {Poppler}=require(' +
+            adapterRequest(file, 'pdf/text.js') +
+            '); module.exports = {default:Poppler,Poppler};'
+        : code;
+    case 'pdf-image': {
+      const mark = 'exports.PDFImage = PDFImage;';
+      if (!code.includes(mark) || code.includes('const phinbelPDF=')) return code;
+      return code.replace(
+        mark,
+        () =>
+          'const phinbelPDF=require(' +
+          adapterRequest(file, 'pdf/render.js') +
+          ');\n' +
+          'Object.assign(PDFImage.prototype,{getInfo:phinbelPDF.getInfo,convertPage:phinbelPDF.convertPage,convertFile:phinbelPDF.convertFile});\n' +
+          mark,
+      );
+    }
     case 'oxfmt':
       return code.includes('export { defineConfig, format };')
         ? 'export {defineConfig,format} from ' + adapterRequest(file, 'format.js') + ';'

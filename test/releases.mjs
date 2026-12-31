@@ -21,6 +21,7 @@ import './template-packages.test.mjs';
 import './worker-rendering.test.mjs';
 import './tokenization.test.mjs';
 import './documents.test.mjs';
+import './pdf-operations.test.mjs';
 import './syntax.test.mjs';
 import './worker-files.test.mjs';
 import './watch.test.mjs';
