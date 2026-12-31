@@ -58,6 +58,8 @@ The root export still exposes `phinbel.vite()` and the other unplugin factories.
 
 Configure the bundler to include dependencies and the `workerd` export condition. The [integration tests](test/bundlers.test.mjs) include complete build options for each host. A package already marked external cannot be inspected through its imports.
 
+Use ES module output for native `node:` imports. With Rollup or Rolldown, use `output.format: 'es'`. For an IIFE that only needs portable APIs, set `nodeCompat: false` before bundling. Rollup and Rolldown select the output format after resolving imports. During automatic detection, esbuild and Vite can select portable adapters for known IIFE output. The webpack family also uses portable adapters on v1 Workers because they lack `process.getBuiltinModule`.
+
 ## Built-in rules
 
 Use `phinbel()` or `phinbel build` with the original imports. No configuration file, overrides or `phinbel add` step is needed. Phinbel can select a file **bundled** with the original package, switch to a compatible **package** installed with Phinbel, or use a shipped **adapter** to preserve the caller’s API. For example, the `@node-rs/crc32` adapter converts signed results from `crc-32` to unsigned checksums and accepts the previous checksum as a seed.
@@ -128,13 +130,15 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 - `sse4_crc32` runs in software. Versions 1–5 expose the incremental `CRC32` class and 6–7 provide `fromStream`. In 6–7, `calculate()` returns zero. Omit the seed or pass a number. An explicit `undefined` or `null` seed throws a `TypeError`.
 - AWS SDK and Smithy adapters preserve each version’s Base64 padding checks and string input support. The browser UTF-8 decoder strips a leading byte order mark (BOM). The Node.js decoder preserves it. The bundler’s browser mappings and export conditions select the decoder. For Smithy 4.3+, `toUint8Array` preserves the input byte array starting with `@smithy/core` 3.27.0. Strict versions reject malformed padding such as `YQ==Zg==` even when the package’s browser decoder accepts it. Pass bytes to versions without the string overload.
 - `nanoid` 0–2 keeps its callable CommonJS API, default lengths and URL alphabet. Through 5.1.7, `customRandom` preserves the selected entry’s batch size. For example, 10 digits from a 10-character alphabet request 24 bytes on the Node entry and 25 in the browser. Before 3.3 the generator size is fixed at creation. The invalid exports map in 3.1.14 prevents resolution, so that release is excluded. Each Web Crypto call is limited to 65,536 bytes.
-- Enable `nodejs_compat` to provide global `Buffer` for the three `fast-crc32c` packages, `bufferutil` 1–2, `utf-8-validate` 2–3 and `keccak`. `keccak` also needs Node built-ins used by `readable-stream` and `sse4_crc32` 6–7 needs `node:stream`. We test with compatibility date 2025-10-01. Set `nodeCompat: false` to report unmet requirements on other targets. Phinbel leaves Cloudflare settings unchanged.
+- Enable `nodejs_compat` to provide global `Buffer` for the three `fast-crc32c` packages, `bufferutil` 1–2, `utf-8-validate` 2–3 and `keccak`. `keccak` also needs Node built-ins used by `readable-stream` and `sse4_crc32` 6–7 needs `node:stream`. We test with compatibility date 2025-10-01. A v1-only Worker can import `node:stream` but has no global `Buffer`. See [Worker detection](#worker-detection).
 
 Phinbel flags `bcrypt`, `better-sqlite3` and `sharp` for application-specific review. Unknown packages pass through. Check the APIs your Worker uses on a real request.
 
 ### Older package entry points
 
 When a bundler cannot resolve the package root, Phinbel checks the importing package’s own copy and the exact published metadata. It can recover the malformed browser mapping in `bigint-buffer` 0.1.0, 0.1.2 and 0.1.3, the missing ESM file in `@aws-sdk/util-utf8-node`, `@aws-sdk/util-base64-node` and `@aws-sdk/util-buffer-from` 1.0.0-gamma.2–4, and the import-only entry for `require('node-liblzma')` in 2.0.0 and 2.0.3. This requires the matching registry rule. Exclusions, explicit overrides and successful host resolution keep their usual precedence. Audit mode leaves failed imports unresolved.
+
+With only the `workerd` condition, Vite SSR and Rollup may be unable to resolve `crypto-random-string@5.0.0`. Phinbel then uses that release’s own `browser.js` and preserves the asynchronous API. Other packages keep their original export conditions. When Phinbel recovers a verified entry, Rollup omits the matching `node-resolve` warning about `exports`. Unresolved imports and unrelated plugin warnings still reach your logger.
 
 The 1.0.0 releases of these three Smithy utilities contain `workspace:^` dependencies that can stop installation before Phinbel runs. Prefer 1.0.1 or later. If you need 1.0.0, the following scoped overrides work in `pnpm-workspace.yaml`.
 
@@ -183,7 +187,7 @@ export default {
 
 ### Temporary files, Blob text and Web Streams
 
-The filesystem adapters use the [Worker virtual filesystem](https://developers.cloudflare.com/workers/runtime-apis/nodejs/fs/). Use `nodejs_compat` with a compatibility date of `2025-09-15` or later, or enable the filesystem on an earlier Node-compatible Worker with `enable_nodejs_fs_module`. The CLI and esbuild with the `workerd` condition check the Wrangler date and filesystem flags, including `disable_nodejs_fs_module`. Phinbel leaves the Worker configuration and existing operations such as `glob` and `mkdtempDisposable` untouched.
+The filesystem adapters use the [Worker virtual filesystem](https://developers.cloudflare.com/workers/runtime-apis/nodejs/fs/). Use `nodejs_compat` with a compatibility date of `2025-09-15` or later, or enable the filesystem on an earlier Node-compatible Worker with `enable_nodejs_fs_module`. The CLI and esbuild with the `workerd` condition check the detected Worker date and filesystem flags, including `disable_nodejs_fs_module`. Phinbel leaves the Worker configuration and existing operations such as `glob` and `mkdtempDisposable` untouched.
 
 For example, write a file in `/tmp` and read it back one line at a time. Set `start: 0` to read from the beginning after writing. The response is `["one","two"]`.
 
@@ -237,9 +241,8 @@ The [experimental Node.js ZIP API](https://nodejs.org/docs/latest-v26.x/api/zlib
 
 #### Runtime selection
 
-- When native zlib is available, Phinbel keeps workerd's codecs, streams, Buffer and filesystem. It supplies missing ZIP and CRC-32C exports and iterator modules. Cloudflare Vite reports built-ins during builds. If it lists zlib but you explicitly disabled the codec with `no_nodejs_zlib`, set `nodeCompat: false`.
-- The CLI and esbuild builds with the `workerd` condition check for a single `wrangler.json`, `wrangler.jsonc` or `wrangler.toml` in the working directory. When the top level and every environment enable Node compatibility, Phinbel uses native Buffer, events and streams. It checks native zlib separately. This needs Node compatibility and a compatibility date of `2024-09-23` or later, or an earlier date with `nodejs_zlib`. From `2026-08-04`, workerd enables both Node compatibility modes by default. Phinbel respects their separate opt-outs and `no_nodejs_zlib`.
-- For other bundlers or ambiguous targets, set `nodeCompat: true` to select the native path. An explicit `nodeCompat` always wins. Phinbel leaves Cloudflare settings unchanged.
+- When native zlib is available, Phinbel keeps workerd's codecs, streams, Buffer and filesystem. It supplies missing ZIP and CRC-32C exports and iterator modules.
+- [Worker detection](#worker-detection) checks zlib separately. Native zlib needs Node compatibility and a compatibility date of `2024-09-23` or later, or an earlier date with `nodejs_zlib`. The `no_nodejs_zlib` flag selects the portable codec. From `2026-08-04` workerd enables both Node compatibility modes by default. Phinbel respects their separate opt-outs.
 - With `nodeCompat: false` or no indication of Node support, Worker builds use the portable implementation. Upwind targets Edge routes by default and preserves ordinary Node routes. Explicit externals, existing shims and project aliases take priority. Exclusions match exact spellings, for example `exclude: ['node:zlib', 'zlib']`.
 - Both implementations expose gzip, zlib-wrapped and raw DEFLATE, automatic `unzip`, Brotli and Zstandard through synchronous functions, callbacks and Transform streams. They include `crc32`, `crc32c`, `codes` and `constants`. Prefer named imports so bundlers can drop unused codecs.
 - Portable Brotli stops at the first stream. Zstandard decodes consecutive frames, including skippable frames. Use `info: true` to inspect `engine.bytesWritten` or `rejectGarbageAfterEnd: true` to reject trailing junk. `maxOutputLength` limits convenience methods. For streams, enforce a limit on the output you consume.
@@ -275,7 +278,7 @@ These rules run with the same `phinbel()` or CLI defaults. Phinbel changes only 
 | `node-liblzma`         | 0.4.1-rc4–5.2.0 | Keep the installed JS API and use a bundled XZ codec in place of the native or WebAssembly binding.                          |
 | `@upstash/qstash`      | 2.11.0–2.13.0   | Remove computed Node imports such as `import($("fs"))` in the local dev server code, including the shared ESM chunk.         |
 
-- `safe-buffer` and `safer-buffer` use the runtime’s `Buffer` when available and a local shim otherwise. The `safer-buffer` root omits `SlowBuffer`, `allocUnsafe` and `allocUnsafeSlow`. Direct `buffer` and `node:buffer` imports use the separate built-in rule.
+- `safe-buffer` and `safer-buffer` use the runtime’s `Buffer` when available and a local shim otherwise. The shim supports case-insensitive `base64url` input and unpadded output, preserves a UTF-8 BOM and replaces incomplete UTF-8 sequences like Node. The `safer-buffer` root omits `SlowBuffer`, `allocUnsafe` and `allocUnsafeSlow`. Direct `buffer` and `node:buffer` imports use the separate built-in rule.
 - `ulid`, `crypto-random-string` and `bcryptjs` work without `nodejs_compat`. To switch from `bcrypt` to `bcryptjs`, check the APIs your application uses and set an explicit `overrides` entry.
 - **SSH** needs `nodejs_compat`. The same changes apply when `node-ssh` loads `ssh2`. For `ssh2` 1.0.0–2.0.0, Phinbel adapts the private zlib binding that handles compressed packets. The local Worker test opens SFTP sessions with both `zlib` and delayed `zlib@openssh.com` compression over in-memory streams. The server uses `node:timers` to refresh its keepalive interval after authentication. Worker TCP and crypto support still determine which connections work. Windows agent executables cannot run in a Worker.
 - **XZ** supports XZ/LZMA2 buffers, callbacks and streams. The Node entry requires `nodejs_compat` for `Buffer` and Node streams. From 3.0.0, browser, `/inline` and `/wasm` entries support promises and Web Streams without that flag. Browser sync methods still throw. The codec collects the input in memory and emits output on completion. Use it for bounded inputs. A decoder `memlimit` caps both the dictionary and output size. Native threading, custom filter chains, raw WASM pointers and custom WASM loaders are unavailable.
@@ -335,7 +338,40 @@ pnpm exec phinbel build src/worker.ts -o dist/worker.mjs --strict
 - `build` uses esbuild to write an ES module. It leaves Worker APIs and explicit `node:` imports outside the enabled built-in rules for the runtime. For bare built-in names such as `events`, it first checks installed shims and browser mappings. It does not deploy, inject Wrangler polyfills or change your compatibility flags.
 - Both accept `--config path/to/file.ts`, `--json` and `--strict`. The flag `--strict` takes precedence over the configured mode for both commands. Exit codes are 0 for success, 1 for a failed check, build or installation and 2 for invalid arguments or configuration.
 
-Set `nodeCompat: false` for a Worker without Node.js compatibility. The CLI rejects static ES imports of unavailable Node built-ins. A CommonJS `require()` or dynamic `import()` fails only when called, so a dependency can catch the error and load a JavaScript fallback. An unconditional call still fails at runtime.
+If Phinbel cannot detect that the Worker lacks Node.js compatibility, set `nodeCompat: false`. The CLI rejects static ES imports of unavailable Node built-ins. A CommonJS `require()` or dynamic `import()` fails only when called, so a dependency can catch the error and load a JavaScript fallback. An unconditional call still fails at runtime.
+
+### Worker detection
+
+If you omit `nodeCompat`, the CLI checks the project directory in this order. It never searches parent directories or runs Cloudflare configuration or scripts for detection.
+
+1. One `wrangler.json`, `wrangler.jsonc` or `wrangler.toml`. Only features available at the top level and in every named environment are used.
+2. Statically readable `worker.compatibilityDate` and `worker.compatibilityFlags` in `cloudflare.config.ts`, including configurations using `defineConfig` and `defineWorker`.
+3. Direct commands in `package.json` scripts, such as `wrangler deploy --compatibility-date 2025-10-01 --compatibility-flags nodejs_compat`.
+4. The workerd header in `worker-configuration.d.ts` or `.cloudflare/types/index.d.ts`. Regenerate types after changing dates or flags.
+
+For example, this `cloudflare.config.ts` supplies both settings without a Wrangler file or a separate Phinbel option.
+
+```ts
+// cloudflare.config.ts
+import { defineConfig } from 'cf/config';
+
+import * as entrypoint from './src/worker.ts' with { type: 'cf-worker' };
+
+export default defineConfig({
+  worker: {
+    name: 'example',
+    entrypoint,
+    compatibilityDate: '2025-10-01',
+    compatibilityFlags: ['nodejs_compat'],
+  },
+});
+```
+
+You can also export a named `defineWorker(...)` and reference it as `worker`. Simple factories with a single return work when the date and flags are constant. The CLI leaves flags computed from the current mode undecided.
+
+Vite, esbuild, webpack, Rspack and Rsbuild use detection with the `workerd` condition. Cloudflare Vite prefers `cloudflare.config.ts` and checks each environment’s built-ins. Phinbel uses portable zlib for auxiliary Workers and when the entry Worker’s codec support is uncertain. Rollup and Rolldown use `root` or the working directory.
+
+Dynamic or ambiguous configuration prevents fallback to stale types. If the target remains unknown and a dependency needs global `Buffer` or Node built-ins, the CLI warns even in `--strict` mode and does not fail on that uncertainty alone. To specify the target, set `{"nodeCompat":false}` for a plain Worker or `{"nodeCompat":true}` for a compatible Worker in `phinbel.json`. An explicit value always wins. Phinbel leaves Cloudflare settings unchanged.
 
 ### Add replacement dependencies
 

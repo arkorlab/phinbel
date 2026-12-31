@@ -5,6 +5,7 @@ import zlib from 'node:zlib';
 import { build } from 'esbuild';
 
 import { writeNotices } from './notices.mjs';
+import { workerBuffer } from './worker-buffer.mjs';
 
 // Snapshot Node's public numeric tables at pack time. No node: imports or
 // runtime lookup in Workers. CommonJS also exposes non-enumerable constants.
@@ -35,6 +36,7 @@ const { metafile } = await build({
   outfile: dir + 'stream.js',
   bundle: true,
   metafile: true,
+  plugins: [workerBuffer],
   alias: { buffer: 'phinbel-buffer' },
   platform: 'browser',
   format: 'esm',

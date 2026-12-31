@@ -5,12 +5,13 @@ import { createUnplugin } from 'unplugin';
 import { loadOptions, type PluginOptions } from './config.js';
 import { createResolver } from './core.js';
 import { browserDisabled, browserProbe } from './esbuild-browser.js';
+import { rollupExports } from './rollup-exports.js';
 import { applyRspack } from './rspack.js';
 import { runtimeSources } from './rules.js';
 import { nativeBinding } from './runtime-bindings.js';
 import { sourceFilter } from './source-rules.js';
-import { webpackHooks } from './webpack.js';
-import { provides as workerProvides, wranglerTarget } from './wrangler.js';
+import { compilerRuntime, webpackHooks } from './webpack.js';
+import { workerTarget, type WorkerTarget } from './wrangler.js';
 
 export { createResolver, validateOptions, type Finding, type Options } from './core.js';
 export { sourceRules } from './rules.js';
@@ -28,6 +29,11 @@ export {
 interface RollupContext {
   environment?: {
     config: {
+      build?: {
+        outDir?: string;
+        rollupOptions?: { output?: Output | Output[] };
+        rolldownOptions?: { output?: Output | Output[] };
+      };
       resolve: {
         conditions?: string[];
         alias?: { find: string | RegExp }[];
@@ -49,6 +55,22 @@ interface RollupContext {
   } | null>;
 }
 
+type Output = { format?: string };
+type ViteConfig = NonNullable<RollupContext['environment']>['config'];
+type ViteResolve = ViteConfig['resolve'];
+function cloudflareEnvironment(resolve: ViteResolve) {
+  return (
+    resolve.conditions?.includes('workerd') &&
+    resolve.builtins?.some((id) => typeof id === 'string' && id.startsWith('cloudflare:'))
+  );
+}
+
+function provides(resolve: ViteResolve, id: string) {
+  return !!resolve.builtins?.some((name) =>
+    typeof name === 'string' ? name === id : name.test(id),
+  );
+}
+
 const rollupProbe = Symbol('phinbel');
 interface ResolveEdge {
   kind?: string;
@@ -67,7 +89,13 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
   if (meta.framework === 'rspack' || meta.framework === 'rsbuild') {
     const apply = (compiler: import('@rspack/core').Compiler) => {
       const options = loadOptions(inline, compiler.context);
-      applyRspack(compiler, createResolver(options), options);
+      const runtime = compilerRuntime(options, compiler);
+      const { target } = runtime;
+      applyRspack(
+        compiler,
+        createResolver(options, runtime),
+        target ? { ...options, nodeCompat: target.globalBuffer } : options,
+      );
     };
     return {
       name,
@@ -88,15 +116,53 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
       name,
       esbuild: {
         setup(build) {
-          const { absWorkingDir = process.cwd(), conditions } = build.initialOptions;
+          const {
+            absWorkingDir = process.cwd(),
+            conditions,
+            format,
+            platform,
+          } = build.initialOptions;
           const options = loadOptions(inline, absWorkingDir);
-          const resolver = createResolver(options);
-          // The CLI sets the workerd condition. A local Wrangler config can
-          // provide Node built-ins while independently disabling fs or zlib.
-          const worker =
-            options.nodeCompat === undefined && conditions?.includes('workerd')
-              ? wranglerTarget(absWorkingDir)
-              : undefined;
+          const infer = options.nodeCompat === undefined && conditions?.includes('workerd');
+          // A browser bundle defaults to IIFE. It cannot import node: URLs.
+          const iife = format === 'iife' || (!format && (!platform || platform === 'browser'));
+          const unverified = new Set<string>();
+          let target: WorkerTarget | undefined;
+          let resolver: ReturnType<typeof createResolver>;
+          build.onStart(() => {
+            unverified.clear();
+            target = infer ? workerTarget(absWorkingDir) : undefined;
+            resolver = createResolver(options, {
+              target,
+              allowNative: target ? !iife : undefined,
+              unverified:
+                infer && !target
+                  ? (source, requirement) => unverified.add(source + ' requires ' + requirement)
+                  : undefined,
+            });
+          });
+          if (infer)
+            build.onEnd(({ errors, metafile }) => {
+              if (errors.length || target) return;
+              // Check the output after tree-shaking. An installed shim, a
+              // browser mapping or a removed import needs no runtime module.
+              for (const output of Object.values(metafile?.outputs ?? {})) {
+                for (const edge of output.imports) {
+                  if (edge.external && edge.path.startsWith('node:'))
+                    unverified.add('The bundle imports ' + edge.path);
+                }
+              }
+              if (!unverified.size) return;
+              return {
+                warnings: [
+                  {
+                    text:
+                      [...unverified].sort().join('. ') +
+                      '. Could not verify Worker compatibility. Set nodeCompat to true or false to match the runtime.',
+                  },
+                ],
+              };
+            });
           build.onLoad({ filter: sourceFilter, namespace: 'file' }, ({ path, suffix }) => {
             if (suffix) return;
             const files = new Set<string>();
@@ -141,7 +207,6 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
                 original.errors.length ? null : original.path,
                 kind,
                 { fileDependencies: inputs, missingDependencies: inputs },
-                workerProvides(worker, runtimeSources.get(args.path)?.host),
               );
             } catch (error) {
               // Keep watching missing candidates even when no override resolves yet.
@@ -167,15 +232,69 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
 
   // Vite supplies its final root after plugin creation. Other Rollup-style
   // hosts use the working directory unless a config file is selected.
+  const exportsProbe = meta.framework === 'rollup' ? rollupExports() : undefined;
   let root: string | undefined;
   let state: ReturnType<typeof initialize> | undefined;
   function initialize() {
     const options = loadOptions(inline, root);
-    return { options, resolver: createResolver(options) };
+    const configured =
+      options.nodeCompat === undefined
+        ? workerTarget(
+            root ?? options.root ?? process.cwd(),
+            meta.framework === 'vite' ? 'cloudflare' : 'wrangler',
+          )
+        : undefined;
+    const make = (target?: WorkerTarget, allowNative?: boolean) => ({
+      options,
+      target,
+      resolver: createResolver(options, { target, allowNative }),
+    });
+    const defaults = make(meta.framework === 'vite' ? undefined : configured);
+    // Cloudflare Vite can build several Workers with different flags in a
+    // single invocation. Do not share a target across those environments.
+    const environments = new WeakMap<ViteConfig, ReturnType<typeof make>>();
+    function select(config?: ViteConfig) {
+      if (!config?.resolve.conditions?.includes('workerd') || options.nodeCompat !== undefined)
+        return defaults;
+      const cached = environments.get(config);
+      if (cached) return cached;
+      const vite = config.resolve;
+      // Cloudflare's Build Output layout identifies the entry Worker even
+      // when its Vite environment was renamed. Auxiliary Workers can have
+      // different flags, and Vite lists zlib even with no_nodejs_zlib.
+      const worker = config.build?.outDir
+        ?.replaceAll('\\', '/')
+        .match(/(?:^|\/)workers\/([^/]+)\/bundle(?:\/|$)/)?.[1];
+      const target = cloudflareEnvironment(vite)
+        ? {
+            nodeCompat: provides(vite, 'node:stream'),
+            globalBuffer: provides(vite, 'node:buffer'),
+            fs:
+              provides(vite, 'node:fs') &&
+              ((!!worker && worker !== 'default') || configured?.fs !== false),
+            zlib:
+              (!worker || worker === 'default') &&
+              provides(vite, 'node:zlib') &&
+              configured?.zlib === true,
+          }
+        : configured;
+      const output = (config.build?.rolldownOptions ?? config.build?.rollupOptions)?.output;
+      const globals = [output].flat().some((o) => o?.format === 'iife' || o?.format === 'umd');
+      const current = make(target, target ? !globals : undefined);
+      environments.set(config, current);
+      return current;
+    }
+    return { options, select };
+  }
+  function forHost(host: RollupContext) {
+    return (state ??= initialize()).select(
+      meta.framework === 'vite' ? host.environment?.config : undefined,
+    );
   }
   return {
     name,
     enforce: 'pre',
+    rollup: exportsProbe?.hooks,
     vite: {
       apply: 'build',
       configResolved(config) {
@@ -193,7 +312,7 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
       return sourceFilter.test(id);
     },
     transform(code, id) {
-      const { resolver } = (state ??= initialize());
+      const { resolver } = forHost(this as unknown as RollupContext);
       const files = new Set<string>();
       const result = resolver.transform(id, code, { fileDependencies: files });
       for (const file of files) this.addWatchFile(file);
@@ -204,7 +323,7 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
       // hook. Run in that phase too so we can supplement native modules.
       ...(meta.framework === 'vite' ? { order: 'pre' as const } : {}),
       async handler(source, importer, context) {
-        const { resolver, options: settings } = (state ??= initialize());
+        const { resolver, options: settings, target } = forHost(this as unknown as RollupContext);
         if (!importer) return;
         if (nativeBinding(source, importer)) return { id: source, external: true };
         const host = this as unknown as RollupContext;
@@ -243,42 +362,66 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
           )
         )
           return;
-        const workerd = vite?.conditions?.includes('workerd');
-        const provides = (id: string) =>
-          vite?.builtins?.some((name) => (typeof name === 'string' ? name === id : name.test(id)));
-        const portable = workerd && !provides(source);
+        const workerd = vite && vite.conditions?.includes('workerd');
+        const portable = workerd && !provides(vite, source);
         const native =
           settings.nodeCompat ??
-          (workerd ? !!provides(runtimeSources.get(source)!.host) : undefined);
+          (workerd && !target ? provides(vite, runtimeSources.get(source)!.host) : undefined);
         // Cloudflare Vite registers a warning and externalizes the import even
         // on a probe when Node support is off. Its environment already lists the
         // built-ins workerd will provide. Respect native iterator modules if
         // a future version exposes them directly.
-        if (
-          workerd &&
-          vite?.builtins?.some((id) => typeof id === 'string' && id.startsWith('cloudflare:'))
-        ) {
-          if (native && source.endsWith('/iter') && provides(source)) return;
+        if (vite && cloudflareEnvironment(vite)) {
+          if ((native ?? target?.nodeCompat) && source.endsWith('/iter') && provides(vite, source))
+            return;
           return resolver.resolve(source, importer, null, kind, undefined, native);
         }
         const probe = { source, importer, handled: false };
         const options = { ...context, skipSelf: true };
-        let original;
-        try {
-          original = await host.resolve(
+        const resolveOriginal = () =>
+          host.resolve(
             source,
             importer,
             meta.framework === 'rollup' && !kind
               ? { ...options, custom: { ...edge.custom, [rollupProbe]: probe } }
               : options,
           );
+        const conditionalRoot =
+          (source === 'node-liblzma' && kind === 'require') || source === 'crypto-random-string';
+        // These rules transform the selected file. If there is no verified
+        // fallback, leave Rollup to resolve it once, with normal diagnostics.
+        if (
+          exportsProbe &&
+          conditionalRoot &&
+          !settings.overrides?.[source] &&
+          !(
+            settings.registry &&
+            (settings.registry.rules?.some((r) => r.name === source) ||
+              settings.registry.unsupported?.[source])
+          )
+        ) {
+          const files = new Set<string>();
+          const entry = resolver.resolve(source, importer, null, kind, { fileDependencies: files });
+          if (!entry) return;
+          const selected = await exportsProbe.resolve(
+            source,
+            importer,
+            entry,
+            files,
+            resolveOriginal,
+          );
+          if (selected === entry) for (const file of files) this.addWatchFile(file);
+          return selected;
+        }
+        let original;
+        try {
+          original = await resolveOriginal();
         } catch (error) {
-          // Vite throws instead of returning null for an import-only root.
+          // Vite throws instead of returning null for unmatched export conditions.
           // Leave other host errors, and releases we don't recognize, intact.
           if (
             meta.framework === 'vite' &&
-            source === 'node-liblzma' &&
-            kind === 'require' &&
+            conditionalRoot &&
             error instanceof Error &&
             error.message.includes('rolldown:vite-resolve') &&
             error.message.includes('"." is not exported under the conditions')
@@ -309,7 +452,7 @@ export const phinbel = createUnplugin<PluginOptions | undefined, false>((inline 
           // plugin returning an external module.
           if (!vite || original.moduleSideEffects === true) return;
           if (original.resolvedBy && original.resolvedBy !== 'rollup') return;
-          if (settings.nodeCompat !== undefined || portable || native)
+          if (settings.nodeCompat !== undefined || target || portable || native)
             return resolver.resolve(source, importer, null, kind, undefined, native);
           return;
         }

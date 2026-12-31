@@ -1,4 +1,4 @@
-import shim = require('phinbel-buffer');
+import shim = require('./buffer-shim.cjs');
 
 import Bytes = require('./buffer.cjs');
 
