@@ -24,6 +24,9 @@ generated files. In particular, see these files under dist/adapters:
   portable/OXC-NOTICES.txt         Oxc runtime helpers
   portable/SYNTAX-LICENSES.txt     Tree-sitter grammars, runtime and ast-grep
 
+The CanvasKit Wasm module has a smaller initial memory declaration (8 MiB).
+Its JavaScript loader initializes a precompiled CPU backend synchronously.
+
 Additional modules can be linked into a Worker from installed dependencies.
 The Phinbel license does not replace their terms. In particular, the media
 adapter uses @ffmpeg/core 0.12.10 (GPL-2.0-or-later) and the 7-Zip adapter

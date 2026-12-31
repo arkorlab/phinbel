@@ -16,6 +16,31 @@ async function check(t, source, patterns = []) {
   assert.deepEqual(result, { status: 200, body: 'ok' });
 }
 
+test('CanvasKit starts at 8 MiB and grows its heap for a larger CPU surface', async (t) => {
+  await check(
+    t,
+    `
+    import assert from 'node:assert/strict';
+    import initialize from '../../dist/adapters/portable/canvas.cjs';
+    import wasmModule from '../../dist/adapters/portable/canvas.wasm';
+    const kit=initialize({wasmModule});
+    export default {fetch(){
+      const initial=kit.HEAPU8.byteLength;
+      assert.equal(initial,8*1024*1024);
+      const canvas=kit.MakeCanvas(1536,1536);
+      try {
+        const ctx=canvas.getContext('2d');
+        ctx.fillStyle='#ffaa00';
+        ctx.fillRect(1531,1531,5,5);
+        assert.deepEqual([...ctx.getImageData(1532,1532,1,1).data],[255,170,0,255]);
+        assert.ok(kit.HEAPU8.byteLength>initial);
+        return new Response('ok');
+      } finally { canvas.dispose(); }
+    }}`,
+    [/^canvas-.*\.wasm$/],
+  );
+});
+
 test('Canvas packages draw, resize and exchange real PNG and JPEG images in a Worker', async (t) => {
   await check(
     t,
