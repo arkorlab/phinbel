@@ -31,7 +31,7 @@ export function workerWasm(build: PluginBuild) {
   }));
 }
 
-function asset(binary: Buffer) {
+export function asset(binary: Buffer) {
   if (!binary.subarray(0, 8).equals(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0])))
     throw new Error('Invalid embedded Wasm header');
   return 'import phinbelWasm from "' + prefix + binary.toString('base64') + '";\n';

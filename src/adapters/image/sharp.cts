@@ -1,11 +1,10 @@
 import pixels = require('./pixels.cjs');
-import Bytes = require('../buffer.cjs');
 
 type Image = ReturnType<typeof pixels.create>;
 type Create = Parameters<typeof pixels.create>[0];
 type Resize = Parameters<typeof pixels.resize>[1];
 type Raw = Parameters<typeof pixels.decode>[1];
-type Input = Uint8Array | ArrayBuffer | { create: Create };
+type Input = string | Uint8Array | ArrayBuffer | { create: Create };
 type Format = 'png' | 'jpeg' | 'raw';
 type Operation = (image: Image) => Image;
 type Options = { raw?: Raw };
@@ -25,6 +24,7 @@ class Pipeline {
   #steps: Operation[] = [];
   #output?: Format;
   #quality = 80;
+  #compression = 6;
   #input: Input;
   #options: Options;
   constructor(input: Input, options: Options = {}) {
@@ -33,11 +33,19 @@ class Pipeline {
     if (input instanceof ArrayBuffer || input instanceof Uint8Array) {
       this.#source = () =>
         pixels.decode(input instanceof ArrayBuffer ? new Uint8Array(input) : input, options.raw);
+    } else if (typeof input === 'string') {
+      this.#source = () => {
+        const fs = globalThis.process?.getBuiltinModule?.('node:fs');
+        if (!fs) throw new Error('Reading an image file needs the Worker filesystem.');
+        if (fs.statSync(input).size > 32 * 1024 * 1024)
+          throw new RangeError('Input file exceeds the Worker image limit');
+        return pixels.decode(fs.readFileSync(input), options.raw);
+      };
     } else if (input && typeof input === 'object' && 'create' in input) {
       this.#source = () => ({ ...pixels.create(input.create), format: 'raw' as const });
     } else
       throw new TypeError(
-        'Worker image input must be PNG/JPEG bytes, raw pixels or create options',
+        'Worker image input must be a local path, PNG/JPEG bytes, raw pixels or create options',
       );
   }
   clone() {
@@ -45,6 +53,7 @@ class Pipeline {
     copy.#steps = this.#steps.slice();
     copy.#output = this.#output;
     copy.#quality = this.#quality;
+    copy.#compression = this.#compression;
     return copy;
   }
   metadata(callback?: (err: unknown, data?: object) => void) {
@@ -103,11 +112,16 @@ class Pipeline {
   greyscale(enabled = true) {
     return this.grayscale(enabled);
   }
-  png() {
+  png({ compressionLevel = 6, ...other }: { compressionLevel?: number } = {}) {
+    if (Object.keys(other).length) throw new TypeError('Unsupported Worker PNG option');
+    if (!Number.isInteger(compressionLevel) || compressionLevel < 0 || compressionLevel > 9)
+      throw new RangeError('Expected compressionLevel from 0 to 9');
+    this.#compression = compressionLevel;
     this.#output = 'png';
     return this;
   }
-  jpeg({ quality = 80 } = {}) {
+  jpeg({ quality = 80, ...other } = {}) {
+    if (Object.keys(other).length) throw new TypeError('Unsupported Worker JPEG option');
     if (!Number.isInteger(quality) || quality < 1 || quality > 100)
       throw new RangeError('Expected quality from 1 to 100');
     this.#quality = quality;
@@ -118,10 +132,10 @@ class Pipeline {
     this.#output = 'raw';
     return this;
   }
-  toFormat(format: string, options?: { quality?: number }) {
+  toFormat(format: string, options?: { quality?: number; compressionLevel?: number }) {
     switch (format) {
       case 'png':
-        return this.png();
+        return this.png(options);
       case 'jpeg':
       case 'jpg':
         return this.jpeg(options);
@@ -137,7 +151,7 @@ class Pipeline {
       const source = this.#source();
       const image = this.#steps.reduce((input, step) => step(input), source as Image);
       const format = this.#output ?? (source.format === 'raw' ? 'png' : source.format);
-      const data = pixels.encode(image, format, this.#quality);
+      const data = pixels.encode(image, format, this.#quality, this.#compression);
       const info = {
         format,
         width: image.width,

@@ -1,8 +1,380 @@
-import { packageAssets } from './package-assets.js';
+import { standardFonts, svgFonts } from './document-source.js';
+import { moduleRules, moduleSource } from './modules-source.js';
+import { napiRules, napiSource } from './napi-source.js';
+import { optionalRules, optionalSource } from './optional-source.js';
+import { adapterRequest, packageAssets } from './package-assets.js';
+import { pdfReader, pdfWorker, pdfFiles } from './pdf-source.js';
 import { wasmRules, wasmSource } from './wasm-source.js';
 
 type Row = [string, string | string[], string | string[], string, boolean?];
 const files: Row[] = [
+  [
+    '@node-rs/jieba',
+    '2.0.4',
+    ['browser.js', 'index.js', 'dict.js'],
+    'Use a compact index of the installed Jieba dictionaries for tokenization and keyword extraction.',
+    true,
+  ],
+  [
+    'nodejieba',
+    '3.5.8',
+    'index.js',
+    'Use CppJieba dictionary data with the in-process word segmenter.',
+    true,
+  ],
+  [
+    'vite',
+    '8.4.6',
+    'dist/node/chunks/node.js',
+    'Use the Worker’s case-sensitive filesystem without probing the development client on disk.',
+    true,
+  ],
+  [
+    'vite-node',
+    '6.0.0',
+    'dist/client.mjs',
+    'Run trusted Vite SSR modules without node:vm. Only use trusted source.',
+    true,
+  ],
+  [
+    'rolldown',
+    '1.6.0',
+    ['dist/shared/binding-C8KwUxBc.mjs', 'dist/shared/parse-KlP_IyXh.mjs'],
+    'Run parsing and transformation utilities on the single-threaded Oxc bindings. Native builds and watchers remain unavailable.',
+    true,
+  ],
+  [
+    '@tailwindcss/oxide',
+    '4.3.5',
+    'index.js',
+    'Extract candidates with single-threaded Oxide and scan the Worker filesystem.',
+    true,
+  ],
+  [
+    '@tailwindcss/node',
+    '4.3.5',
+    ['dist/index.mjs', 'dist/index.js'],
+    'Compile Tailwind utilities without registering a Node.js module cache hook.',
+    true,
+  ],
+  [
+    'lightningcss',
+    '1.33.0',
+    'node/index.js',
+    'Use the matching CSS parser and optimizer compiled to WebAssembly.',
+    true,
+  ],
+  [
+    'rollup',
+    '5.2.1',
+    'dist/native.js',
+    'Use Rollup’s matching WebAssembly parser with its published AST decoder.',
+    true,
+  ],
+  [
+    '@swc/core',
+    '1.16.32',
+    'index.js',
+    'Use the compiler’s official WebAssembly fallback without probing platform binaries.',
+    true,
+  ],
+  [
+    're2',
+    '1.28.0',
+    're2.js',
+    'Run Unicode string matches with the WebAssembly build of the RE2 engine.',
+    true,
+  ],
+  [
+    'tiktoken-node',
+    '0.0.7',
+    ['index.mjs', 'index.cjs'],
+    'Use the WebAssembly BPE tokenizer with the Node string and number-array interfaces.',
+    true,
+  ],
+  [
+    '@css-inline/css-inline',
+    '1.0.3',
+    'index.js',
+    'Use the matched WebAssembly inliner for embedded CSS. External stylesheets need separate loading.',
+  ],
+  [
+    'pdfjs-dist',
+    ['6.4.299', '6.5.438'],
+    'legacy/build/pdf.mjs',
+    'Load the matching PDF.js handler, font data and CMaps in the Worker.',
+    true,
+  ],
+  [
+    'pdfjs-dist',
+    ['5.4.296', '6.4.299', '6.5.438'],
+    'legacy/build/pdf.worker.mjs',
+    'Use the precompiled image and color decoders with the PDF.js handler.',
+    true,
+  ],
+  [
+    'pdf-parse',
+    '2.4.5',
+    'dist/pdf-parse/web/pdf-parse.es.js',
+    'Resolve the installed PDF.js handler and raster canvas without browser globals.',
+    true,
+  ],
+  [
+    'pdf-to-img',
+    '7.0.2',
+    'dist/index.js',
+    'Use the bundled PDF.js asset location in the Worker filesystem.',
+    true,
+  ],
+  [
+    'pdf-to-png-converter',
+    '4.3.0',
+    'out/pdfjsLoader.js',
+    'Use the bundled PDF.js asset location and its compiled decoders.',
+    true,
+  ],
+  [
+    'pdf-parse-new',
+    '2.1.0',
+    'index.js',
+    'Defer filesystem lookup of the optional Markdown renderer until it is requested.',
+    true,
+  ],
+  [
+    '@jimp/plugin-print',
+    '0.16.13',
+    'dist/index.js',
+    'Resolve optional bitmap font files from DIRNAME or the Worker filesystem.',
+    true,
+  ],
+  [
+    '@resvg/resvg-js',
+    '2.6.2',
+    'index.js',
+    'Render SVGs with the corresponding resvg WebAssembly implementation.',
+    true,
+  ],
+  [
+    '@napi-rs/canvas',
+    ['0.1.80', '1.0.13', '1.2.1'],
+    'index.js',
+    'Use the Skia CPU surface for 2D drawing and raster export.',
+    true,
+  ],
+  [
+    'canvas',
+    '3.2.5',
+    ['index.js', 'browser.js'],
+    'Use Skia for Worker Canvas 2D rendering and PNG/JPEG export.',
+    true,
+  ],
+  [
+    'skia-canvas',
+    '4.0.2',
+    ['lib/index.js', 'lib/browser.js'],
+    'Use Skia compiled for WebAssembly for raster canvases.',
+    true,
+  ],
+  [
+    '@canvas/image',
+    '2.0.0',
+    'browser.js',
+    'Decode and read pixels with the Skia image codec without DOM globals.',
+    true,
+  ],
+  [
+    'speedometer',
+    '0.1.4',
+    'index.js',
+    'Measure elapsed time without starting a timer during Worker initialization.',
+  ],
+  [
+    'prismjs',
+    '1.30.0',
+    'components/index.js',
+    'Statically bundle the published language modules with the Prism loader.',
+    true,
+  ],
+  [
+    'stylelint-config-standard',
+    '41.1.0',
+    'index.js',
+    'Use the published recommended rules without a runtime config path.',
+  ],
+  [
+    'postcss-url',
+    '10.1.4',
+    'src/lib/decl-processor.js',
+    'Make the four published URL processors available as static dependencies.',
+    true,
+  ],
+  [
+    'pdfkit',
+    '0.18.0',
+    'js/pdfkit.js',
+    'Bundle the published standard font metrics and ICC profile.',
+    true,
+  ],
+  [
+    'pdfkit',
+    '0.21.0',
+    'js/pdfkit.browser.mjs',
+    'Register the standard PDF fonts with the browser PDF writer.',
+  ],
+  [
+    'pdfmake',
+    '0.3.16',
+    'build/pdfmake.js',
+    'Register the standard fonts from the installed PDFKit dependency.',
+  ],
+  [
+    'js-md5',
+    '0.8.3',
+    'src/md5.js',
+    'Use explicit Node.js built-ins to avoid empty browser shims.',
+    true,
+  ],
+  [
+    'svgdom',
+    '0.1.33',
+    ['src/utils/textUtils.js', 'src/config.js'],
+    'Open fonts from the Worker filesystem or from the packaged Open Sans data.',
+    true,
+  ],
+  [
+    '@graphql-tools/load-files',
+    '8.0.11',
+    'esm/matchFiles.js',
+    'Resolve absolute Worker file globs against their filesystem root.',
+    true,
+  ],
+  [
+    'fs-extra',
+    '11.4.1',
+    'lib/remove/index.js',
+    'Respect force semantics on missing Worker files.',
+    true,
+  ],
+  [
+    'compressing',
+    '2.1.6',
+    'lib/utils.js',
+    'Open extraction files with the original numeric flags before creating a write stream.',
+    true,
+  ],
+  [
+    'queue-async',
+    '1.0.7',
+    'queue.js',
+    'Rename the local callback that conflicts with the await keyword.',
+  ],
+  [
+    '@eslint/eslintrc',
+    '3.3.7',
+    'dist/eslintrc.cjs',
+    'Resolve the configuration loader from its bundled file location.',
+    true,
+  ],
+  [
+    'webpack',
+    '5.114.5',
+    [
+      'lib/errors/ErrorHelpers.js',
+      'lib/config/defaults.js',
+      'lib/devtool/SourceMapDevToolPlugin.js',
+      'lib/html/HtmlModulesPlugin.js',
+    ],
+    'Locate the webpack stack frame filter in the Worker bundle.',
+    true,
+  ],
+  [
+    '@mapbox/node-pre-gyp',
+    '2.0.3',
+    'lib/node-pre-gyp.js',
+    'Keep CLI module lookup scoped to the published JavaScript commands.',
+    true,
+  ],
+  [
+    '@babel/eslint-parser',
+    '8.1.8',
+    'lib/index.js',
+    'Import the bundled Babel parser without runtime require.resolve.',
+    true,
+  ],
+  [
+    'bookshelf',
+    '1.2.0',
+    'lib/bookshelf.js',
+    'Recognize a bundled Knex instance by its callable query builder and client.',
+    true,
+  ],
+  [
+    '@hono/node-server',
+    '2.2.0',
+    ['dist/index.mjs', 'dist/index.cjs'],
+    'Use native Worker Request and Response globals unless replacement is explicitly enabled.',
+    true,
+  ],
+  [
+    '@opentelemetry/context-async-hooks',
+    '3.2.0',
+    ['dist/AsyncLocalStorageContextManager.mjs', 'dist/AsyncLocalStorageContextManager.cjs'],
+    'Detach old async contexts by replacing the manager’s storage on disable.',
+    true,
+  ],
+  [
+    'light-my-request',
+    '7.0.3',
+    'lib/response.js',
+    'Subclass the Worker HTTP ServerResponse using a class constructor.',
+    true,
+  ],
+  [
+    'superagent',
+    '10.4.2',
+    'lib/node/index.js',
+    'Dispatch SuperTest requests to the local workerd HTTP server without loopback TCP.',
+    true,
+  ],
+  [
+    'eslint-module-utils',
+    '2.14.0',
+    'resolve.js',
+    'Use the Worker filesystem’s case-sensitive path semantics.',
+    true,
+  ],
+  [
+    'sequelize',
+    '6.37.8',
+    'lib/dialects/postgres/hstore.js',
+    'Load the PostgreSQL HSTORE peer only when serializing or parsing HSTORE.',
+    true,
+  ],
+  [
+    'mammoth',
+    '1.13.1',
+    'browser/unzip.js',
+    'Accept Buffer and ArrayBuffer data in the published document reader.',
+  ],
+  [
+    'wavefile',
+    '11.0.0',
+    'index.js',
+    'Provide the default WaveFile namespace also available from the CommonJS entry.',
+  ],
+  [
+    'dustjs-linkedin',
+    ['2.7.5', '3.0.1'],
+    'lib/dust.js',
+    'Load the published parser and interpret compiled Dust templates. Use trusted input only.',
+  ],
+  [
+    'unicorn-magic',
+    '0.3.0',
+    'default.js',
+    'Expose the published path utilities on Workers with Node.js compatibility.',
+    true,
+  ],
   [
     'libheif-js',
     '1.23.7',
@@ -110,7 +482,7 @@ const files: Row[] = [
   ],
   [
     'jsonc-parser',
-    '2.2.1',
+    ['2.2.1', '3.3.1'],
     'lib/umd/main.js',
     'Load the bundled ES module instead of invoking the UMD dynamic require.',
   ],
@@ -180,7 +552,10 @@ const files: Row[] = [
   ],
 ];
 export const packageRules = [
+  ...napiRules,
+  ...moduleRules,
   ...wasmRules,
+  ...optionalRules,
   ...files.map(([name, versions, entries, reason, needsNode = false]) => ({
     name,
     versions: typeof versions === 'string' ? [versions] : versions,
@@ -192,16 +567,445 @@ export const packageRules = [
 
 export function packageSource(
   name: string,
+  version: string,
   entry: string,
   file: string,
   code: string,
   track?: (file: string) => void,
 ) {
+  const napi = napiRules.find(
+    (r) => r.name === name && r.versions.includes(version) && r.entries.includes(entry),
+  );
+  if (napi) return napiSource(napi.binary, entry, file, code);
+  if (
+    moduleRules.some(
+      (r) => r.name === name && r.versions.includes(version) && r.entries.includes(entry),
+    )
+  )
+    return moduleSource(name, entry, file, code);
+  const optional = optionalRules.find(
+    (r) => r.name === name && r.versions.includes(version) && r.entries.includes(entry),
+  );
+  if (optional) code = optionalSource(code, optional.peers);
   if (wasmRules.some((row) => row.name === name && row.entries.includes(entry)))
     return wasmSource(name, entry, file, code, track);
   const assets = packageAssets(file, entry, track);
   const bundled = '/bundle/node_modules/' + name + '/' + entry;
   switch (name) {
+    case '@node-rs/jieba': {
+      const path = adapterRequest(file, 'jieba/index.js');
+      if (entry === 'dict.js') {
+        if (!code.includes("fs.readFileSync(join(__dirname, 'dict.txt'))")) return code;
+        const assets = packageAssets(file, entry, track);
+        // Do not inflate an unused multi-megabyte dictionary. Named exports also
+        // let the bundler remove the unreferenced IDF or word data entirely.
+        return ['dict', 'idf']
+          .map(
+            (key) =>
+              'export const ' +
+              key +
+              ' = /* @__PURE__ */ (()=>Buffer.from(' +
+              assets.bytes(key + '.txt', 7 * 1024 * 1024) +
+              '))();',
+          )
+          .join('\n');
+      }
+      if (entry === 'browser.js') return code.replace("'@node-rs/jieba-wasm32-wasi'", () => path);
+      return code.includes('module.exports = nativeBinding')
+        ? 'module.exports=require(' + path + ');'
+        : code;
+    }
+    case 'nodejieba': {
+      if (!code.includes('function getNodejieba()')) return code;
+      const load = (key: string, file: string) =>
+        key +
+        ':()=>' +
+        'new Uint8Array(' +
+        assets.bytes('submodules/cppjieba/dict/' + file, 7 * 1024 * 1024) +
+        ')';
+      const defaults = [
+        load('dict', 'jieba.dict.utf8'),
+        load('userDict', 'user.dict.utf8'),
+        load('idfDict', 'idf.utf8'),
+        load('stopWordDict', 'stop_words.utf8'),
+      ];
+      return (
+        'module.exports=require(' +
+        adapterRequest(file, 'jieba/node.js') +
+        ').create({' +
+        defaults.join(',') +
+        '});'
+      );
+    }
+    case 'vite':
+      return code
+        .replace('isCaseInsensitiveFS = testCaseInsensitiveFS()', 'isCaseInsensitiveFS = false')
+        .replaceAll('__require("picomatch")', 'pm');
+    case 'vite-node': {
+      const target = 'vm.runInThisContext(code, options)(...Object.values(context))';
+      return code
+        .replace(
+          target,
+          () =>
+            'phinbelViteModule(...Object.keys(context), "\'use strict\';{"+transformed+"\\n}")(...Object.values(context))',
+        )
+        .replace('async runModule(context, transformed) {', (start) =>
+          code.includes(target)
+            ? start +
+              '\n const {compileAsync:phinbelViteModule}=require(' +
+              adapterRequest(file, 'generated.js') +
+              ');'
+            : start,
+        );
+    }
+    case 'rolldown': {
+      if (entry === 'dist/shared/parse-KlP_IyXh.mjs' && code.includes('function wrap(result)'))
+        return (
+          'export {parseSync as n,parse as t} from ' +
+          adapterRequest(file, 'compilers/parse.js') +
+          ';'
+        );
+      const start = code.indexOf('var __require = /* #__PURE__ */');
+      const wrapper = code.indexOf('var require_webcontainer_fallback');
+      const end = code.indexOf('export { __toESM as i,');
+      const i = start >= 0 ? start : wrapper;
+      if (i < 0 || end <= i || !code.includes('var require_binding =')) return code;
+      return (
+        code.slice(0, i) +
+        'var require_binding = () => require(' +
+        adapterRequest(file, 'compilers/rolldown.cjs') +
+        ');\n' +
+        code.slice(end)
+      );
+    }
+    case '@tailwindcss/oxide':
+      return code.includes('module.exports.Scanner = nativeBinding.Scanner')
+        ? 'module.exports = require(' + adapterRequest(file, 'compilers/oxide.js') + ');'
+        : code;
+    case '@tailwindcss/node':
+      return code
+        .replace('if(!process.versions.bun)if(F.registerHooks)', 'if(false)if(F.registerHooks)')
+        .replace('process.versions.bun||(se.registerHooks?', 'true||(se.registerHooks?');
+    case 'lightningcss':
+      return code.includes('module.exports.transform = wrap(native.transform);')
+        ? 'module.exports=require(' + adapterRequest(file, 'compilers/lightningcss.js') + ');\n'
+        : code;
+    case 'rollup':
+      return code.includes('module.exports.parseAsync = parseAsync;')
+        ? 'module.exports=require(' + adapterRequest(file, 'compilers/rollup.cjs') + ');\n'
+        : code;
+    case '@swc/core':
+      if (!code.includes('fallbackBindings = require("@swc/wasm");')) return code;
+      return code
+        .replace(
+          'var binding_1 = require("./binding");',
+          () => 'var binding_1 = require(' + adapterRequest(file, 'compilers/swc.cjs') + ');',
+        )
+        .replace(
+          /let fallbackBindings;\nconst bindings = \(\(\) => \{[\s\S]*?\n\}\)\(\);/,
+          'const bindings=undefined, fallbackBindings=binding_1;',
+        );
+    case 're2':
+      return code.includes("require('./build/Release/re2.node')")
+        ? 'module.exports=require(' + adapterRequest(file, 'compilers/re2.cjs') + ');\n'
+        : code;
+    case 'tiktoken-node': {
+      if (!code.includes('let nativeBinding = undefined')) return code;
+      const target = adapterRequest(file, 'compilers/tiktoken.js');
+      return entry.endsWith('.mjs')
+        ? 'export {default} from ' + target + ';\n'
+        : 'module.exports=require(' + target + ').default;\n';
+    }
+    case '@css-inline/css-inline':
+      return code.includes('module.exports.inline = nativeBinding.inline')
+        ? 'module.exports=require(' + adapterRequest(file, 'compilers/inline.js') + ');\n'
+        : code;
+    case 'pdfjs-dist':
+    case 'pdf-parse':
+      return entry.endsWith('/pdf.worker.mjs') ? pdfWorker(code) : pdfReader(name, code, assets);
+    case 'pdf-to-img':
+    case 'pdf-to-png-converter':
+      return pdfFiles(name, code);
+    case 'pdf-parse-new':
+      return code.replace(
+        "module.exports.markdownRenderModule = require.resolve('./lib/markdown-render-page.js');",
+        'Object.defineProperty(module.exports,"markdownRenderModule",{enumerable:true,get(){return require.resolve("./lib/markdown-render-page.js");}});',
+      );
+    case '@jimp/plugin-print':
+      return code.replace(
+        '"".concat(__dirname, "/../")',
+        JSON.stringify('/bundle/node_modules/@jimp/plugin-print'),
+      );
+    case '@resvg/resvg-js':
+      return code.includes("require('./js-binding.js')")
+        ? 'module.exports=require(' + adapterRequest(file, 'image/resvg.js') + ');\n'
+        : code;
+    case '@canvas/image':
+      return code.includes('function imageFromBuffer (buffer)')
+        ? 'module.exports=require(' + adapterRequest(file, 'image/canvas.js') + ').images();\n'
+        : code;
+    case 'canvas':
+    case 'skia-canvas':
+    case '@napi-rs/canvas': {
+      const geometry =
+        name === 'canvas'
+          ? './lib/DOMMatrix'
+          : name === 'skia-canvas'
+            ? './classes/geometry'
+            : './geometry';
+      const match = entry.endsWith('browser.js')
+        ? "document.createElement('canvas')"
+        : name === 'canvas'
+          ? "require('./lib/canvas')"
+          : name === 'skia-canvas'
+            ? "require('./classes/canvas')"
+            : "require('./js-binding')";
+      if (!code.includes(match)) return code;
+      return (
+        'module.exports=require(' +
+        adapterRequest(file, 'image/canvas.js') +
+        ').backend(require("' +
+        geometry +
+        '"),' +
+        JSON.stringify(name) +
+        ');\n'
+      );
+    }
+    case 'speedometer':
+      if (!code.includes('var timer = setInterval(inc,')) return code;
+      return code
+        .replace(
+          /var tick = 1\nvar maxTick = 65535[\s\S]*?if \(timer.unref\) timer.unref\(\)/,
+          'var maxTick = 65535, resolution = 4\nfunction readTick(){ return Math.floor(Date.now()*resolution/1000) & maxTick }',
+        )
+        .replace('var last = (tick-1)', 'var last = (readTick()-1)')
+        .replace(
+          '    var dist = (tick - last)',
+          '    var tick = readTick()\n    var dist = (tick - last)',
+        );
+    case 'postcss-url':
+      return code.replace(
+        'return require(`../type/${mode}`);',
+        'return ({rebase:()=>require("../type/rebase"),inline:()=>require("../type/inline"),copy:()=>require("../type/copy"),custom:()=>require("../type/custom")})[mode]();',
+      );
+    case 'stylelint-config-standard':
+      return code.replace(
+        "export default {\n\textends: 'stylelint-config-recommended',\n\trules: {",
+        "import recommended from 'stylelint-config-recommended';\nexport default {\n ...recommended, rules: { ...recommended.rules,",
+      );
+    case 'prismjs': {
+      const find = /const pathToLanguage = '\.\/prism-' \+ lang;[\s\S]*?require\(pathToLanguage\);/;
+      if (!find.test(code)) return code;
+      const data = JSON.parse(assets.read('components.json').toString('utf8'));
+      const languages = Object.keys(data.languages).filter(
+        (id) => id !== 'meta' && /^[a-z0-9-]+$/i.test(id),
+      );
+      const map = languages
+        .map((id) => JSON.stringify(id) + ':()=>require("./prism-' + id + '.js")')
+        .join(',');
+      return code
+        .replace(find, () => 'if(!loadedLanguages.has(lang)) phinbelLanguages[lang]();')
+        .replace(
+          'const loadedLanguages = new Set();',
+          () =>
+            'const loadedLanguages = new Set();\nconst phinbelLanguages={__proto__:null,' +
+            map +
+            '};',
+        );
+    }
+    case 'pdfkit':
+    case 'pdfmake':
+      return standardFonts(name, code, assets);
+    case 'svgdom':
+      return svgFonts(entry, code, assets);
+    case 'js-md5':
+      return code
+        .replace("require('buffer').Buffer", "require('node:buffer').Buffer")
+        .replace("require('crypto')", "require('node:crypto')");
+    case 'queue-async':
+      return code.replace(/\bawait(?= = |\(|\.apply)/g, 'onDone');
+    case '@eslint/eslintrc':
+      return code.replace(
+        'pathToFileURL(__filename)',
+        'pathToFileURL(' + JSON.stringify(bundled) + ')',
+      );
+    case 'webpack':
+      if (entry === 'lib/html/HtmlModulesPlugin.js')
+        return code.replace(
+          'new URL("./favicon.svg", pathToFileURL(__filename))',
+          () =>
+            'new URL("data:image/svg+xml;base64,' +
+            assets.read('lib/html/favicon.svg').toString('base64') +
+            '")',
+        );
+      if (entry === 'lib/devtool/SourceMapDevToolPlugin.js')
+        return code
+          .replace('require.resolve("./stringifySourcesContent")', 'null')
+          .replace(
+            'const THREAD_SOURCES_CONTENT_SIZE = 256 * 1024;',
+            'const THREAD_SOURCES_CONTENT_SIZE = Infinity;',
+          );
+      // There is no watchpack installation directory for a filesystem snapshot.
+      if (entry === 'lib/config/defaults.js')
+        return code
+          .replaceAll('require.resolve("watchpack")', '""')
+          .replace(
+            'path.resolve(__dirname, "..") + path.sep',
+            '"/bundle/node_modules/webpack/lib/"',
+          );
+      return code.replace(
+        'path.join(__dirname, "..", path.sep)',
+        '"/bundle/node_modules/webpack/lib/"',
+      );
+    case 'fs-extra':
+      return code
+        .replace(
+          'fs.rm(path, { recursive: true, force: true }, callback)',
+          'fs.rm(path, { recursive: true, force: true }, err => callback(err?.code === "ENOENT" ? null : err))',
+        )
+        .replace(
+          '  fs.rmSync(path, { recursive: true, force: true })',
+          '  try { fs.rmSync(path, { recursive: true, force: true }) } catch (e) { if (e.code !== "ENOENT") throw e }',
+        );
+    case 'compressing':
+      return code.replace(
+        /fs\.createWriteStream\(destFilePath, \{\s+flags: NO_FOLLOW_WRITE_FLAGS,\s+mode: opts.mode \|\| header.mode,\s+\}\)/,
+        '(() => { const fd = fs.openSync(destFilePath, NO_FOLLOW_WRITE_FLAGS, opts.mode || header.mode); ' +
+          'try { return fs.createWriteStream(destFilePath, {fd, autoClose:true}); } catch(e) { fs.closeSync(fd); throw e; } })()',
+      );
+    case '@graphql-tools/load-files': {
+      // Re-root absolute patterns for workerd's relative-only glob. Preserve
+      // the original cwd when producing relative results and keep exclusions.
+      const anchor = 'async function collectGlobMatches(pattern, options, onlyFiles) {';
+      if (!code.includes(anchor) || !code.includes('globAsync(pattern, options)')) return code;
+      return code
+        .replace('globAsync(pattern, options)', 'globAsync(...phinbelGlob(pattern, options))')
+        .replace('globSync(pattern, options)', 'globSync(...phinbelGlob(pattern, options))')
+        .replaceAll('paths.push(toPath(entry))', 'paths.push(phinbelMatchedPath(pattern, entry))')
+        .replaceAll('paths.push(toPath(file))', 'paths.push(phinbelMatchedPath(pattern, file))')
+        .replace(
+          anchor,
+          () =>
+            'function phinbelGlob(pattern, options) {\n' +
+            '  if (!isAbsolute(pattern)) return [pattern, options];\n' +
+            '  const exclude=options.exclude?.map(p=>isAbsolute(p)?p.slice(1):p);\n' +
+            '  return [pattern.slice(1), {...options,cwd:"/",exclude}];\n}\n' +
+            'function phinbelMatchedPath(pattern, entry){const path=toPath(entry); return isAbsolute(pattern)?resolve("/",path):path;}\n' +
+            anchor,
+        );
+    }
+    case '@mapbox/node-pre-gyp': {
+      const commands = [
+        'clean',
+        'install',
+        'reinstall',
+        'build',
+        'rebuild',
+        'package',
+        'testpackage',
+        'publish',
+        'unpublish',
+        'info',
+        'testbinary',
+        'reveal',
+        'configure',
+      ];
+      const loader =
+        '({' +
+        commands.map((cmd) => JSON.stringify(cmd) + ':()=>require("./' + cmd + '.js")').join(',') +
+        '})';
+      return code
+        .replace("require('./' + command)", loader + '[command]()')
+        .replace("require('./' + c)", loader + '[c]()');
+    }
+    case '@babel/eslint-parser':
+      return code.replace(
+        'const babelParser = require$1(require$1.resolve("@babel/parser", {\n  paths: [require$1.resolve("@babel/core/package.json")]\n}));',
+        'import * as babelParser from "@babel/parser";',
+      );
+    case 'bookshelf':
+      return code.replace(
+        "if (!knex || knex.name !== 'knex') {",
+        "if (typeof knex !== 'function' || !knex.client || typeof knex.queryBuilder !== 'function') {",
+      );
+    case '@hono/node-server':
+      return code.replace(
+        'options.overrideGlobalObjects !== false && global.Request !== Request$1',
+        'options.overrideGlobalObjects === true && global.Request !== Request$1',
+      );
+    case '@opentelemetry/context-async-hooks':
+      return code.replace(
+        'this._asyncLocalStorage.disable();',
+        'this._asyncLocalStorage = new ' +
+          (entry.endsWith('.mjs') ? '' : 'async_hooks.') +
+          'AsyncLocalStorage();',
+      );
+    case 'light-my-request': {
+      const ctor =
+        'function Response (req, onEnd, reject) {\n  http.ServerResponse.call(this, req)';
+      const inherit = 'util.inherits(Response, http.ServerResponse)';
+      if (!code.includes(ctor) || !code.includes(inherit)) return code;
+      return code
+        .replace(
+          ctor,
+          'class Response extends http.ServerResponse { constructor(req,onEnd,reject) { super(req);',
+        )
+        .replace(inherit, '}');
+    }
+    case 'superagent':
+      return code.replace(
+        'this.req = module_.request(options);',
+        () =>
+          'this.req = !this._enableHttp2 && this._server && protocol==="http:" && options.host==="127.0.0.1" && Number(options.port)===this._server.address()?.port ? new (require(' +
+          adapterRequest(file, 'local-request.cjs') +
+          '))(Number(options.port),options) : module_.request(options);',
+      );
+    case 'eslint-module-utils':
+      return code.replace(
+        "!fs.existsSync(path.join(__dirname.toUpperCase(), 'reSOLVE.js'))",
+        "!fs.existsSync('/BUNDLE')",
+      );
+    case 'sequelize':
+      if (entry.endsWith('/hstore.js'))
+        return code
+          .replace(
+            'const hstore = require("pg-hstore")({ sanitize: true });',
+            'function load(){try{return require("pg-hstore")({sanitize:true});}catch(cause){throw new Error("Postgres HSTORE needs the pg-hstore package",{cause});}}',
+          )
+          .replace('return hstore.stringify(data);', 'return load().stringify(data);')
+          .replace('return hstore.parse(value);', 'return load().parse(value);');
+      return code.replace(
+        'return require(moduleName);',
+        'if (moduleName === "pg") return require("pg");\n      throw new Error("Provide dialectModule for " + moduleName + " in Workers");',
+      );
+    case 'mammoth':
+      return code.replace(
+        'if (options.arrayBuffer) {\n        return promises.resolve(zipfile.openArrayBuffer(options.arrayBuffer));',
+        'if (options.arrayBuffer || options.buffer) {\n        return promises.resolve(zipfile.openArrayBuffer(options.arrayBuffer || options.buffer));',
+      );
+    case 'wavefile':
+      return code.includes('export class WaveFile extends WaveFileConverter') &&
+        !code.includes('export default')
+        ? code + '\nexport default { WaveFile };\n'
+        : code;
+    case 'dustjs-linkedin': {
+      if (
+        !code.includes('dust.loadSource = function(source) {') ||
+        !code.includes('return eval(source);')
+      )
+        return code;
+      const compiler = adapterRequest(file, 'generated.js');
+      return (
+        code.replace(
+          'return eval(source);',
+          () => 'return require(' + compiler + ').compile("dust", "return "+source)(dust);',
+        ) + "\nrequire('./compiler');\n"
+      );
+    }
+    case 'unicorn-magic':
+      return code.includes('export async function delay(') && !code.includes('traversePathUp')
+        ? code + "\nexport {toPath, rootDirectory, traversePathUp} from './node.js';\n"
+        : code;
     case 'libheif-js':
       return code.replace('Y8=__dirname+"/"', 'Y8="./"');
     case '@keyv/sqlite': {
@@ -379,11 +1183,6 @@ export function packageSource(
       return code.replace("require(__dirname + '/reserved.js')", "require('./reserved.js')");
     case 'protobufjs':
       return code.replace('require(/* webpackIgnore: true */ "fs")', 'require("node:fs")');
-    case 'sequelize':
-      return code.replace(
-        'return require(moduleName);',
-        'if (moduleName === "pg") return require("pg");\n      throw new Error("Provide dialectModule for " + moduleName + " in Workers");',
-      );
     case 'stylus':
       if (entry === 'lib/renderer.js')
         return code.replace("join(__dirname, 'functions/index.styl')", "'stylus:builtins'");

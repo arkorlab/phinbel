@@ -14,6 +14,12 @@ hoistPattern:
 # The fixtures use the JS fallbacks. esbuild and workerd resolve their
 # platform binaries from optional dependencies without postinstall scripts.
 allowBuilds:
+  '@parcel/watcher': false
+  nsfw: false
+  nodejieba: false
+  re2: false
+  '@swc/core': false
+  canvas: false
   argon2: false
   bcrypt: false
   lz4: false
@@ -24,6 +30,7 @@ allowBuilds:
   '@trufflesuite/bigint-buffer': false
   bufferutil: false
   cpu-features: false
+  es5-ext: false
   esbuild: false
   fsevents: false
   keccak: false
@@ -38,3 +45,12 @@ minimumReleaseAgeExclude:
   - '@stayingupwind/adapter@0.11.0'
   - '@stayingupwind/core@0.11.0'
   - '@stayingupwind/runtime@0.11.0'
+
+# The Wasm fixtures supply only the binary. Their generated browser
+# loaders pull in a variety of mutually incompatible emnapi peer versions.
+# The Worker loader imports the pinned runtime directly.
+overrides:
+  '@napi-rs/image-wasm32-wasi@1.17.1>@napi-rs/wasm-runtime': '-'
+  '@napi-rs/pinyin-wasm32-wasi@1.8.0>@napi-rs/wasm-runtime': '-'
+  '@napi-rs/wasm-tools-wasm32-wasi@1.1.2>@napi-rs/wasm-runtime': '-'
+  '@oxc-resolver/binding-wasm32-wasi@11.25.1>@napi-rs/wasm-runtime': '-'

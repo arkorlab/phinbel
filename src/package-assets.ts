@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { gzipSync } from 'node:zlib';
 
@@ -14,7 +14,7 @@ export function adapterRequest(file: string, path: string) {
 // Never substitute a path from a request or follow links outside the package.
 export function packageAssets(file: string, entry: string, track?: (file: string) => void) {
   const root = resolve(file, ...entry.split('/').map(() => '..'));
-  function read(path: string, max = 1024 * 1024) {
+  function checkedPath(path: string) {
     const filename = join(root, path);
     if (
       !/^[\w@.-]+(?:\/[\w@.-]+)*$/.test(path) ||
@@ -22,6 +22,18 @@ export function packageAssets(file: string, entry: string, track?: (file: string
       realpathSync(filename) !== join(realpathSync(root), path)
     )
       throw new Error('Invalid bundled asset: ' + path);
+    return filename;
+  }
+  function files(path: string, pattern: RegExp) {
+    const names = readdirSync(checkedPath(path), { withFileTypes: true })
+      .filter((item) => item.isFile() && pattern.test(item.name))
+      .map((item) => path + '/' + item.name)
+      .sort();
+    if (names.length > 512) throw new Error('Unexpected number of assets in ' + path);
+    return names;
+  }
+  function read(path: string, max = 1024 * 1024) {
+    const filename = checkedPath(path);
     const stat = statSync(filename);
     if (!stat.isFile() || stat.size > max)
       throw new Error('Unexpected bundled asset size or type: ' + path);
@@ -40,5 +52,5 @@ export function packageAssets(file: string, entry: string, track?: (file: string
       '","base64"))).buffer'
     );
   }
-  return { read, text, bytes };
+  return { read, text, bytes, files };
 }

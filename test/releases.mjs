@@ -14,6 +14,13 @@ import { extract } from 'tar';
 
 import { packageRules } from '../dist/package-source.js';
 import { request } from './workerd.mjs';
+import './server-entries.test.mjs';
+import './worker-files.test.mjs';
+import './napi.test.mjs';
+import './graphics.test.mjs';
+import './compilers.test.mjs';
+import './jieba.test.mjs';
+import './vite-utilities.test.mjs';
 
 const run = promisify(execFile);
 
@@ -37,7 +44,8 @@ async function unpack(root, dir, name, { version, filename }) {
     file: join(root, filename),
     strip: 1,
     filter: (path, entry) =>
-      entry.type === 'File' && /\.(?:[cm]?js|json|bpe|ttf|styl|ts-jest-digest)$/.test(path),
+      entry.type === 'File' &&
+      /\.(?:[cm]?js|json|txt|utf8|bpe|svg|ttf|pfb|bcmap|afm|icc|styl|ts-jest-digest)$/.test(path),
   });
   const manifest = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'));
   assert.equal(manifest.name, name);
@@ -102,6 +110,7 @@ test('every published version and entry has a working replacement', async (t) =>
   await dependencies(legacy, { layerr: '2.0.1' }, {});
   const calls = [];
   const web = [];
+  let serverFiles = 0;
   for (const [name, rows] of Map.groupBy(rules, (rule) => rule.name)) {
     const versions = Map.groupBy(rows, (rule) => rule.version);
     const archives = pack(root, name, [...versions.keys()]);
@@ -114,7 +123,13 @@ test('every published version and entry has a working replacement', async (t) =>
       // Resolve the real bare import before checking the other host conditions.
       const main = createRequire(join(parent, version, 'consumer.cjs')).resolve(name);
       assert.ok(
-        versions.get(version).some((rule) => join(dir, rule.entry) === main),
+        versions
+          .get(version)
+          .some(
+            (rule) =>
+              join(dir, rule.entry) === main ||
+              (rule.preferNode && join(dir, rule.replacement) === main),
+          ),
         main,
       );
       for (const rule of versions.get(version)) {
@@ -124,6 +139,15 @@ test('every published version and entry has a working replacement', async (t) =>
         assert.ok((await stat(file)).isFile(), id);
         const target = resolver.resolveEntry(file);
         assert.ok(target, id);
+        if (rule.preferNode) {
+          // Browser and Node entries share a package. Check its published
+          // target here. The lockfile tests bundle these packages with
+          // their own full dependency graphs through bare imports.
+          assert.equal(target, join(dir, rule.replacement));
+          await transform(await readFile(target, 'utf8'), { sourcefile: target, loader: 'js' });
+          serverFiles++;
+          continue;
+        }
         // Pass the selected files through the real CLI, including format
         // variants that one set of bundler conditions cannot select together.
         const info = JSON.stringify({ name, version, entry: rule.entry });
@@ -134,7 +158,7 @@ test('every published version and entry has a working replacement', async (t) =>
     }
     t.diagnostic(name + ' — ' + versions.size + (versions.size === 1 ? ' release' : ' releases'));
   }
-  assert.equal(calls.length, rules.length);
+  assert.equal(calls.length + serverFiles, rules.length);
   await verify(root, calls, true);
   await verify(root, web, false);
   t.diagnostic(calls.length + ' entries with nodejs_compat, ' + web.length + ' without');

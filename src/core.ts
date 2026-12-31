@@ -453,7 +453,7 @@ export function createResolver(options: Options = {}) {
         (rule) =>
           rule.name === source &&
           rule.versions.includes(version) &&
-          (!guard || rule.entries.includes(entry)),
+          ((!guard && candidates.length === 0) || rule.entries.includes(entry)),
       )
     )
       return;
@@ -469,6 +469,7 @@ export function createResolver(options: Options = {}) {
     if (!rule) return;
     // A browser mapping can select the JS file directly (e.g. keccak).
     // Its runtime requirements still apply, but it needs no redirect.
+    if (rule.preferNode && options.nodeCompat === false) return;
     if (rule.needsBuffer && options.nodeCompat === false) {
       return report(
         'unsupported',

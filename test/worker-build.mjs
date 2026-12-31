@@ -4,6 +4,8 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 
+import { requests } from './workerd.mjs';
+
 const cli = join(import.meta.dirname, '../dist/cli.js');
 
 export async function build(t, code, nodeCompat = true) {
@@ -24,4 +26,27 @@ export async function build(t, code, nodeCompat = true) {
       modules[name] = { type: 'wasm', contents: await readFile(join(root, name)) };
   }
   return { code: await readFile(join(root, 'out.mjs'), 'utf8'), findings, modules };
+}
+
+// Issue two requests in one isolate, with a fresh Worker filesystem for each.
+export async function checkWorker(t, imports, body, wasm) {
+  const { code, modules } = await build(
+    t,
+    `
+    import assert from 'node:assert/strict';
+    ${imports}
+    export default {async fetch() {
+      ${body}
+      return new Response("ok");
+    }};
+  `,
+  );
+  if (wasm)
+    assert.ok(
+      Object.keys(modules).some((name) => wasm.test(name)),
+      String(wasm),
+    );
+  for (const result of await requests(code, [], '2026-12-17', modules)) {
+    assert.deepEqual(result, { status: 200, body: 'ok' });
+  }
 }

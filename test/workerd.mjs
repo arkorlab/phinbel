@@ -11,6 +11,17 @@ export async function request(
   compatibilityDate = config.compatibilityDate,
   modules = {},
 ) {
+  const [result] = await requests(contents, compatibilityFlags, compatibilityDate, modules, 1);
+  return result;
+}
+
+export async function requests(
+  contents,
+  compatibilityFlags,
+  compatibilityDate,
+  modules = {},
+  count = 2,
+) {
   const worker = new Miniflare({
     workers: [
       {
@@ -27,8 +38,12 @@ export async function request(
     ],
   });
   try {
-    const response = await worker.dispatchFetch('https://example.test/');
-    return { status: response.status, body: await response.text() };
+    const results = [];
+    for (let i = 0; i < count; i++) {
+      const response = await worker.dispatchFetch('https://example.test/');
+      results.push({ status: response.status, body: await response.text() });
+    }
+    return results;
   } finally {
     await worker.dispose();
   }

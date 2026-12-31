@@ -1,5 +1,6 @@
 import { compilerRules } from './compiler-rules.js';
 import { packageRules } from './package-source.js';
+import { serverEntries } from './server-entries.js';
 // Only group published versions with the same entry, API and runtime requirements.
 // Keep gaps and prereleases explicit. A new patch needs verification too.
 function patches(minor: string, first: number, last: number) {
@@ -402,6 +403,7 @@ interface RuleGroup {
   variant?: { dependency: string; versions: readonly string[]; replacement: string };
   needsBuffer: boolean;
   needsStream?: boolean;
+  preferNode?: boolean;
   unverifiedReason?: string;
   reason: string;
 }
@@ -705,6 +707,7 @@ function encoding(
 }
 
 export const ruleGroups: readonly RuleGroup[] = [
+  ...serverEntries,
   ...commonjs(
     '@node-rs/argon2',
     ['2.2.2'],

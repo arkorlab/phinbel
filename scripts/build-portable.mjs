@@ -4,6 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
 import { rewriteSource } from '../dist/source-rules.js';
+import { buildCanvas } from './build-canvas.mjs';
+import { buildNapi } from './build-napi.mjs';
+import { buildRuntime } from './build-runtime.mjs';
 import { writeNotices } from './notices.mjs';
 
 const outdir = 'dist/adapters/portable';
@@ -110,6 +113,9 @@ const lzma = await portable('lzma', xz.href, (code) =>
     'export { Output } from "./define.mjs"; export { lzma, encoderFor, LzmaEncoder, SEARCH, encodeLzma2, decodeLzma2 };',
   ),
 );
-await writeNotices(outdir + '/', password, database, lzma);
+const canvas = await buildCanvas(outdir, portable, edit);
+await buildNapi(outdir);
+await buildRuntime(outdir);
+await writeNotices(outdir + '/', password, database, lzma, canvas);
 
 await import('./build-callbacks.mjs');

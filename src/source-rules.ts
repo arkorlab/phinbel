@@ -210,7 +210,7 @@ export function rewriteSource(
       (r) => r.name === name && r.entries.includes(entry) && r.versions.includes(version),
     )
   )
-    return packageSource(name, entry, file, code, track);
+    return packageSource(name, version, entry, file, code, track);
   if (name === 'd3-dsv') {
     const start = code.indexOf('function objectConverter(columns) {\n  return new Function(');
     const end = code.indexOf('\n}', start);

@@ -28,6 +28,8 @@ function dimensions(width: number, height: number) {
     !Number.isSafeInteger(height) ||
     width < 1 ||
     height < 1 ||
+    width > 32768 ||
+    height > 32768 ||
     width * height > maxPixels
   )
     throw new RangeError('Invalid image dimensions or image exceeds the Worker pixel limit');
@@ -110,10 +112,15 @@ function convert(input: Image, channels: number, alpha = 255): Image {
   }
   return { width, height, channels, data: output };
 }
-function encode(image: Image, format: 'png' | 'jpeg' | 'raw', quality = 80) {
+function encode(image: Image, format: 'png' | 'jpeg' | 'raw', quality = 80, compression = 6) {
   if (format === 'raw') return Bytes.from(image.data);
   if (format === 'jpeg') return Bytes.from(jpeg.encode(convert(image, 4), quality).data);
-  return Bytes.from(png.encode({ ...image, depth: 8 }));
+  return Bytes.from(
+    png.encode(
+      { ...image, depth: 8 },
+      { zlib: { level: compression as 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 } },
+    ),
+  );
 }
 
 function crop(image: Image, left: number, top: number, width: number, height: number): Image {

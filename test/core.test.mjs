@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import enhancedResolve from 'enhanced-resolve';
 import { createResolver, resolveWorker, rules, validateOptions } from 'phinbel/core';
 
 const require = createRequire(import.meta.url);
@@ -22,6 +23,12 @@ function replacement(dir, rule) {
 test('pinned package roots resolve to the registered implementations', () => {
   const resolver = createResolver();
   const { dependencies, devDependencies } = require('../package.json');
+  // Some browser mappings distinguish bundlers that set the module
+  // condition from hosts requesting the browser's default CommonJS entry.
+  const browserDefault = enhancedResolve.create.sync({
+    conditionNames: ['browser', 'require'],
+    mainFields: ['browser', 'main'],
+  });
   for (const name of new Set(rules.map((rule) => rule.name))) {
     const version = dependencies[name] ?? devDependencies[name];
     // Keep the legacy native bigint-buffer addon out of the development install.
@@ -36,6 +43,9 @@ test('pinned package roots resolve to the registered implementations', () => {
     ]);
     const matches = rules.filter((rule) => rule.name === name && rule.version === version);
     assert.ok(matches.length, name);
+    if (matches.some((rule) => rule.preferNode)) {
+      roots.add(browserDefault(import.meta.dirname, name));
+    }
     for (const rule of matches) {
       const entry = join(dir, rule.entry);
       const target = replacement(dir, rule);
@@ -85,7 +95,7 @@ test('each nested version selects only its own entries and respects runtime requ
     if (rule.needsBuffer || rule.needsStream) {
       assert.throws(() => web.resolve(name, entrypoint, file), /nodejs_compat/, key);
     } else {
-      assert.equal(web.resolve(name, entrypoint, file), target, key);
+      assert.equal(web.resolve(name, entrypoint, file), rule.preferNode ? undefined : target, key);
     }
     await writeFile(manifest, JSON.stringify({ name, version: version + '-untested' }));
     if (rule.unverifiedReason) {

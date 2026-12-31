@@ -1,6 +1,16 @@
 // Only the listed compiler modules are eligible for interpreted codegen.
 // Core verifies the package manifest and the on-disk path before inspecting JS.
 const compilers: [string, string, ...string[]][] = [
+  [
+    'webpack',
+    '5.114.5',
+    'lib/util/binarySearchBounds.js',
+    'lib/javascript/JavascriptParser.js',
+    'lib/javascript/syntax-core.js',
+  ],
+  ['ajv', '6.15.1', 'lib/compile/index.js'],
+  ['ndarray', '1.1.1', 'ndarray.js'],
+  ['cwise-compiler', '1.1.3', 'lib/compile.js', 'lib/thunk.js'],
   ['re2-wasm', '1.0.2', 'build/wasm/re2.js'],
   ['hamlet', '0.3.3', 'hamlet.js'],
   ['nimma', '0.2.3', 'dist/legacy/cjs/core/index.js'],

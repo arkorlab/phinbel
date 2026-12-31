@@ -1,4 +1,4 @@
-import { oniguruma, viz } from './embedded-wasm.js';
+import { asset, oniguruma, viz } from './embedded-wasm.js';
 import { adapterRequest, packageAssets } from './package-assets.js';
 
 // Workers link Wasm assets as compiled WebAssembly.Module objects, not
@@ -6,6 +6,10 @@ import { adapterRequest, packageAssets } from './package-assets.js';
 // of the exact published version together. Never compile a buffer at runtime.
 type Row = [string, string | string[], string | string[], boolean?];
 const files: Row[] = [
+  ['lightningcss-wasm', '1.33.0', ['index.mjs', 'wasm-node.mjs']],
+  ['@rollup/wasm-node', '5.2.1', 'dist/wasm-node/bindings_wasm.js', true],
+  ['@resvg/resvg-wasm', '2.6.2', 'index.mjs'],
+  ['yoga-layout', '3.2.1', 'dist/binaries/yoga-wasm-base64-esm.js'],
   ['@css-inline/css-inline-wasm', '1.0.3', 'index.mjs'],
   ['wa-sqlite', '1.0.0', 'dist/wa-sqlite.mjs'],
   ['vscode-oniguruma', '2.0.1', 'release/main.js'],
@@ -96,6 +100,55 @@ export function wasmSource(
   track?: (file: string) => void,
 ) {
   switch (name) {
+    case 'lightningcss-wasm': {
+      if (entry === 'wasm-node.mjs')
+        return link(
+          code,
+          './lightningcss_node.wasm',
+          /let wasmBytes = fs\.readFileSync\(new URL\('lightningcss_node.wasm', import\.meta\.url\)\);\nlet wasmModule = new WebAssembly\.Module\(wasmBytes\);/,
+          'let wasmModule=phinbelWasm;',
+        );
+      const start = 'export default async function init(input) {';
+      const sync =
+        'function prepare(){ if(wasm)return; let env; const instance=new WebAssembly.Instance(phinbelWasm,{env:{' +
+        '...napi,await_promise_sync,__getrandom_v03_custom(ptr,len){crypto.getRandomValues(env.memory.subarray(ptr,ptr+len))}}});' +
+        'instance.exports.register_module(); env=new Environment(instance); bundleAsyncInternal=createBundleAsync(env); wasm=env.exports; }\n';
+      const hooked = link(
+        code,
+        './lightningcss_node.wasm',
+        start,
+        sync + start + '\n if(input===undefined)return prepare();',
+      );
+      if (hooked === code) return code;
+      return hooked.replace(
+        /export function (?:transform|transformStyleAttribute|bundle|bundleAsync)\(options\) \{/g,
+        '$&\n prepare();',
+      );
+    }
+    case '@rollup/wasm-node':
+      return nodeGlue(code, './bindings_wasm_bg.wasm');
+    case '@resvg/resvg-wasm':
+      return link(
+        code,
+        './index_bg.wasm',
+        'if (!initialized)\n      throw new Error("Wasm has not been initialized. Call `initWasm()` function.");',
+        'if (!initialized) { const imports=__wbg_get_imports(); __wbg_init_memory(imports); ' +
+          '__wbg_finalize_init(new WebAssembly.Instance(phinbelWasm,imports),phinbelWasm); initialized=true; }',
+      );
+    case 'yoga-layout': {
+      const match = /H="data:application\/octet-stream;base64,(AGFzbQ[\w+/=]+)";/.exec(code);
+      if (!match || !code.includes('if(h.instantiateWasm)try{return h.instantiateWasm(d,'))
+        return code;
+      return (
+        asset(Buffer.from(match[1], 'base64')) +
+        code.replace(
+          match[0],
+          'H="data:application/octet-stream;base64,";if(!h.instantiateWasm&&!h.wasmBinary)h.instantiateWasm=({' +
+            instantiate +
+            '}).instantiateWasm;',
+        )
+      );
+    }
     case '@css-inline/css-inline-wasm': {
       const result = link(
         code,
@@ -103,7 +156,11 @@ export function wasmSource(
         'await __wbg_init({ module_or_path: await module_or_path });',
         'const input=await module_or_path; await __wbg_init({ module_or_path:phinbelCompiled(input) ?? input ?? phinbelWasm });',
       );
-      return result === code ? code : acceptBinary(file, result);
+      return result === code
+        ? code
+        : acceptBinary(file, result) +
+            '\nexport function phinbelInit(){ if(initialized)return; const imports=__wbg_get_imports(); ' +
+            '__wbg_finalize_init(new WebAssembly.Instance(phinbelWasm,imports),phinbelWasm); initialized=true; }\n';
     }
     case 'vscode-oniguruma': {
       const before = 'function(e){return t=>WebAssembly.instantiate(e,t)}(r)';
