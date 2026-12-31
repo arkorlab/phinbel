@@ -27,6 +27,9 @@ hoistPattern:
 # The fixtures use the JS fallbacks. esbuild and workerd resolve their
 # platform binaries from optional dependencies without postinstall scripts.
 allowBuilds:
+  '@sentry/node-cpu-profiler': false
+  deasync: false
+  fs-ext: false
   tesseract.js: false
   onnxruntime-node: false
   protobufjs: false
