@@ -37,6 +37,7 @@ export function transformFilter(options: Options, registry: ReturnType<typeof ge
 export function requestFilter(names: Set<string>, framework: string, native?: boolean) {
   // The generated facades import host modules directly. Keep their bindings
   // external even if the public name is excluded or only the bare form is active.
+  // test/filters.test.mjs bundles each facade in isolation to check this list.
   const ids = new Set(names);
   for (const [source, rule] of runtimeSources) {
     if (!names.has(source) || !(native ?? (framework === 'vite' || !rule.portable))) continue;

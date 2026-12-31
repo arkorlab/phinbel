@@ -9,6 +9,8 @@ import { build } from 'esbuild';
 import phinbel, { defaultRegistry, sourceRules } from 'phinbel';
 import esbuildPlugin from 'phinbel/esbuild';
 
+import { runtimeRules } from '../dist/rules.js';
+
 test('a project without config or matches skips optional tooling', () => {
   // Use a fresh module cache so imports from other tests cannot mask a load.
   execFileSync(process.execPath, [
@@ -93,22 +95,7 @@ test('native filters cover the active registry, literal overrides and source ent
     ...defaultRegistry.rules.map((rule) => rule.name),
     ...Object.keys(defaultRegistry.unsupported),
     ...sourceRules.map((rule) => rule.name),
-    'node:util',
-    'util',
-    'node:module',
-    'module',
-    'node:readline',
-    'readline',
-    'node:readline/promises',
-    'readline/promises',
-    'node:buffer',
-    'buffer',
-    'node:zlib',
-    'zlib',
-    'node:zlib/iter',
-    'zlib/iter',
-    'stream/iter',
-    'node:stream/iter',
+    ...runtimeRules.flatMap((rule) => rule.sources),
     ...Object.keys(options.overrides),
   ]);
   const plugin = phinbel.vite(options);
@@ -131,6 +118,30 @@ test('native filters cover the active registry, literal overrides and source ent
       }
     }
     assert.ok(!file.test('/nested/node_modules/plain/index.js'));
+  }
+});
+
+test('each generated native facade externalizes its own Node imports in isolation', async () => {
+  // The browser platform cannot resolve node: URLs on its own. Enable one rule
+  // at a time so another facade cannot accidentally supply a missing binding.
+  for (const { name, native } of runtimeRules) {
+    const { metafile } = await build({
+      entryPoints: [join(import.meta.dirname, '../dist', native)],
+      platform: 'browser',
+      format: 'esm',
+      bundle: true,
+      treeShaking: false,
+      write: false,
+      metafile: true,
+      plugins: [
+        esbuildPlugin({ configFile: false, nodeCompat: true, registry: { builtins: [name] } }),
+      ],
+    });
+    const bindings = Object.values(metafile.inputs)
+      .flatMap((input) => input.imports)
+      .filter(({ path }) => path.startsWith('node:'));
+    assert.ok(bindings.length > 0, native);
+    for (const { path, external } of bindings) assert.ok(external, native + ' imports ' + path);
   }
 });
 
