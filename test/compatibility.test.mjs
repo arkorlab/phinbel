@@ -7,7 +7,7 @@ import test from 'node:test';
 import { createResolver } from 'phinbel/core';
 
 import { build, checkWorker } from './worker-build.mjs';
-import { request } from './workerd.mjs';
+import { request, requests } from './workerd.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -43,6 +43,49 @@ test('generated JavaScript is scoped to the registered compiler and preserves bi
     { overrides: { ajv: './custom.js' } },
   ])
     assert.equal(createResolver(options).transform(file, source), undefined);
+});
+
+test('doT only changes the published global probe and generated functions', async () => {
+  const file = require.resolve('dot/doT.js');
+  const source = await readFile(file, 'utf8');
+  const resolver = createResolver();
+  const result = resolver.transform(file, source);
+  assert.doesNotMatch(result, /\(0,\s*eval\)/);
+  assert.equal(resolver.transform(file, result), undefined);
+  const probe = '(function(){ return this || (0,eval)("this"); }())';
+  assert.equal(resolver.transform(file, `_globals = ${probe};`), undefined);
+  assert.equal(resolver.transform(file, `var other; other = ${probe};`), undefined);
+  assert.equal(resolver.transform(file, 'var _globals; _globals = (0,eval)(input);'), undefined);
+  assert.equal(resolver.transform(require.resolve('dot'), source), undefined);
+  for (const options of [{ mode: 'audit' }, { registry: false }, { exclude: ['dot'] }])
+    assert.equal(createResolver(options).transform(file, source), undefined);
+});
+
+test('doT can first load during a request with no global code generation or shared HTML encoder', async (t) => {
+  const { code, modules } = await build(
+    t,
+    `
+    import doT from 'dot';
+    import assert from 'node:assert/strict';
+    export default { fetch() {
+      assert.equal(doT.template('Hi {{=it.name}}')({ name: 'Ada' }), 'Hi Ada');
+      const encode = doT.compile('{{!it.value}}');
+      assert.equal(encode({value:'<a&>'}), '&#60;a&#38;&#62;');
+      assert.equal(encode({value:'&#60;'}), '&#60;');
+      assert.equal(Object.hasOwn(globalThis, '_encodeHTML'), false);
+      return new Response('ok');
+    }};
+  `,
+  );
+  const entry = `export default {async fetch(...args) {
+    const {default: worker} = await import('./template.mjs');
+    return worker.fetch(...args);
+  }};`;
+  const responses = await requests(entry, ['disallow_eval_during_startup'], '2026-12-17', {
+    ...modules,
+    'template.mjs': { type: 'esm', contents: code },
+  });
+  for (const result of responses) assert.deepEqual(result, { status: 200, body: 'ok' });
 });
 
 test('schema compilation and CSV conversion on a plain Worker leave the application Function alone', async (t) => {
@@ -177,6 +220,33 @@ test('image operations produce decodable pixels and independent clones', async (
   }}`,
     ['sharp'],
   );
+});
+
+test('linked WebP encoders and decoders work without import.meta.url on the legacy module registry', async (t) => {
+  const { code, modules } = await build(
+    t,
+    `
+    import sharp from 'sharp';
+    import assert from 'node:assert/strict';
+    export default { async fetch() {
+      assert.equal(import.meta.url, undefined);
+      const input = Buffer.from('ff000000ff000000ff', 'hex');
+      const data = await sharp(input, {raw:{width:3,height:1,channels:3}})
+        .webp({lossless:true}).toBuffer();
+      assert.equal(data.toString('ascii',8,12), 'WEBP');
+      assert.deepEqual(await sharp(data).raw().toBuffer(), input);
+      return new Response('ok');
+    }};
+  `,
+  );
+  for (const [date, flags] of [
+    ['2025-10-01', ['nodejs_compat']],
+    ['2026-08-04', []],
+    ['2026-12-17', ['legacy_module_registry']],
+  ]) {
+    for (const result of await requests(code, flags, date, modules))
+      assert.deepEqual(result, { status: 200, body: 'ok' }, date);
+  }
 });
 
 test('sharp reads native WebP, preserves raw bands and writes static images in the request', (t) =>

@@ -47,6 +47,25 @@ pnpm exec wrangler dev --local
 
 Request `/?name=cloud`. The response should be `{"name":"CLOUD"}`. The dry run checks the deployment layout without publishing. Keep only the current build's files in `compiled/`. A stale module can otherwise be uploaded too.
 
+For [compatibility dates](https://developers.cloudflare.com/workers/configuration/compatibility-flags/) before `2026-08-04`, enable `nodejs_compat` for this example. Some Node modules require additional flags on older dates. Dependencies that construct URLs from `import.meta.url` may also need `new_module_registry` before `2026-11-17`. The linked WebP codecs work with both module registries.
+
+### Defer initialization in a fetch-only Worker
+
+If startup is expensive, you can load the built module on the first request. This example assumes the only handler is a default object with a `fetch` method. After building, save this file as `compiled/entry.mjs`.
+
+```js
+export default {
+  async fetch(request, env, ctx) {
+    const { default: handler } = await import('./worker.mjs');
+    return handler.fetch(request, env, ctx);
+  },
+};
+```
+
+Change `main` to `compiled/entry.mjs` and add `{ "type": "ESModule", "globs": ["**/worker.mjs"], "fallthrough": false }` to `rules`. Keep the Wasm rule and both bundling settings above. Check that the dry run includes both JS files and any Wasm files. Test the first and subsequent requests.
+
+Initialization now uses the first request's CPU budget. Modules are cached per isolate, so keep request data and I/O handles out of module scope. This wrapper does not forward named exports, classes, scheduled events or queue handlers.
+
 ## What changes at runtime
 
 These are examples of supported operations. Check the exact release, arguments and result you need. A package can expose other functions that still require Node or a host OS.

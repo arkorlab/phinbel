@@ -24,6 +24,20 @@ export function compileSource(name: string, code: string, adapter: string) {
     Program(path) {
       id = path.scope.generateUidIdentifier('phinbelCompiler').name;
     },
+    AssignmentExpression(path) {
+      if (name !== 'dot') return;
+      // doT exports through CommonJS. Keep its optional HTML encoder cache
+      // private and avoid probing the global object via eval on first import.
+      const { left, right, operator } = path.node;
+      if (
+        operator === '=' &&
+        left.type === 'Identifier' &&
+        left.name === '_globals' &&
+        path.scope.getBinding(left.name)?.path.isVariableDeclarator() &&
+        code.slice(right.start!, right.end!) === 'function(){ return this || (0,eval)("this"); }()'
+      )
+        edits.push({ start: right.start!, end: right.end!, value: '{ __proto__: null }' });
+    },
     ReferencedIdentifier(path) {
       const symbol = path.node.name;
       if (symbol !== 'Function' && symbol !== 'AsyncFunction' && symbol !== 'eval') return;

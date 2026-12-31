@@ -47,6 +47,25 @@ pnpm exec wrangler dev --local
 
 `/?name=cloud` にアクセスすると `{"name":"CLOUD"}` が返ります。ドライランでは公開せずに配布ファイルを確認できます。古いモジュールが混入しないよう、`compiled/` には今回のビルド結果だけを置きます。
 
+この例を `2026-08-04` より前の[互換性日付](https://developers.cloudflare.com/workers/configuration/compatibility-flags/)で使う場合は `nodejs_compat` を指定してください。古い日付では、Node.js のモジュールによって追加のフラグが必要です。`import.meta.url` を使って URL を作る依存パッケージは、`2026-11-17` より前の日付で `new_module_registry` が必要になる場合があります。Phinbel が組み込む WebP コーデックは新旧どちらの設定でも動作します。
+
+### fetch だけを使う Worker で初期化を遅らせる
+
+起動処理が重い場合は、ビルドしたモジュールを最初のリクエストで読み込めます。対象は、デフォルトエクスポートが `fetch` メソッドだけを持つオブジェクトの Worker です。ビルド後に次のファイルを `compiled/entry.mjs` に保存します。
+
+```js
+export default {
+  async fetch(request, env, ctx) {
+    const { default: handler } = await import('./worker.mjs');
+    return handler.fetch(request, env, ctx);
+  },
+};
+```
+
+`main` を `compiled/entry.mjs` に変更し、`rules` に `{ "type": "ESModule", "globs": ["**/worker.mjs"], "fallthrough": false }` を追加します。上記の Wasm のルールと `no_bundle`、`find_additional_modules` の指定は維持します。ドライランに JS ファイルが両方と必要な Wasm が含まれることを確認し、初回と 2 回目以降のリクエストを試してください。
+
+初期化にかかる CPU 時間も最初のリクエストに算入されます。モジュールは isolate ごとにキャッシュされるため、リクエスト固有のデータや I/O オブジェクトをモジュールのトップレベルに保持しないでください。この例では名前付きエクスポート、クラス、定期実行、キューの処理を引き継げません。
+
 ## 実行できる操作の例
 
 同じライブラリーでも、ここに挙げた範囲を超える API には Node.js や OS 固有の機能が必要な場合があります。利用するバージョン、引数、戻り値を個別に確認してください。

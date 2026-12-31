@@ -8,12 +8,16 @@ import { imageSize } from 'image-size';
 
 import pixels from './pixels.cjs';
 
+// Both binaries are linked below. Skip Emscripten's unused URL resolution
+// when the legacy Worker module registry has no import.meta.url.
+const moduleOptions = { locateFile: (file: string) => file };
+
 export async function encodeWebP(
   input: Parameters<typeof pixels.convert>[0],
   config: Partial<EncodeOptions>,
 ) {
   const image = pixels.convert(input, 4);
-  const module = await initEmscriptenModule<Encoder>(encoder, enc);
+  const module = await initEmscriptenModule<Encoder>(encoder, enc, moduleOptions);
   const bytes = module.encode(Uint8Array.from(image.data), image.width, image.height, {
     ...defaultOptions,
     ...config,
@@ -31,7 +35,7 @@ export async function decodeWebP(data: Uint8Array, preserveBands = false) {
   const chunk = String.fromCharCode(...data.subarray(12, 16));
   if (chunk === 'VP8X' && data[20] & 2) throw new Error('Animated WebP is unavailable');
   const alpha = (chunk === 'VP8X' && data[20] & 16) || (chunk === 'VP8L' && data[24] & 16);
-  const module = await initEmscriptenModule<Decoder>(decoder, dec);
+  const module = await initEmscriptenModule<Decoder>(decoder, dec, moduleOptions);
   const decoded = module.decode(Uint8Array.from(data));
   if (!decoded || header.width !== decoded.width || header.height !== decoded.height)
     throw new Error('WebP decoding failed');
