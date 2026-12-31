@@ -25,6 +25,7 @@ hoistPattern:
 # The fixtures use the JS fallbacks. esbuild and workerd resolve their
 # platform binaries from optional dependencies without postinstall scripts.
 allowBuilds:
+  tesseract.js: false
   onnxruntime-node: false
   protobufjs: false
   # The installer fixtures only need their entry points. Never run a platform-specific postinstall.

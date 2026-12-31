@@ -7,6 +7,7 @@ import { postgresSource } from './pglite-source.js';
 // of the exact published version together. Never compile a buffer at runtime.
 type Row = [string, string | string[], string | string[], boolean?];
 const files: Row[] = [
+  ['tesseract.js-core', '7.0.0', 'tesseract-core.js'],
   ['@duckdb/duckdb-wasm', '1.33.1-dev57.0', 'dist/duckdb-node-blocking.cjs', true],
   ['@electric-sql/pglite', '0.6.4', ['dist/chunk-CN4FP43F.js', 'dist/chunk-7UUTIDJI.js'], true],
   ['onnxruntime-web', '1.31.1', ['dist/ort.bundle.min.mjs', 'dist/ort.wasm.bundle.min.mjs']],
@@ -109,6 +110,18 @@ export function wasmSource(
   track?: (file: string) => void,
 ) {
   switch (name) {
+    case 'tesseract.js-core': {
+      const tail = code.indexOf(
+        'if(typeof exports==="object"&&typeof module==="object"){module.exports=TesseractCore;',
+      );
+      if (tail < 0) return code;
+      return link(
+        code.slice(0, tail) + 'export default TesseractCore;',
+        './tesseract-core.wasm',
+        'var e=moduleArg,aa="object"==typeof window,ba="undefined"!=typeof WorkerGlobalScope,ca="object"==typeof process&&process.versions?.node&&"renderer"!=process.type,',
+        'var e={' + instantiate + ',...moduleArg},aa=false,ba=false,ca=false,',
+      );
+    }
     case '@duckdb/duckdb-wasm': {
       const start = code.indexOf('instantiateWasm(e,r){globalThis.DUCKDB_RUNTIME={};');
       const end = code.indexOf('instantiateImpl(e){', start);

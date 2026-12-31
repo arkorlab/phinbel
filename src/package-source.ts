@@ -6,6 +6,7 @@ import { instrumentationRules, instrumentationSource } from './instrumentation-s
 import { kuromojin } from './japanese-source.js';
 import { moduleRules, moduleSource } from './modules-source.js';
 import { napiRules, napiSource } from './napi-source.js';
+import { ocrSource } from './ocr-source.js';
 import { optionalRules, optionalSource } from './optional-source.js';
 import { adapterRequest, packageAssets } from './package-assets.js';
 import { pdfReader, pdfWorker, pdfFiles } from './pdf-source.js';
@@ -17,6 +18,20 @@ import { watchRules, watchSource } from './watch-source.js';
 
 type Row = [string, string | string[], string | string[], string, boolean?];
 const files: Row[] = [
+  [
+    'node-tesseract-ocr',
+    '2.2.1',
+    'src/index.js',
+    'Run Tesseract Wasm on local image data and return text, TSV or hOCR.',
+    true,
+  ],
+  [
+    'tesseract.js',
+    '7.0.0',
+    ['src/createWorker.js', 'src/worker-script/index.js'],
+    'Run one in-process Wasm OCR instance per worker with English or local traineddata.',
+    true,
+  ],
   [
     '@duckdb/node-bindings',
     '2.0.1-r.2',
@@ -1259,6 +1274,12 @@ export function packageSource(
   const assets = packageAssets(file, entry, track);
   const bundled = '/bundle/node_modules/' + name + '/' + entry;
   switch (name) {
+    case 'node-tesseract-ocr':
+      return code.includes('require("child_process").exec')
+        ? 'module.exports=require(' + adapterRequest(file, 'ml/tesseract.js') + ');'
+        : code;
+    case 'tesseract.js':
+      return ocrSource(entry, file, code, track);
     case '@duckdb/node-bindings': {
       if (!code.includes('const getNativeNodeBinding =')) return code;
       // Use this binding release's public enum values. The library version
