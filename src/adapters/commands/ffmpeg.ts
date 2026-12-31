@@ -1,11 +1,12 @@
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { dirname, extname, join, resolve } from 'node:path';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { dirname, extname, resolve } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { buffer } from 'node:stream/consumers';
 
 import initialize from '@ffmpeg/core';
 
 import { LocalChild } from './child.js';
+import { modulePath } from './ffmpeg-installer.js';
 
 type Tool = 'ffmpeg' | 'ffprobe';
 interface Core {
@@ -25,15 +26,6 @@ interface Options {
   stdio?: Array<string | number>;
 }
 
-// The two entry points share a single linked Wasm file. This path refers
-// to real module bytes in /bundle, not an OS executable or a temporary stub.
-function modulePath() {
-  const names = readdirSync('/bundle', { recursive: true, encoding: 'utf8' }).filter((name) =>
-    /(?:^|\/)ffmpeg-core(?:-[\w]+)?\.wasm$/.test(name),
-  );
-  if (names.length !== 1) throw new Error('Expected one linked FFmpeg Wasm module');
-  return join('/bundle', names[0]);
-}
 function pipe(arg: string, standard: number) {
   if (arg === '-' || arg === 'pipe:') return standard;
   const match = /^pipe:(\d+)$/.exec(arg);
@@ -139,7 +131,12 @@ function run(command: string, args: string[], cwd: string, pipes = new Map<numbe
   };
 }
 
-export function spawn(command: string, args: string[], options: Options = {}) {
+export function spawn(
+  command: string,
+  args: string[],
+  options: Options = {},
+  lists?: Record<string, { stdout: string; stderr: string }>,
+) {
   const child = new LocalChild();
   if (Array.isArray(options.stdio)) {
     if (options.stdio.length > 32) throw new RangeError('Too many media pipes');
@@ -150,6 +147,16 @@ export function spawn(command: string, args: string[], options: Options = {}) {
     const pipes = new Map<number, Buffer>();
     try {
       const probe = kind(command, values) === 'ffprobe';
+      // Match the entire argument list. Anything else still runs on a
+      // fresh instance, including all file and pipe operations.
+      if (!probe && lists && values.length <= 2) {
+        const result = lists[JSON.stringify(values)];
+        if (result) {
+          child.stdout.write(result.stdout);
+          child.stderr.write(result.stderr);
+          return 0;
+        }
+      }
       await Promise.all(
         inputIndices(probe, values).map(async (i) => {
           const fd = pipe(values[i], 0);
@@ -173,20 +180,4 @@ export function spawnSync(command: string, args: string[], options: Options = {}
   const result = run(command, args.map(String), options.cwd ?? process.cwd());
   const text = (value: Buffer) => (options.encoding ? value.toString(options.encoding) : value);
   return { status: result.status, stdout: text(result.stdout), stderr: text(result.stderr) };
-}
-export function installer(tool: Tool) {
-  let version: string | undefined;
-  return {
-    get path() {
-      return modulePath();
-    },
-    get version() {
-      if (version) return version;
-      const data = run(tool, ['-version'], process.cwd()).stdout.toString();
-      version = /\bversion\s+(\S+)/.exec(data)?.[1];
-      if (!version) throw new Error('Cannot determine the linked ' + tool + ' version');
-      return version;
-    },
-    url: 'https://github.com/ffmpegwasm/ffmpeg.wasm',
-  };
 }

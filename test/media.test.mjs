@@ -84,10 +84,62 @@ test('fluent-ffmpeg and ffmpeg use real codecs and format discovery', async (t) 
   `,
     picture +
       `
-    const formats=await promisify(fluent.getAvailableFormats)();
-    assert.ok(formats.mp4.canMux);
-    const info=await ffmpeg(path);
-    assert.equal(info.metadata.raw.streams[0].height,24);
+    const Instance=WebAssembly.Instance;
+    let instances=0;
+    WebAssembly.Instance=new Proxy(Instance,{
+      construct(target,args,receiver){
+        instances++;
+        return Reflect.construct(target,args,receiver);
+      }
+    });
+    try {
+      const formats=await promisify(fluent.getAvailableFormats)();
+      assert.ok(formats.mp4.canMux);
+      assert.ok((await promisify(fluent.getAvailableEncoders)()).mpeg4);
+      assert.ok((await promisify(fluent.getAvailableCodecs)()).png);
+      assert.ok((await promisify(fluent.getAvailableFilters)()).scale);
+      assert.equal(instances,0);
+      const info=await ffmpeg(path);
+      assert.ok(info.info_configuration.formats.encode.includes('mp4'));
+      assert.ok(info.info_configuration.codecs.encode.includes('mpeg4'));
+      assert.equal(info.metadata.raw.streams[0].height,24);
+      assert.equal(instances,1);
+    } finally {
+      WebAssembly.Instance=Instance;
+    }
+  `,
+    /ffmpeg-core.*\.wasm$/,
+  );
+});
+
+test('FFmpeg discovery preserves both streams and runs nonstandard arguments on the engine', async (t) => {
+  await checkWorker(
+    t,
+    `
+    import {once} from 'node:events';
+    import {buffer} from 'node:stream/consumers';
+    import {spawn} from '../../dist/adapters/commands/ffmpeg-lists.js';
+    import {spawnSync} from '../../dist/adapters/commands/ffmpeg.js';
+  `,
+    `
+    async function run(args) {
+      const process=spawn('ffmpeg',args);
+      const [stdout,stderr,[status]]=await Promise.all([
+        buffer(process.stdout),buffer(process.stderr),once(process,'close')
+      ]);
+      return {stdout,stderr,status};
+    }
+    // The synchronous entry always executes the linked Wasm.
+    const args=['-hide_banner','-formats'];
+    const expected=spawnSync('ffmpeg',args);
+    assert.equal(expected.status,0);
+    const actual=await run(args);
+    assert.deepEqual(actual,expected);
+    actual.stdout.fill(0);
+    assert.deepEqual(await run(args),expected);
+    const invalid=await run(['-loglevel','missing-level','-formats']);
+    assert.notEqual(invalid.status,0);
+    assert.match(invalid.stderr.toString(),/missing-level/);
   `,
     /ffmpeg-core.*\.wasm$/,
   );

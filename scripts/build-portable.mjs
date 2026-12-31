@@ -133,3 +133,4 @@ await writeNotices(outdir + '/', password, database, lzma, canvas, level, down, 
 
 await import('./build-callbacks.mjs');
 await import('./build-duckdb.mjs');
+await import('./build-ffmpeg.mjs');

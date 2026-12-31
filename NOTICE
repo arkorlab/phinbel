@@ -29,7 +29,8 @@ Its JavaScript loader initializes a precompiled CPU backend synchronously.
 
 Additional modules can be linked into a Worker from installed dependencies.
 The Phinbel license does not replace their terms. In particular, the media
-adapter uses @ffmpeg/core 0.12.10 (GPL-2.0-or-later) and the 7-Zip adapter
+adapter uses @ffmpeg/core 0.12.10 (GPL-2.0-or-later). The build records its
+version and capability listings in portable/ffmpeg-*.cjs. The 7-Zip adapter
 uses 7z-wasm 1.2.0 (GNU LGPL with the unRAR restriction for 7zz.*.js and
 7zz.wasm, see 7z-wasm/License.txt). Review the applicable license, notice
 and source distribution requirements before redistributing those outputs.

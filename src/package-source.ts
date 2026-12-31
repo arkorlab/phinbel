@@ -1453,7 +1453,7 @@ export function packageSource(
     case '@ffprobe-installer/ffprobe':
       return code.includes('Could not find ff') && code.includes('verifyFile')
         ? 'module.exports=require(' +
-            adapterRequest(file, 'commands/ffmpeg.js') +
+            adapterRequest(file, 'commands/ffmpeg-installer.js') +
             ').installer("' +
             name.split('/')[1] +
             '");'
@@ -1508,7 +1508,12 @@ export function packageSource(
           'if (fallback !== "ffprobe") return fallback;',
           'if (fallback !== "ffprobe" || ffmpegPath.endsWith(".wasm")) return fallback;',
         );
-      const id = adapterRequest(file, 'commands/ffmpeg.js');
+      const id = adapterRequest(
+        file,
+        name === 'ffmpeg' || name === 'fluent-ffmpeg'
+          ? 'commands/ffmpeg-lists.js'
+          : 'commands/ffmpeg.js',
+      );
       return code
         .replace(/from "(?:node:)?child_process"/g, 'from ' + id)
         .replace(/require\(["'](?:node:)?child_process["']\)/g, 'require(' + id + ')');

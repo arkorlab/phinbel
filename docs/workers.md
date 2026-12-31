@@ -64,6 +64,12 @@ These are examples of supported operations. Check the exact release, arguments a
 | Services                  | Server test clients use the local Worker HTTP bridge. `@grpc/grpc-js` 1.14.7 accepts insecure loopback bindings with binary gRPC-Web transport. The original handlers, serializers and interceptors run in the Worker. A client buffers requests until half-close. No live bidirectional transport, TCP listener, TLS or HTTP/2 server.                                                                                                                                                                                                                                                                                                                     |
 | Passwords and compression | Selected bcrypt and Argon2 wrappers keep their library formats and use JS implementations. Compression adapters use JS or linked Wasm. Check the real input sizes and cost parameters against the Worker budget.                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 
+### FFmpeg discovery and media processing
+
+The Phinbel build reads version and capability information from the pinned FFmpeg and FFprobe module. Only exact discovery commands issued by `ffmpeg` and `fluent-ffmpeg` use the generated lists. Other arguments, file inspection and conversions run on fresh Wasm instances.
+
+In the [image metadata test](../test/media.test.mjs), `ffmpeg@1.1.3` uses no instances for format or encoder discovery and one for FFprobe. Each instance starts with 32 MiB of linear memory. Allow room for the media itself and any concurrent calls.
+
 ### Testing HTTP routes
 
 The [local request tests](../test/server-entries.test.mjs) use Fastify 5.12.10's `app.inject()` to validate path parameters and return only the fields in the response schema. With `find-my-way` 9.11.0 you can match hosts, decode paths and add routes after `compile()`. The interpreter runs the generated code, so do not expect `compile()` to make lookups faster. Use trusted route definitions and schemas.
