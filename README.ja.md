@@ -189,7 +189,7 @@ overrides:
 
 ### Worker で使える Node.js 組み込みモジュール
 
-この節のアダプターは次のリリースで提供します。今すぐ試すには [`main` のソースからビルド](#試す)してください。
+この節のアダプターは Phinbel 0.2.0 以降で使えます。
 
 アプリや依存パッケージのインポートはそのまま使えます。CLI とプラグインは `node:` 付きの名前と省略した名前の両方を認識し、CommonJS の `require()` と文字列リテラルの動的な `import()` にも対応します。`phinbel add` や `overrides` は不要です。`registry.builtins` では以下のモジュールを `node:` 付きの名前で個別に選べます。
 
@@ -460,7 +460,7 @@ Cache Components が有効なときは、Turbopack が `next-js` 条件で選ん
 
 ## リリース
 
-署名付きタグから GitHub Actions がテストとパッケージ作成を行い、承認後に npm へ公開します。[0.1.1](https://github.com/arkorlab/phinbel/releases/tag/v0.1.1) の次のリリースからは npm Trusted Publishing を使います。毎回、公開物と GitHub Actions の来歴証明（provenance）を照合してから、GitHub Release の下書きを作成します。[リリース手順](CONTRIBUTING.md#releasing-phinbel)を参照してください。
+署名付きタグから GitHub Actions がテストとパッケージ作成を行い、承認後に npm へ公開します。0.2.0 以降は npm Trusted Publishing を使います。毎回、公開物と GitHub Actions の来歴証明（provenance）を照合してから、GitHub Release の下書きを作成します。[リリース手順](CONTRIBUTING.md#releasing-phinbel)を参照してください。
 
 ## ライセンス
 
