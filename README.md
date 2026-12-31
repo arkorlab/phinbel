@@ -157,7 +157,7 @@ overrides:
 
 ### Node.js built-ins on Workers
 
-These adapters are on `main` and will ship in the next release. To try them now, [build from source](#try-the-source-build).
+The adapters in this section require Phinbel 0.2.0 or later.
 
 Keep the usual Node imports. The CLI and plugins recognize the names below with and without `node:`, including CommonJS calls and literal dynamic imports. No `phinbel add` or project overrides are needed. Each row can be selected independently in `registry.builtins` using its `node:` name.
 
@@ -492,7 +492,7 @@ privately as described in the [security policy](SECURITY.md).
 
 ## Releases
 
-GitHub Actions tests and packs each signed tag before a maintainer approves publication. Releases after [0.1.1](https://github.com/arkorlab/phinbel/releases/tag/v0.1.1) use npm Trusted Publishing. The workflow verifies the published tarball and its provenance before drafting the GitHub Release. See the [release instructions](CONTRIBUTING.md#releasing-phinbel).
+GitHub Actions tests and packs each signed tag before a maintainer approves publication. Starting with 0.2.0, Phinbel uses npm Trusted Publishing. The workflow verifies the published tarball and its provenance before drafting the GitHub Release. See the [release instructions](CONTRIBUTING.md#releasing-phinbel).
 
 ## License
 

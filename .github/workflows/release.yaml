@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Signed release tag (v0.1.1)
+        description: Signed release tag matching the package version (vMAJOR.MINOR.PATCH)
         required: true
         type: string
       dry-run:
