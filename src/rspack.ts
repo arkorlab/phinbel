@@ -1,36 +1,68 @@
 import { statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 
-import type { Compiler } from '@rspack/core';
+import type { Compiler, Module, ResolveData } from '@rspack/core';
 
-import type { Options } from './core.js';
-import { requestNames } from './filters.js';
+import { createResolver, type Finding, type Options } from './core.js';
+import { requestFilter, requestNames } from './filters.js';
+import { warnFinding } from './findings.js';
 import { getRegistry, getSourceRules } from './registry.js';
 import { workerExternal } from './runtime-bindings.js';
 import { compilerRuntime } from './webpack.js';
 
 type Category = 'esm' | 'commonjs';
+type Runtime = ReturnType<typeof compilerRuntime>;
+type Targets = ReturnType<typeof virtualTargets>;
 const name = 'phinbel';
 const prefix = '\0phinbel/';
 
-// Rspack 2 omits dependencyType from normalModuleFactory.resolve. Only its
-// native resolver can distinguish two edges for the same (issuer, request).
-// Give it aliases for private requests so probes, other plugins and
-// unrelated subpaths still see the original.
-export function applyRspack(compiler: Compiler, options: Options) {
-  const registry = getRegistry(options.registry);
-  const { loader, resolve } = compilerRuntime(options, compiler, registry);
-  if (loader) compiler.options.module.rules.unshift(loader);
-  // Most source edits only need the loader. Two import-only XZ releases
-  // also need a root lookup for require().
-  const sources = requestNames(
-    options,
-    registry,
-    getSourceRules(registry).filter(({ name }) => name === 'node-liblzma'),
-  );
-  if (!sources.size) return;
+// Rule-level resolve settings aren't visible to a standalone resolver.
+// Rsbuild's CSS rules apply preferRelative to styles, not JS issuers.
+function customResolution(rules: Compiler['options']['module']['rules']): boolean {
+  return rules.some((rule) => {
+    if (!rule || typeof rule !== 'object') return false;
+    if (rule.test instanceof RegExp && rule.test.source === '\\.css$') return false;
+    const { resolve, oneOf, rules } = rule;
+    if (
+      resolve &&
+      Object.keys(resolve).some((key) => key !== 'fullySpecified' || resolve.fullySpecified)
+    )
+      return true;
+    return (oneOf && customResolution(oneOf)) || (rules && customResolution(rules));
+  });
+}
 
-  const routes = new Map<string, Category | 'both'>();
+// A candidate can be unsupported in just one format. Report warnings
+// only for dependencies that were actually requested, once per edge.
+// Rspack exposes a lazy module collection; leave it untouched on misses.
+function reportWarnings(modules: Iterable<Module>, warnings: Map<string, Finding>) {
+  if (!warnings.size) return;
+  const issuers = new Set([...warnings.values()].map((finding) => finding.importer));
+  for (const mod of modules) {
+    const issuer = mod.nameForCondition();
+    if (!issuer || !issuers.has(issuer)) continue;
+    const visit = (block: Pick<Module, 'dependencies' | 'blocks'>) => {
+      for (const { request, category } of block.dependencies) {
+        if (!request) continue;
+        const id = key(issuer, category, request);
+        const finding = warnings.get(id);
+        if (finding) {
+          warnings.delete(id);
+          warnFinding(finding);
+        }
+      }
+      for (const child of block.blocks) visit(child);
+    };
+    visit(mod);
+    if (!warnings.size) break;
+  }
+}
+
+const key = (issuer: string, scope: string | null | undefined, request: string) =>
+  JSON.stringify([issuer, scope, request]);
+
+// Both resolution paths share the live per-issuer targets and watch inputs.
+function virtualTargets(compiler: Compiler, sources: Set<string>, audit: boolean) {
   // The native alias table is frozen on the first build. Point it to
   // virtual package directories so each live lookup can select a new file
   // before Rspack applies its loader and parser rules.
@@ -40,7 +72,7 @@ export function applyRspack(compiler: Compiler, options: Options) {
   // different installed copy of the same package for the same category.
   const directory = (category: Category, source: string) =>
     './.phinbel/' + encodeURIComponent(source) + '/' + category;
-  if (options.mode !== 'audit') {
+  if (!audit) {
     virtual.apply(compiler);
     const byDependency = (compiler.options.resolve.byDependency ??= {});
     for (const category of ['esm', 'commonjs'] as const) {
@@ -61,14 +93,11 @@ export function applyRspack(compiler: Compiler, options: Options) {
     }
   }
 
-  const key = (issuer: string, layer: string | null | undefined, request: string) =>
-    JSON.stringify([issuer, layer, request]);
-
   // A private manifest hides the other candidates from Rspack. Keep their
   // paths across incremental builds that reuse this resolution entirely.
-  const inputs = new Map<string, Set<string>>();
+  const inputs = new Map<string, { paths: Set<string>; resource: string }>();
   compiler.hooks.afterCompile.tap(name, (compilation) => {
-    for (const paths of inputs.values()) {
+    for (const { paths } of inputs.values()) {
       for (const path of paths) {
         const stat = statSync(path, { throwIfNoEntry: false });
         if (!stat) compilation.missingDependencies.add(path);
@@ -77,74 +106,267 @@ export function applyRspack(compiler: Compiler, options: Options) {
     }
   });
   compiler.hooks.watchRun.tap(name, () => {
-    // Watching a candidate triggers a build. Invalidate its manifest too
-    // so the native resolver actually revisits the corresponding import.
+    // Invalidate the resource the resolver actually used. When a fallback
+    // was absent, no importer depends on the virtual manifest yet.
     if (!inputs.size) return;
     const changed = [...(compiler.modifiedFiles ?? []), ...(compiler.removedFiles ?? [])];
     if (!changed.length) return;
     const modified = new Set(compiler.modifiedFiles);
-    for (const [manifest, paths] of inputs) {
-      if (changed.some((path) => paths.has(path))) modified.add(manifest);
+    for (const { resource, paths } of inputs.values()) {
+      if (changed.some((path) => paths.has(path))) modified.add(resource);
     }
     compiler.modifiedFiles = modified;
   });
 
-  // This is the category-aware hook before module creation. Run after project
-  // externals, leaving bundling to Rspack. getResolve inherits the exact
-  // byDependency settings for the request, including project aliases.
-  const existing = compiler.options.externals ?? [];
-  compiler.options.externals = [
-    ...(Array.isArray(existing) ? existing : [existing]),
-    ({ request, context, contextInfo, dependencyType, getResolve }) => {
-      const issuer = contextInfo?.issuer;
-      const binding = workerExternal(request, issuer);
-      if (binding) return 'var ' + binding;
-      if (!request || !sources.has(request) || !issuer || !context || !getResolve) return;
-      if (dependencyType !== 'esm' && dependencyType !== 'commonjs') return;
-      // Return synchronously for unrelated edges. Only candidate requests
-      // need a promise for Rspack's category-specific lookup.
-      return new Promise<string | null | false>((done) => {
-        getResolve()(context, request, (error, result, resource) => {
-          if (error) return done(null);
-          if (result === false || resource?.query || resource?.fragment) return done(false);
-          done(resource?.path ?? result ?? null);
-        });
-      }).then((original) => {
-        if (original === false) return;
-        const kind = dependencyType === 'commonjs' ? 'require' : 'import';
-        const dir = join(context, directory(dependencyType, request));
-        const filename = join(dir, 'package.json');
-        const paths = new Set<string>();
-        inputs.set(filename, paths);
-        const target = resolve(request, issuer, original, kind, {
-          fileDependencies: paths,
-          missingDependencies: paths,
-        });
-        if (!target) return;
-        // writeModule emits a watch event. Avoid re-triggering the same build.
-        if (current.get(dir) !== target) {
-          const main = relative(dir, target).split(sep).join('/');
-          const { mainFields, byDependency } = compiler.options.resolve;
-          const fields = [
-            'main',
-            ...(mainFields ?? []),
-            ...(byDependency?.[dependencyType]?.mainFields ?? []),
-          ];
-          const manifest = Object.fromEntries(
-            fields.filter((key) => key !== '...').map((key) => [key, main]),
-          );
-          virtual.writeModule(filename, JSON.stringify(manifest));
-          current.set(dir, target);
+  function redirect(
+    category: Category,
+    request: string,
+    context: string,
+    issuer: string,
+    original: string | null,
+    decide: Runtime['resolve'],
+  ) {
+    const kind = category === 'commonjs' ? 'require' : 'import';
+    const dir = join(context, directory(category, request));
+    const filename = join(dir, 'package.json');
+    const paths = new Set<string>();
+    const target = decide(request, issuer, original, kind, {
+      fileDependencies: paths,
+      missingDependencies: paths,
+    });
+    if (paths.size)
+      inputs.set(filename, { paths, resource: !target && original ? original : filename });
+    else inputs.delete(filename);
+    if (!target) return false;
+    // writeModule emits a watch event. Avoid re-triggering the same build.
+    if (current.get(dir) !== target) {
+      const main = relative(dir, target).split(sep).join('/');
+      const { mainFields, byDependency } = compiler.options.resolve;
+      const fields = [
+        'main',
+        ...(mainFields ?? []),
+        ...(byDependency?.[category]?.mainFields ?? []),
+      ];
+      const manifest = Object.fromEntries(
+        fields.filter((key) => key !== '...').map((key) => [key, main]),
+      );
+      virtual.writeModule(filename, JSON.stringify(manifest));
+      current.set(dir, target);
+    }
+    return true;
+  }
+
+  function bind(context: string, request: string, binding: string) {
+    // Rspack's externals use the original name. Bind just the generated
+    // facade's internal request through a private virtual CommonJS file.
+    const file = './.phinbel/' + encodeURIComponent(request) + '.cjs';
+    const path = join(context, file);
+    if (!current.has(path)) {
+      virtual.writeModule(path, 'module.exports = ' + binding);
+      current.set(path, binding);
+    }
+    return file;
+  }
+  return { redirect, bind };
+}
+
+// In ordinary Worker builds keep unrelated requests entirely in Rspack.
+// Ignore the afterResolve call: loader and parser selection would be too late.
+function filterRequests(
+  compiler: Compiler,
+  options: Options,
+  sources: Set<string>,
+  runtime: Runtime,
+  targets: Targets,
+) {
+  const { byDependency } = compiler.options.resolve;
+  for (const [kind, branch] of Object.entries(byDependency ?? {})) {
+    if (kind === 'esm' || kind === 'commonjs') {
+      branch.alias = { ...branch.alias, [prefix + 'only-' + kind]: prefix + kind };
+      continue;
+    }
+    // URLs, workers, CSS, etc. retain their native resolution.
+    const fallback = { ...branch.fallback };
+    for (const route of ['esm', 'commonjs', 'both', 'only-esm', 'only-commonjs'])
+      fallback[prefix + route] = '';
+    branch.fallback = fallback;
+  }
+  const warnings = new Map<string, Finding>();
+  const filter = requestFilter(sources, true);
+  let late = false;
+  // This native filter runs before JS factory hooks. If another plugin
+  // uses those hooks, let it see (and possibly rewrite) the original.
+  compiler.hooks.compilation.tap(
+    { name, stage: Infinity },
+    (compilation, { normalModuleFactory: factory }) => {
+      warnings.clear();
+      // Optional dependencies can fail normally after a sibling import
+      // was redirected. Show the user's original specifier in diagnostics.
+      compilation.hooks.statsFactory.tap(name, (stats) => {
+        for (const kind of ['warning', 'error']) {
+          stats.hooks.extract.for(kind).tap({ name, stage: Infinity }, (result) => {
+            if (result.message?.includes(prefix))
+              result.message = result.message
+                .replaceAll(/\0phinbel\/[\w-]+\//g, '')
+                .replaceAll(/ for matched aliased key '\0phinbel\/[\w-]+'/g, '');
+          });
         }
-        // Record the enabled categories, never the order of concurrent hooks.
-        const id = key(issuer, contextInfo.issuerLayer, request);
-        const previous = routes.get(id);
-        routes.set(id, previous && previous !== dependencyType ? 'both' : dependencyType);
       });
+      compilation.hooks.finishModules.tap(name, (modules) => reportWarnings(modules, warnings));
+      const { beforeResolve, factorize, resolve } = factory.hooks;
+      late = beforeResolve.isUsed() || factorize.isUsed();
+      if (late)
+        resolve.tap(name, (data) => {
+          if (filter.test(data.request)) replace(data);
+        });
     },
-  ];
+  );
+  new compiler.rspack.NormalModuleReplacementPlugin(filter, (data) => {
+    if (!late && !data.createData) replace(data);
+  }).apply(compiler);
+
+  // NormalModuleReplacementPlugin lacks the dependency type. Probe both
+  // branches on an exact match; let Rspack select one with byDependency.
+  function probe(category: Category) {
+    const resolver = compiler.resolverFactory.get('normal', { dependencyType: category });
+    const { resolve: decide } = createResolver(
+      {
+        ...options,
+        onFinding(f) {
+          if (f.action === 'unsupported') warnings.set(key(f.importer, category, f.source), f);
+        },
+      },
+      runtime.settings(),
+    );
+    return (request: string, context: string, issuer: string) => {
+      let original: string | null | false;
+      try {
+        original = resolver.resolveSync({}, context, request);
+      } catch {
+        original = null;
+      }
+      // resolveSync returns Rspack's escaped resource string, including
+      // any resource query and fragment. Literal hashes use U+200B.
+      if (original === false || (original && /[?]|(?<!\u200b)#/.test(original))) return false;
+      if (original) original = original.replaceAll('\u200b#', '#');
+      if (targets.redirect(category, request, context, issuer, original, decide)) return true;
+      // Distinguish a failed lookup from a successful but unchanged one.
+      return original === null ? null : false;
+    };
+  }
+  let esm: ReturnType<typeof probe> | undefined;
+  let cjs: typeof esm;
+  function replace(data: ResolveData) {
+    const { issuer } = data.contextInfo;
+    const { request, context } = data;
+    if (!issuer) return;
+    const binding = workerExternal(request, issuer);
+    if (binding) {
+      data.request = targets.bind(context, request, binding);
+      return;
+    }
+    if (!sources.has(request)) return;
+    const imported = (esm ??= probe('esm'))(request, context, issuer);
+    const required = (cjs ??= probe('commonjs'))(request, context, issuer);
+    if (!imported && !required) return;
+    // If the other format is missing, leave it unaliased. A failing
+    // alias turns even an optional require inside try/catch into an error.
+    let route = imported && required ? 'both' : imported ? 'esm' : 'commonjs';
+    if (imported === null || required === null) route = 'only-' + route;
+    data.request = prefix + route + '/' + request;
+  }
+}
+
+// Rspack 2 omits dependencyType from normalModuleFactory.resolve. Only its
+// native resolver can distinguish two edges for the same (issuer, request).
+// Give it aliases for private requests so probes, other plugins and
+// unrelated subpaths still see the original.
+export function applyRspack(compiler: Compiler, options: Options) {
+  const registry = getRegistry(options.registry);
+  const runtime = compilerRuntime(options, compiler, registry);
+  const { loader, resolve } = runtime;
+  if (loader) compiler.options.module.rules.unshift(loader);
+  // Most source edits only need the loader. Two import-only XZ releases
+  // also need a root lookup for require().
+  const sources = requestNames(
+    options,
+    registry,
+    getSourceRules(registry).filter(({ name }) => name === 'node-liblzma'),
+  );
+  if (!sources.size) return;
+
+  const routes = new Map<string, Category | 'both'>();
+  const customCategories = compiler.options.resolve.byDependency !== undefined;
+  const targets = virtualTargets(compiler, sources, options.mode === 'audit');
+
+  // Wait for project plugins and Rspack's target defaults. Install just
+  // one resolution path before Rspack compiles the externals list.
+  const initial = compiler.options.externals;
+  compiler.options.externals ??= [];
+  let filtered = false;
+  compiler.hooks.afterEnvironment.tap({ name, stage: Infinity }, () => {
+    const { externalsPresets: preset, externals, resolve: host } = compiler.options;
+    const project = Array.isArray(externals) ? externals : externals ? [externals] : [];
+    // A callback, strict mode and overrides require a decision on the
+    // actual edge. Likewise, leave project externals and custom resolution
+    // in control of the original request.
+    if (
+      (!options.mode || options.mode === 'safe') &&
+      !options.onFinding &&
+      !options.registry &&
+      !Object.keys(options.overrides ?? {}).length &&
+      !project.length &&
+      !compiler.options.plugins.some(
+        (plugin) => plugin instanceof compiler.rspack.ExternalsPlugin,
+      ) &&
+      !preset.node &&
+      !preset.electron &&
+      !preset.nwjs &&
+      !host.pnp &&
+      !customCategories &&
+      compiler.hooks.normalModuleFactory.taps.length === 1 &&
+      !customResolution(compiler.options.module.rules)
+    ) {
+      filtered = true;
+      if (initial === undefined) compiler.options.externals = undefined;
+      filterRequests(compiler, options, sources, runtime, targets);
+      return;
+    }
+
+    // This is the category-aware hook before module creation. Run after project
+    // externals, leaving bundling to Rspack. getResolve inherits the exact
+    // byDependency settings for the request, including project aliases.
+    compiler.options.externals = [
+      ...project,
+      ({ request, context, contextInfo, dependencyType, getResolve }) => {
+        const issuer = contextInfo?.issuer;
+        const binding = workerExternal(request, issuer);
+        if (binding) return 'var ' + binding;
+        if (!request || !sources.has(request) || !issuer || !context || !getResolve) return;
+        if (dependencyType !== 'esm' && dependencyType !== 'commonjs') return;
+        // Return synchronously for unrelated edges. Only candidate requests
+        // need a promise for Rspack's category-specific lookup.
+        return new Promise<string | null | false>((done) => {
+          getResolve()(context, request, (error, result, resource) => {
+            if (error) return done(null);
+            if (result === false || resource?.query || resource?.fragment) return done(false);
+            done(resource?.path ?? result ?? null);
+          });
+        }).then((original) => {
+          if (original === false) return;
+          if (!targets.redirect(dependencyType, request, context, issuer, original, resolve))
+            return;
+          // Record the enabled categories, never the order of concurrent hooks.
+          const id = key(issuer, contextInfo.issuerLayer, request);
+          const previous = routes.get(id);
+          routes.set(id, previous && previous !== dependencyType ? 'both' : dependencyType);
+        });
+      },
+    ];
+  });
   if (options.mode === 'audit') return;
   compiler.hooks.normalModuleFactory.tap(name, (factory) => {
+    if (filtered) return;
     routes.clear();
     factory.hooks.resolve.tap(name, (data) => {
       if (!routes.size || !sources.has(data.request)) return;

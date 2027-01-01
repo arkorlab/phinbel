@@ -5,6 +5,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve as absolute, sep
 import type enhancedResolve from 'enhanced-resolve';
 
 import { requestNames } from './filters.js';
+import { warnFinding } from './findings.js';
 import { getRegistry, getSourceRules, type CompatibilityRegistry } from './registry.js';
 import { awsCjsOnly, runtimeSources, xzImportOnly } from './rules.js';
 import { nativeBinding } from './runtime-bindings.js';
@@ -397,9 +398,7 @@ export function createResolver(options: Options = {}, runtime: RuntimeContext = 
       throw new Error('[phinbel] ' + source + '@' + version + ' from ' + importer + ': ' + reason);
     }
     if (!options.onFinding && (action === 'unsupported' || options.mode === 'audit')) {
-      console.warn(
-        '[phinbel] ' + action + ' ' + source + '@' + version + ' from ' + importer + ': ' + reason,
-      );
+      warnFinding(finding);
     }
     return options.mode !== 'audit';
   }

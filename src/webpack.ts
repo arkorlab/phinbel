@@ -34,6 +34,7 @@ export function compilerRuntime(
   const test = transformFilter(options, registry);
   return {
     resolve,
+    settings,
     get allowNative() {
       return options.nodeCompat ?? settings().allowNative;
     },
