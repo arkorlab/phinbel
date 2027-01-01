@@ -74,8 +74,11 @@ export function phinbel(inline: PluginOptions = {}): Plugin {
         });
       }
       if (!names.size) return;
-      workerWasm(build);
       const sourceFilter = transformFilter(options, registry);
+      // A disabled registry can still have project overrides. Those need
+      // resolution only, without Wasm hooks or changes to the host's loaders.
+      if (sourceFilter || registry.rules.some((r) => r.strategy === 'adapter' && names.has(r.name)))
+        workerWasm(build);
       if (sourceFilter) {
         build.onLoad({ filter: sourceFilter, namespace: 'file' }, ({ path, suffix }) => {
           if (suffix) return;

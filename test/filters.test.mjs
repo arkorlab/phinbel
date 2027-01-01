@@ -180,10 +180,10 @@ test('esbuild retains internal bindings for native facades without a workerd con
 });
 
 test('a disabled registry installs no esbuild hooks, but overrides still work', () => {
-  const setup = (overrides) => {
+  const setup = (overrides, registry = false, initialOptions = {}, nodeCompat) => {
     const hooks = [];
-    esbuildPlugin({ configFile: false, registry: false, overrides }).setup({
-      initialOptions: {},
+    esbuildPlugin({ configFile: false, registry, overrides, nodeCompat }).setup({
+      initialOptions,
       onResolve({ filter }) {
         hooks.push(filter);
       },
@@ -191,10 +191,15 @@ test('a disabled registry installs no esbuild hooks, but overrides still work', 
         assert.fail('inactive loader');
       },
     });
+    assert.equal(initialOptions.loader, undefined);
     return hooks;
   };
   assert.deepEqual(setup(), []);
   const [filter] = setup({ legacy: './shim.js' });
   assert.ok(filter.test('legacy'));
   assert.ok(!filter.test('uuid'));
+  for (const registry of [false, {}]) {
+    const options = { conditions: ['workerd'], outdir: 'dist' };
+    assert.deepEqual(setup({ legacy: './shim.js' }, registry, options, true), [filter]);
+  }
 });
