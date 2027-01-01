@@ -1183,6 +1183,74 @@ test('Rspack warns only for unsupported branches that are used', async (t) => {
   assert.match(warnings[0], /unsupported bufferutil@4\.3\.0 .*fallback\.js/);
 });
 
+test('Rspack stops checking modules after accounting for real unsupported requests', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(join(root, 'package.json'), '{}');
+  await install(
+    root,
+    'sharp',
+    { version: '1.0.0', main: 'index.js' },
+    {
+      'index.js': 'module.exports=1',
+    },
+  );
+  const warnings = [];
+  t.mock.method(console, 'warn', (text) => warnings.push(text));
+  const loader = join(root, 'variant.cjs');
+  await writeFile(join(root, 'source.js'), '');
+  await writeFile(
+    loader,
+    `
+    module.exports = function() {
+      return this.resourceQuery === '?cjs' ? "module.exports=require('sharp')"
+        : "import value from 'sharp';export default value";
+    };
+  `,
+  );
+
+  // An unused speculative finding must not exhaust the module iterator.
+  let exhausted;
+  function* tracked(modules) {
+    exhausted = false;
+    yield* modules;
+    exhausted = true;
+  }
+  const inspect = {
+    apply(compiler) {
+      compiler.hooks.thisCompilation.tap('inspect', (compilation) => {
+        compilation.hooks.finishModules.intercept({
+          register(tap) {
+            if (tap.name !== 'phinbel') return tap;
+            return { ...tap, fn: (modules) => tap.fn(tracked(modules)) };
+          },
+        });
+      });
+    },
+  };
+  for (const [code, count] of [
+    ["import value from 'sharp';globalThis.result=value", 1],
+    // Different resource queries can share an issuer path and use different formats.
+    ["import a from './source.js?esm';import b from './source.js?cjs';globalThis.result=[a,b]", 2],
+  ]) {
+    warnings.length = 0;
+    exhausted = undefined;
+    await writeFile(join(root, 'entry.js'), code);
+    const stats = await promisify(rspack)({
+      context: root,
+      entry: './entry.js',
+      target: 'webworker',
+      mode: 'development',
+      devtool: false,
+      module: { rules: [{ test: /source\.js$/, loader }] },
+      plugins: [rspackPlugin(), inspect],
+    });
+    assert.ok(!stats.hasErrors(), stats.toString({ all: false, errors: true }));
+    assert.equal(warnings.length, count);
+    assert.equal(exhausted, false);
+  }
+});
+
 test('Rspack preserves a CommonJS-only alias when replacing an ESM import', async (t) => {
   const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
   t.after(() => rm(root, { recursive: true, force: true }));

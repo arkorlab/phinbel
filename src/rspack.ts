@@ -32,28 +32,46 @@ function customResolution(rules: Compiler['options']['module']['rules']): boolea
   });
 }
 
-// A candidate can be unsupported in just one format. Report warnings
-// only for dependencies that were actually requested, once per edge.
+// A single request can produce findings from both probes. Count actual
+// lookups separately, including modules that share an issuer path.
+interface PendingWarning {
+  remaining: number;
+  findings: Map<string, Finding>;
+}
+type Warnings = Map<string, Map<string, PendingWarning>>;
+
 // Rspack exposes a lazy module collection; leave it untouched on misses.
-function reportWarnings(modules: Iterable<Module>, warnings: Map<string, Finding>) {
+function reportWarnings(modules: Iterable<Module>, warnings: Warnings) {
   if (!warnings.size) return;
-  const issuers = new Set([...warnings.values()].map((finding) => finding.importer));
   for (const mod of modules) {
     const issuer = mod.nameForCondition();
-    if (!issuer || !issuers.has(issuer)) continue;
+    if (!issuer) continue;
+    const requests = warnings.get(issuer);
+    if (!requests) continue;
+    // Rspack groups dependencies from the same module, e.g. an ESM
+    // import and its specifiers share one resolution.
+    const seen = new Set<string>();
     const visit = (block: Pick<Module, 'dependencies' | 'blocks'>) => {
       for (const { request, category } of block.dependencies) {
         if (!request) continue;
+        const pending = requests.get(request);
+        if (!pending) continue;
         const id = key(issuer, category, request);
-        const finding = warnings.get(id);
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const finding = pending.findings.get(category);
         if (finding) {
-          warnings.delete(id);
+          pending.findings.delete(category);
           warnFinding(finding);
         }
+        pending.remaining--;
+        if (!pending.remaining || !pending.findings.size) requests.delete(request);
+        if (!requests.size) return;
       }
       for (const child of block.blocks) visit(child);
     };
     visit(mod);
+    if (!requests.size) warnings.delete(issuer);
     if (!warnings.size) break;
   }
 }
@@ -191,7 +209,7 @@ function filterRequests(
       fallback[prefix + route] = '';
     branch.fallback = fallback;
   }
-  const warnings = new Map<string, Finding>();
+  const warnings: Warnings = new Map();
   const filter = requestFilter(sources, true);
   let late = false;
   // This native filter runs before JS factory hooks. If another plugin
@@ -237,7 +255,12 @@ function filterRequests(
       {
         ...options,
         onFinding(f) {
-          if (f.action === 'unsupported') warnings.set(key(f.importer, category, f.source), f);
+          if (f.action !== 'unsupported') return;
+          const requests = warnings.get(f.importer) ?? new Map<string, PendingWarning>();
+          const pending = requests.get(f.source) ?? { remaining: 0, findings: new Map() };
+          pending.findings.set(category, f);
+          requests.set(f.source, pending);
+          warnings.set(f.importer, requests);
         },
       },
       runtime.settings(),
@@ -272,6 +295,8 @@ function filterRequests(
     if (!sources.has(request)) return;
     const imported = (esm ??= probe('esm'))(request, context, issuer);
     const required = (cjs ??= probe('commonjs'))(request, context, issuer);
+    const pending = warnings.get(issuer)?.get(request);
+    if (pending) pending.remaining++;
     if (!imported && !required) return;
     // If the other format is missing, leave it unaliased. A failing
     // alias turns even an optional require inside try/catch into an error.
