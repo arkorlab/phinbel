@@ -214,11 +214,15 @@ function filterRequests(
       });
       compilation.hooks.finishModules.tap(name, (modules) => reportWarnings(modules, warnings));
       const { beforeResolve, factorize, resolve } = factory.hooks;
-      late = beforeResolve.isUsed() || factorize.isUsed();
-      if (late)
-        resolve.tap(name, (data) => {
+      late = beforeResolve.isUsed() || factorize.isUsed() || resolve.isUsed();
+      if (late) {
+        // Our normalModuleFactory tap would precede ordinary compilation
+        // taps, but must follow project taps that explicitly run earlier.
+        const next = resolve.taps.find(({ stage = 0, before }) => stage >= 0 && before !== name);
+        resolve.tap({ name, before: next?.name }, (data) => {
           if (filter.test(data.request)) replace(data);
         });
+      }
     },
   );
   new compiler.rspack.NormalModuleReplacementPlugin(filter, (data) => {

@@ -1117,19 +1117,29 @@ test('Rspack respects project externals and rewrites installed by a compilation 
     "import value from 'bufferutil'; globalThis.result=value",
   );
   await writeFile(join(root, 'custom.cjs'), 'module.exports=25');
+  await install(
+    root,
+    'bufferutil',
+    { version: '4.3.0', main: 'index.js' },
+    { 'index.js': 'module.exports=16', 'fallback.js': 'module.exports=17' },
+  );
   const path = join(root, 'dist');
-  const rewrite = {
+  const rewrite = (hook, order) => ({
     apply(compiler) {
       compiler.hooks.thisCompilation.tap('project', (_, { normalModuleFactory }) => {
-        normalModuleFactory.hooks.beforeResolve.tap('project', (data) => {
+        normalModuleFactory.hooks[hook].tap({ name: 'project', ...order }, (data) => {
           if (data.request === 'bufferutil') data.request = './custom.cjs';
         });
       });
     },
-  };
+  });
   for (const [externals, plugins, expected] of [
     [{ bufferutil: 'var 18' }, [], 18],
-    [undefined, [rewrite], 25],
+    [undefined, [rewrite('beforeResolve')], 25],
+    [undefined, [rewrite('factorize')], 25],
+    [undefined, [rewrite('resolve', { stage: -100 })], 25],
+    [undefined, [rewrite('resolve', { before: 'phinbel' })], 25],
+    [undefined, [rewrite('resolve')], 17],
   ]) {
     const stats = await promisify(rspack)({
       mode: 'development',
