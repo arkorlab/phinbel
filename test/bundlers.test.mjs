@@ -1127,9 +1127,12 @@ test('Rspack respects project externals and rewrites installed by a compilation 
   const rewrite = (hook, order) => ({
     apply(compiler) {
       compiler.hooks.thisCompilation.tap('project', (_, { normalModuleFactory }) => {
-        normalModuleFactory.hooks[hook].tap({ name: 'project', ...order }, (data) => {
+        const target = normalModuleFactory.hooks[hook];
+        const redirect = (data) => {
           if (data.request === 'bufferutil') data.request = './custom.cjs';
-        });
+        };
+        if (order === 'intercept') target.intercept({ call: redirect });
+        else target.tap({ name: 'project', ...order }, redirect);
       });
     },
   });
@@ -1139,6 +1142,17 @@ test('Rspack respects project externals and rewrites installed by a compilation 
     [undefined, [rewrite('factorize')], 25],
     [undefined, [rewrite('resolve', { stage: -100 })], 25],
     [undefined, [rewrite('resolve', { before: 'phinbel' })], 25],
+    [undefined, [rewrite('resolve', { before: ['phinbel', 'other'] })], 25],
+    [undefined, [rewrite('resolve', { stage: 10, before: 'phinbel' })], 25],
+    [undefined, [rewrite('resolve', 'intercept')], 25],
+    [
+      undefined,
+      [
+        rewrite('resolve', { before: 'phinbel' }),
+        rewrite('resolve', { name: 'early', before: 'project' }),
+      ],
+      25,
+    ],
     [undefined, [rewrite('resolve')], 17],
   ]) {
     const stats = await promisify(rspack)({

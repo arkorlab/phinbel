@@ -1,7 +1,7 @@
 import { statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 
-import type { Compiler, Module, ResolveData } from '@rspack/core';
+import type { Compiler, Module, NormalModuleFactory, ResolveData } from '@rspack/core';
 
 import { createResolver, type Finding, type Options } from './core.js';
 import { requestFilter, requestNames } from './filters.js';
@@ -212,8 +212,32 @@ function filterRequests(
   const warnings: Warnings = new Map();
   const filter = requestFilter(sources, true);
   let late = false;
-  // This native filter runs before JS factory hooks. If another plugin
-  // uses those hooks, let it see (and possibly rewrite) the original.
+
+  // NormalModuleReplacementPlugin runs before JS factory hooks. If the
+  // project uses them, switch to resolve so it sees the original request.
+  function deferToResolve(factory: NormalModuleFactory) {
+    if (late) return;
+    late = true;
+    factory.hooks.resolve.tap(name, (data) => {
+      if (filter.test(data.request)) replace(data);
+    });
+  }
+
+  function onFactory(factory: NormalModuleFactory) {
+    late = false;
+    const { resolve } = factory.hooks;
+    if (resolve.isUsed()) return deferToResolve(factory);
+    // Install our tap just before the first project tap is inserted.
+    // Tapable then orders both by stage and before. Registration
+    // interceptors run at setup and add no per-request callback.
+    resolve.intercept({
+      register(tap) {
+        deferToResolve(factory);
+        return tap;
+      },
+    });
+  }
+
   compiler.hooks.compilation.tap(
     { name, stage: Infinity },
     (compilation, { normalModuleFactory: factory }) => {
@@ -232,15 +256,12 @@ function filterRequests(
       });
       compilation.hooks.finishModules.tap(name, (modules) => reportWarnings(modules, warnings));
       const { beforeResolve, factorize, resolve } = factory.hooks;
-      late = beforeResolve.isUsed() || factorize.isUsed() || resolve.isUsed();
-      if (late) {
-        // Our normalModuleFactory tap would precede ordinary compilation
-        // taps, but must follow project taps that explicitly run earlier.
-        const next = resolve.taps.find(({ stage = 0, before }) => stage >= 0 && before !== name);
-        resolve.tap({ name, before: next?.name }, (data) => {
-          if (filter.test(data.request)) replace(data);
-        });
-      }
+      if (
+        beforeResolve.isUsed() ||
+        factorize.isUsed() ||
+        resolve.interceptors.some((interceptor) => interceptor.call)
+      )
+        deferToResolve(factory);
     },
   );
   new compiler.rspack.NormalModuleReplacementPlugin(filter, (data) => {
@@ -304,6 +325,8 @@ function filterRequests(
     if (imported === null || required === null) route = 'only-' + route;
     data.request = prefix + route + '/' + request;
   }
+
+  return onFactory;
 }
 
 // Rspack 2 omits dependencyType from normalModuleFactory.resolve. Only its
@@ -332,7 +355,7 @@ export function applyRspack(compiler: Compiler, options: Options) {
   // one resolution path before Rspack compiles the externals list.
   const initial = compiler.options.externals;
   compiler.options.externals ??= [];
-  let filtered = false;
+  let setupFilter: ReturnType<typeof filterRequests> | undefined;
   compiler.hooks.afterEnvironment.tap({ name, stage: Infinity }, () => {
     const { externalsPresets: preset, externals, resolve: host } = compiler.options;
     const project = Array.isArray(externals) ? externals : externals ? [externals] : [];
@@ -356,9 +379,8 @@ export function applyRspack(compiler: Compiler, options: Options) {
       compiler.hooks.normalModuleFactory.taps.length === 1 &&
       !customResolution(compiler.options.module.rules)
     ) {
-      filtered = true;
       if (initial === undefined) compiler.options.externals = undefined;
-      filterRequests(compiler, options, sources, runtime, targets);
+      setupFilter = filterRequests(compiler, options, sources, runtime, targets);
       return;
     }
 
@@ -395,7 +417,7 @@ export function applyRspack(compiler: Compiler, options: Options) {
   });
   if (options.mode === 'audit') return;
   compiler.hooks.normalModuleFactory.tap(name, (factory) => {
-    if (filtered) return;
+    if (setupFilter) return setupFilter(factory);
     routes.clear();
     factory.hooks.resolve.tap(name, (data) => {
       if (!routes.size || !sources.has(data.request)) return;
