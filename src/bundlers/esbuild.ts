@@ -85,7 +85,7 @@ export function phinbel(inline: PluginOptions = {}): Plugin {
           if (contents !== undefined) return { contents, loader: 'js', watchFiles: [...files] };
         });
       }
-      const filter = requestFilter(names, 'esbuild', infer ? true : options.nodeCompat);
+      const filter = requestFilter(names, infer ? true : options.nodeCompat);
       build.onResolve({ filter }, async (args) => {
         if (!args.importer || args.pluginData === browserProbe) return;
         // The compat adapters themselves import workerd's built-ins.

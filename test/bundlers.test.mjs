@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { registerHooks } from 'node:module';
 import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -783,6 +784,40 @@ test('bundlers resolve automatic and explicit fallbacks under a directory contai
   }
 });
 
+test('webpack and Rspack defer Worker metadata until a matching loader or import', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const entry = join(root, 'worker.js');
+  await writeFile(join(root, 'wrangler.toml'), 'compatibility_date = "2025-01-01"');
+  await writeFile(join(root, 'plain.js'), 'export default 1');
+  await writeFile(entry, "import value from './plain.js'; globalThis.result = value");
+  const loads = [];
+  const hooks = registerHooks({
+    resolve(id, context, next) {
+      if (id === 'smol-toml' && context.parentURL?.endsWith('/dist/wrangler.js')) loads.push(id);
+      return next(id, context);
+    },
+  });
+  t.after(() => hooks.deregister());
+  for (const build of [builds.webpack, builds.rspack]) await build(entry);
+  assert.deepEqual(loads, []);
+
+  // No bare package import. The matched file alone must trigger inference.
+  const pkg = await install(root, 'ssh2', { version: '1.17.0' }, {});
+  await mkdir(join(pkg, 'lib'));
+  await writeFile(join(pkg, 'lib/agent.js'), 'globalThis.result = 2');
+  await writeFile(entry, "import './node_modules/ssh2/lib/agent.js'");
+  for (const build of [builds.webpack, builds.rspack]) {
+    const findings = [];
+    await build(entry, { onFinding: (finding) => findings.push(finding) });
+    assert.deepEqual(
+      findings.map((f) => [f.source, f.action]),
+      [['ssh2', 'unsupported']],
+    );
+  }
+  assert.ok(loads.length > 0);
+});
+
 test('webpack and Rspack preserve both module formats of the same installed version', async (t) => {
   const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -1130,6 +1165,58 @@ test('Rspack watch follows moved import and require exports without restarting',
     await promisify(watching.close.bind(watching))();
     await promisify(compiler.close.bind(compiler))();
   }
+});
+
+test('Rollup skips unrelated files resolved by node-resolve, including after a probe', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const input = join(root, 'worker.mjs');
+  await install(
+    root,
+    'plain',
+    { main: 'index.js' },
+    { 'index.js': "import './child.js'", 'child.js': 'globalThis.result = 1' },
+  );
+  await install(root, 'legacy', { main: 'index.js' }, { 'index.js': 'throw new Error()' });
+  await writeFile(join(root, 'shim.js'), "import 'plain'");
+  for (const factory of [rollupPlugin, phinbel.rollup]) {
+    const plugin = factory({ root, overrides: { legacy: './shim.js' } });
+    const calls = [];
+    const { handler } = plugin.resolveId;
+    plugin.resolveId.handler = function (source, ...args) {
+      calls.push(source);
+      return handler.call(this, source, ...args);
+    };
+    for (const source of ['plain', 'legacy', 'plain']) {
+      calls.length = 0;
+      await writeFile(input, `import '${source}'`);
+      const code = await generate(await rollup({ input, plugins: [plugin, nodeResolve()] }));
+      assert.match(code, /globalThis\.result = 1/);
+      assert.deepEqual(
+        calls,
+        source === 'legacy' ? [source, join(root, 'node_modules/legacy/index.js')] : [],
+      );
+    }
+  }
+});
+
+test('Rollup keeps the file filter open until the last concurrent probe settles', async () => {
+  const plugin = rollupPlugin({ configFile: false, nodeCompat: false });
+  plugin.buildStart();
+  const { resolveId } = plugin;
+  const importer = join(import.meta.dirname, 'worker.js');
+  const probe = (pending) =>
+    resolveId.handler.call({ resolve: () => pending.promise }, 'fast-crc32c', importer, {});
+  const first = Promise.withResolvers();
+  const last = Promise.withResolvers();
+  const a = probe(first);
+  const b = probe(last);
+  first.resolve({ id: 'fast-crc32c', external: true });
+  await a;
+  assert.ok(resolveId.filter.id.test(importer));
+  last.reject(new Error('host failure'));
+  await assert.rejects(b, /host failure/);
+  assert.ok(!resolveId.filter.id.test(importer));
 });
 
 test('Rollup respects aliases and externals applied to the file selected by node-resolve', async (t) => {

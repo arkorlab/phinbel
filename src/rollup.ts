@@ -69,6 +69,8 @@ export function rollupHooks(framework: string, inline: PluginOptions = {}) {
   // Vite supplies the project directory after plugin creation. Leave the
   // filter broad until the first server environment selects the project.
   const filter = { id: /^[\w@-]/ };
+  let probeFilter: typeof filter | undefined;
+  let probes = 0;
   const transform = { id: sourceFilter };
   const exportsProbe = framework === 'rollup' ? rollupExports() : undefined;
   let root: string | undefined;
@@ -79,7 +81,9 @@ export function rollupHooks(framework: string, inline: PluginOptions = {}) {
     const names = requestNames(options, registry);
     // A Worker may supply native modules even without an explicit option.
     // Defer reading its configuration until a matching hook runs.
-    filter.id = requestFilter(names, framework, options.nodeCompat ?? true);
+    filter.id = requestFilter(names, options.nodeCompat ?? true);
+    if (framework === 'rollup' && names.size)
+      probeFilter = { id: new RegExp(filter.id.source + String.raw`|^([a-zA-Z]:)?[\\/]`) };
     transform.id = transformFilter(options, registry) ?? /^$/;
     let select: ReturnType<typeof createSelector> | undefined;
     function forHost(host: RollupContext) {
@@ -139,10 +143,15 @@ export function rollupHooks(framework: string, inline: PluginOptions = {}) {
     return select;
   }
   if (framework === 'rolldown' || framework === 'rollup') state = initialize();
-  return {
+  const hooks = {
     name: 'phinbel',
     enforce: 'pre',
-    rollup: exportsProbe?.hooks,
+    rollup: exportsProbe && {
+      ...exportsProbe.hooks,
+      buildStart() {
+        if (!probes) hooks.resolveId.filter = filter;
+      },
+    },
     vite: {
       apply: 'build',
       configResolved(config) {
@@ -166,7 +175,10 @@ export function rollupHooks(framework: string, inline: PluginOptions = {}) {
       },
     },
     resolveId: {
-      filter,
+      // node-resolve calls us again with an absolute path only during a
+      // candidate probe. Keep the broad filter for wrappers that snapshot
+      // hooks before buildStart. Rollup caches each filter by identity.
+      filter: probeFilter ?? filter,
       // Cloudflare's Rolldown plugin marks built-ins external in a pre
       // hook. Run in that phase too so we can supplement native modules.
       ...(framework === 'vite' ? { order: 'pre' as const } : {}),
@@ -227,14 +239,21 @@ export function rollupHooks(framework: string, inline: PluginOptions = {}) {
         }
         const probe = { source, importer, handled: false };
         const options = { ...context, skipSelf: true };
-        const resolveOriginal = () =>
-          host.resolve(
-            source,
-            importer,
-            framework === 'rollup' && !kind
-              ? { ...options, custom: { ...edge.custom, [rollupProbe]: probe } }
-              : options,
-          );
+        const resolveOriginal = async () => {
+          if (!probeFilter || kind) return host.resolve(source, importer, options);
+          hooks.resolveId.filter = probeFilter;
+          probes++;
+          try {
+            return await host.resolve(source, importer, {
+              ...options,
+              custom: { ...edge.custom, [rollupProbe]: probe },
+            });
+          } finally {
+            // Concurrent probes may finish in any order.
+            probes--;
+            if (!probes) hooks.resolveId.filter = filter;
+          }
+        };
         const conditionalRoot =
           (source === 'node-liblzma' && kind === 'require') || source === 'crypto-random-string';
         // These rules transform the selected file. If there is no verified
@@ -314,4 +333,5 @@ export function rollupHooks(framework: string, inline: PluginOptions = {}) {
       },
     },
   } satisfies UnpluginOptions;
+  return hooks;
 }

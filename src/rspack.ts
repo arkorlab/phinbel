@@ -3,29 +3,31 @@ import { join, relative, sep } from 'node:path';
 
 import type { Compiler } from '@rspack/core';
 
-import { createResolver, type Options } from './core.js';
+import type { Options } from './core.js';
 import { requestNames } from './filters.js';
-import { getRegistry } from './registry.js';
+import { getRegistry, getSourceRules } from './registry.js';
 import { workerExternal } from './runtime-bindings.js';
-import { sourceLoader } from './webpack.js';
+import { compilerRuntime } from './webpack.js';
 
-type Resolver = ReturnType<typeof createResolver>;
 type Category = 'esm' | 'commonjs';
 const name = 'phinbel';
-const privateId = (source: string) => '\0phinbel/' + source + '/';
+const prefix = '\0phinbel/';
 
 // Rspack 2 omits dependencyType from normalModuleFactory.resolve. Only its
 // native resolver can distinguish two edges for the same (issuer, request).
-// Give it exact aliases for a private request, not for the public package name,
-// so probes, other plugins and unrelated subpaths still see the original.
-export function applyRspack(compiler: Compiler, resolver: Resolver, options: Options) {
+// Give it aliases for private requests so probes, other plugins and
+// unrelated subpaths still see the original.
+export function applyRspack(compiler: Compiler, options: Options) {
   const registry = getRegistry(options.registry);
-  const loader = sourceLoader(options, registry);
+  const { loader, resolve } = compilerRuntime(options, compiler, registry);
   if (loader) compiler.options.module.rules.unshift(loader);
   // Most source edits only need the loader. Two import-only XZ releases
   // also need a root lookup for require().
-  const sources = requestNames(options, registry, []);
-  if (resolver.has('node-liblzma')) sources.add('node-liblzma');
+  const sources = requestNames(
+    options,
+    registry,
+    getSourceRules(registry).filter(({ name }) => name === 'node-liblzma'),
+  );
   if (!sources.size) return;
 
   const routes = new Map<string, Category | 'both'>();
@@ -48,15 +50,13 @@ export function applyRspack(compiler: Compiler, resolver: Resolver, options: Opt
       // opt into directory entry resolution.
       if (fields?.length === 0) branch.mainFields = ['\0phinbel/entry'];
       const alias = { ...branch.alias };
-      for (const source of sources) {
-        const id = privateId(source);
-        // An ignored or query-qualified edge keeps its original lookup, even
-        // if the other category is redirected in the very same source file.
-        alias[id + (category === 'esm' ? 'commonjs$' : 'esm$')] = source;
-        const dir = directory(category, source);
-        alias[id + category + '$'] = dir;
-        alias[id + 'both$'] = dir;
-      }
+      // Route both categories through the same exact entries. Strip the
+      // other category's prefix so an ignored or qualified edge keeps its
+      // original lookup even when its sibling was redirected.
+      alias[prefix + 'both'] = prefix + category;
+      alias[prefix + (category === 'esm' ? 'commonjs' : 'esm')] = '';
+      for (const source of sources)
+        alias[prefix + category + '/' + source + '$'] = directory(category, source);
       branch.alias = alias;
     }
   }
@@ -98,7 +98,7 @@ export function applyRspack(compiler: Compiler, resolver: Resolver, options: Opt
     ({ request, context, contextInfo, dependencyType, getResolve }) => {
       const issuer = contextInfo?.issuer;
       const binding = workerExternal(request, issuer);
-      if (binding) return binding;
+      if (binding) return 'var ' + binding;
       if (!request || !sources.has(request) || !issuer || !context || !getResolve) return;
       if (dependencyType !== 'esm' && dependencyType !== 'commonjs') return;
       // Return synchronously for unrelated edges. Only candidate requests
@@ -116,7 +116,7 @@ export function applyRspack(compiler: Compiler, resolver: Resolver, options: Opt
         const filename = join(dir, 'package.json');
         const paths = new Set<string>();
         inputs.set(filename, paths);
-        const target = resolver.resolve(request, issuer, original, kind, {
+        const target = resolve(request, issuer, original, kind, {
           fileDependencies: paths,
           missingDependencies: paths,
         });
@@ -150,7 +150,7 @@ export function applyRspack(compiler: Compiler, resolver: Resolver, options: Opt
       if (!routes.size || !sources.has(data.request)) return;
       const { issuer, issuerLayer } = data.contextInfo;
       const route = routes.get(key(issuer, issuerLayer, data.request));
-      if (route) data.request = privateId(data.request) + route;
+      if (route) data.request = prefix + route + '/' + data.request;
     });
   });
 }
