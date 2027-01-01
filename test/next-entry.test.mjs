@@ -218,7 +218,7 @@ test('builtin imports retain original positions and resolution modes through re-
     resolve: (_id, _file, _resolved, kind) => join(import.meta.dirname, kind + '.js'),
   };
   const source = [
-    "/* 🐬 */ export 例, { createRequire } from 'node:module'",
+    "const first = '🐬'; export 例, { createRequire } from 'node:module'",
     "export lib from 'node:module'",
     'const from = 1; export default from',
     "'node:module';",
@@ -226,7 +226,7 @@ test('builtin imports retain original positions and resolution modes through re-
     "const actual = require('node:module')",
   ];
   const expected = [...source];
-  expected[0] = '/* 🐬 */ export 例, { createRequire } from "./import.js"';
+  expected[0] = `const first = '🐬'; export 例, { createRequire } from "./import.js"`;
   expected[1] = 'export lib from "./import.js"';
   expected[5] = 'const actual = require("./require.js")';
   assert.equal(await replace(file, source.join('\n'), resolver), expected.join('\n'));

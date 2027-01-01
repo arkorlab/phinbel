@@ -13,7 +13,7 @@ function name(node: oxc.Node) {
 function bindings(program: oxc.Program) {
   const constants = new Map<object, oxc.Expression>();
   const imports = new Map<object, string>();
-  const namedExports = new Set<object>();
+  const nonRuntimeReads = new Set<object>();
   new oxc.Visitor({
     VariableDeclaration(node) {
       if (node.kind !== 'const') return;
@@ -39,7 +39,13 @@ function bindings(program: oxc.Program) {
       }
     },
     ExportSpecifier(node) {
-      namedExports.add(node.local);
+      nonRuntimeReads.add(node.local);
+    },
+    TSTypeQuery(node) {
+      // scope-manager resolves the value in `typeof api.date` even in a type.
+      let name = node.exprName;
+      while (name.type === 'TSQualifiedName') name = name.left;
+      if (name.type === 'Identifier') nonRuntimeReads.add(name);
     },
   }).visit(program);
 
@@ -50,9 +56,8 @@ function bindings(program: oxc.Program) {
     const init = constants.get(defs[0].name);
     const helper = imports.get(defs[0].name);
     if (!init && !helper) continue;
-    // A named export alone does not use a value. Other references may
-    // have mutated an array or object, including through an alias.
-    const reads = references.filter((ref) => ref.isRead() && !namedExports.has(ref.identifier));
+    // Other runtime uses may mutate an array or object, including through an alias.
+    const reads = references.filter((ref) => ref.isRead() && !nonRuntimeReads.has(ref.identifier));
     for (const ref of references) {
       if (helper) helpers.set(ref.identifier, helper);
       if (init)
@@ -80,6 +85,7 @@ function literal(value: Value, env: Bindings): Value {
     }
     if (value.type !== 'Identifier') break;
     const binding = env.values.get(value);
+    // Each initializer must precede its use, ruling out forward references and cycles.
     if (!binding || binding.init.end > value.start) return;
     shared ||= binding.shared;
     value = binding.init;
@@ -140,7 +146,13 @@ function config(input: Value, helper: 'defineConfig' | 'defineWorker', env: Bind
       const last = body.body.at(-1);
       if (
         last?.type !== 'ReturnStatement' ||
-        !body.body.slice(0, -1).every((s) => s.type === 'VariableDeclaration' && s.kind === 'const')
+        !body.body
+          .slice(0, -1)
+          .every(
+            (s) =>
+              (s.type === 'ExpressionStatement' && s.directive != null) ||
+              (s.type === 'VariableDeclaration' && s.kind === 'const'),
+          )
       )
         return;
       value = literal(last.argument, env);

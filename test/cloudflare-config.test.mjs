@@ -21,6 +21,14 @@ test('Cloudflare config follows imported helpers and unambiguous const aliases',
        const value = app(${worker})
        return {worker: value}
      }`,
+    `const api = ${worker}
+     function check(value: typeof api, date: typeof api.compatibilityDate) {}
+     export default {worker: api}`,
+    `export default function config() {
+       'use strict'
+       const api = ${worker}
+       return {worker: api}
+     }`,
   ])
     assert.deepEqual(readWorker(code), expected, code);
 });
@@ -50,6 +58,8 @@ test('Cloudflare config rejects mutation, forward references and ambiguous setti
     `const cfg = {worker: ${worker}}; consume(cfg); export {cfg as default}`,
     "const date = '2025-10-01'; date = env.DATE; export default {worker: {compatibilityDate: date}}",
     `export default {worker: api}; const api = ${worker}`,
+    `const api = api; export default {worker: api}`,
+    `const api = other, other = api; export default {worker: other}`,
     `export default {worker: ${worker}, get name() {throw new Error()}}`,
     `export default {worker: ${worker}, worker: ${worker}}`,
     `export default {worker: ${worker}}; export default {}`,
