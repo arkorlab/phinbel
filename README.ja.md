@@ -14,6 +14,8 @@ Node.js 24.10 以降を使います。[Workers 向けガイド](docs/workers.ja.
 pnpm add -D phinbel
 ```
 
+Next.js、`cloudflare.config.ts`、`fs-ext` のいずれかを使う場合は、オプションの依存関係を有効にしてインストールしてください。ビルド環境の OS と CPU に対応した Oxc パーサーを使います。Oxc のネイティブバインディングは Worker のバンドルには含まれません。
+
 手元のソースからビルドするには、pnpm 12.18.0 を使い、リポジトリーのルートで次のコマンドを実行します。`pnpm pack` は自動で `pnpm run build` を実行し、アーカイブを作成します。
 
 ```sh

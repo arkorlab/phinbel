@@ -16,6 +16,8 @@ Use Node.js 24.10 or newer. For the adapters in [the Worker guide](docs/workers.
 pnpm add -D phinbel
 ```
 
+Keep optional dependencies enabled when installing for projects using Next.js, `cloudflare.config.ts` or `fs-ext`. Phinbel uses the platform-specific Oxc parser on the build machine. The native binding stays out of the Worker bundle.
+
 ### Try the source build
 
 To build the current checkout, run these commands with pnpm 12.18.0 at the repository root. `pnpm pack` runs `pnpm run build` automatically.

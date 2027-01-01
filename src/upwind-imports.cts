@@ -2,6 +2,7 @@ import fs = require('node:fs');
 import path = require('node:path');
 import collect = require('./static-imports.cjs');
 import core = require('./core.js');
+import boundary = require('./next-boundary.js');
 
 type Resolve = (dir: string, name: string) => Promise<string | false>;
 
@@ -14,7 +15,8 @@ async function replace(
   resolve?: Resolve,
   dependencies?: Parameters<typeof resolver.resolve>[4],
 ) {
-  const imports = collect(file, contents, resolver.has);
+  const imports = collect(file, contents, resolver.has, boundary.hasClientDirective);
+
   const dir = path.dirname(file);
   // Keep installed bare shims. Turbopack sometimes returns the project
   // directory for an external, so check that it actually selected a file.

@@ -18,6 +18,16 @@ test('only track file descriptors for direct consumers of the verified fs-ext en
     "import fs from 'node:fs'; import type ext from 'fs-ext'; const text='fs-ext';",
   );
   assert.match(resolver.resolve('node:fs', file), /native-fs\.js$/);
+  await writeFile(
+    file,
+    "import fs from 'node:fs'; function local(require: any) { return require('fs-ext') }",
+  );
+  assert.match(resolver.resolve('node:fs', file), /native-fs\.js$/);
+  await writeFile(
+    file,
+    "import fs from 'node:fs'; declare function require(name: string): unknown; const ext = require('fs-ext');",
+  );
+  assert.match(resolver.resolve('node:fs', file), /native-locked-fs\.js$/);
   await writeFile(file, "import fs from 'node:fs'; import ext from 'fs-ext';");
   assert.match(resolver.resolve('node:fs', file), /native-locked-fs\.js$/);
   assert.match(

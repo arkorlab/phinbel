@@ -242,7 +242,9 @@ test('Turbopack redirects runtime imports in eligible graphs and preserves proje
   assert.ok(result.includes("return require('node:zlib')"));
   assert.ok(result.includes('const ignored = "node:zlib"'));
   assert.ok(result.includes("import type { Inflate } from 'node:zlib'"));
-  assert.equal(await apply(rule(), "'use client';" + source), "'use client';" + source);
+  for (const directive of ["'use client';", "'use\\x20client';"]) {
+    assert.equal(await apply(rule(), directive + source), directive + source);
+  }
   const mixed = await apply(
     rule(),
     "import def = require('zlib'); import(`node:zlib`); import type types = require('zlib')",
