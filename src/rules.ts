@@ -16,21 +16,11 @@ interface RuntimeRule {
   native: string;
   nativeReason: string;
   commonjs?: boolean;
+  tracked?: string;
   portable?: string;
   reason?: string;
 }
 export const runtimeRules: RuntimeRule[] = [
-  // Activated only for direct, verified users of fs-ext. Keep other fs
-  // imports external, including in projects that merely install fs-ext.
-  ...['fs', 'fs/promises'].map((id) => ({
-    name: 'fs-ext',
-    host: 'node:fs',
-    commonjs: true,
-    sources: ['node:' + id, id],
-    native: 'adapters/node/native-' + id.replace('/', '-') + '.js',
-    nativeReason:
-      'Remember paths of files opened in this module for request-local fs-ext advisory locks.',
-  })),
   {
     name: 'node:buffer',
     host: 'node:buffer',
@@ -38,8 +28,28 @@ export const runtimeRules: RuntimeRule[] = [
     sources: ['node:buffer', 'buffer'],
     portable: 'adapters/node/buffer.js',
     native: 'adapters/node/native-buffer.js',
-    reason: 'Use the bundled Buffer with byte copying, string length and Latin-1 checks.',
-    nativeReason: 'Keep native buffers and supply missing byte and string helpers.',
+    reason:
+      'Use the bundled Buffer with byte copying, string length and Latin-1 checks, plus Blob text streams.',
+    nativeReason: 'Keep native buffers and supply missing byte, string and Blob helpers.',
+  },
+  {
+    name: 'node:fs',
+    host: 'node:fs',
+    commonjs: true,
+    sources: ['node:fs', 'fs'],
+    native: 'adapters/node/native-fs.js',
+    tracked: 'adapters/node/native-locked-fs.js',
+    nativeReason:
+      'Keep the Worker filesystem and add temporary files, Blob streams and line reading.',
+  },
+  {
+    name: 'node:fs/promises',
+    host: 'node:fs/promises',
+    commonjs: true,
+    sources: ['node:fs/promises', 'fs/promises'],
+    native: 'adapters/node/native-fs-promises.js',
+    tracked: 'adapters/node/native-locked-fs-promises.js',
+    nativeReason: 'Use native file handles with line reading and exclusive temporary files.',
   },
   {
     name: 'node:util',
@@ -69,6 +79,16 @@ export const runtimeRules: RuntimeRule[] = [
     reason: 'Read lines from Worker streams with the bundled event emitter.',
     nativeReason: 'Use native events for the missing readline interface.',
   })),
+  {
+    name: 'node:stream/web',
+    host: 'node:stream/web',
+    commonjs: true,
+    sources: ['node:stream/web', 'stream/web'],
+    portable: 'adapters/node/stream-web.js',
+    native: 'adapters/node/native-stream-web.js',
+    reason: 'Use Worker Web Streams with optional cloning in ReadableStreamTee.',
+    nativeReason: 'Keep native Web Streams and supply the missing ReadableStreamTee helper.',
+  },
   {
     name: 'node:zlib',
     host: 'node:zlib',

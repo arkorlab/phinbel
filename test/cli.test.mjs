@@ -585,3 +585,583 @@ test('a Worker can use native Buffer and readline without native zlib or global 
     assert.deepEqual(JSON.parse(result.body), [true, { values: {}, positionals: [] }, ['a']]);
   }
 });
+
+test('CLI respects independent filesystem flags, keeps optional loads and traces both fs entries', async (t) => {
+  const { request } = await import('./workerd.mjs');
+  const { root, add, run } = project(t);
+  add('worker.js', "import worker from 'consumer'; export default worker");
+  add('node_modules/consumer/package.json', '{"name":"consumer","main":"index.cjs"}');
+  add(
+    'node_modules/consumer/index.cjs',
+    `
+    module.exports = {async fetch(){
+      try {
+        const fs = require('fs');
+        const p = await import('node:fs/promises');
+        const {path,handle} = await p.mkstemp('/tmp/cli-');
+        try {
+          await handle.writeFile('worker');
+          return new Response(fs.readFileSync(path,'utf8'));
+        } finally {
+          await handle.close();
+          fs.unlinkSync(path);
+        }
+      } catch(e) {
+        if(e.code !== 'MODULE_NOT_FOUND') throw e;
+        return new Response('optional');
+      }
+    }};
+  `,
+  );
+  for (const [date, flags, available] of [
+    ['2025-09-14', ['nodejs_compat'], false],
+    ['2025-10-01', [], false],
+    ['2025-09-15', ['nodejs_compat'], true],
+    ['2025-04-01', ['nodejs_compat', 'enable_nodejs_fs_module'], true],
+    ['2025-10-01', ['nodejs_compat', 'disable_nodejs_fs_module'], false],
+    ['2025-10-01', ['nodejs_compat_v2'], false],
+    ['2026-08-04', [], true],
+    ['2026-08-04', ['no_nodejs_compat'], false],
+  ]) {
+    add('wrangler.json', JSON.stringify({ compatibility_date: date, compatibility_flags: flags }));
+    const report = JSON.parse(run(0, 'build', 'worker.js', '--strict', '-o', 'out.js', '--json'));
+    assert.deepEqual(
+      report.findings.map((f) => f.source).sort(),
+      available ? ['fs', 'node:fs/promises'] : [],
+    );
+    for (const f of report.findings) assert.match(f.trail.at(-1), /index\.cjs$/);
+    const code = readFileSync(join(root, 'out.js'), 'utf8');
+    assert.equal(/from ["']node:fs/.test(code), available);
+    const result = await request(code, flags, date);
+    assert.equal(result.status, 200, result.body);
+    assert.equal(result.body, available ? 'worker' : 'optional');
+  }
+  add(
+    'wrangler.json',
+    JSON.stringify({
+      compatibility_date: '2025-10-01',
+      compatibility_flags: ['nodejs_compat'],
+      env: { legacy: { compatibility_date: '2025-09-14' } },
+    }),
+  );
+  add('worker.js', "import {mkstemp} from 'node:fs/promises'; export default mkstemp");
+  const report = JSON.parse(run(1, 'check', 'worker.js', '--strict', '--json'));
+  assert.match(report.errors.join('\n'), /enable_nodejs_fs_module/);
+});
+
+test('Worker metadata without Wrangler gates the filesystem independently of Node modules', async (t) => {
+  const { request } = await import('./workerd.mjs');
+  const { root, add, run } = project(t);
+  add(
+    'worker.mjs',
+    `import { readFileSync } from 'node:fs';
+     import { mkstemp } from 'node:fs/promises';
+     export default { async fetch() {
+       const { path, handle } = await mkstemp('/tmp/metadata-');
+       await handle.writeFile('ready');
+       await handle.close();
+       return new Response(readFileSync(path, 'utf8'));
+     }}`,
+  );
+  add(
+    'worker-configuration.d.ts',
+    '// Runtime types generated with workerd@1.20261217.1 2025-10-01 nodejs_compat,disable_nodejs_fs_module\n',
+  );
+  for (const command of [['check'], ['build', '-o', 'out.js']]) {
+    const [cmd, ...args] = command;
+    const report = JSON.parse(run(1, cmd, 'worker.mjs', ...args, '--strict', '--json'));
+    assert.match(report.errors.join('\n'), /enable_nodejs_fs_module/);
+    assert.equal(existsSync(join(root, 'out.js')), false);
+  }
+  const flags = ['nodejs_compat', 'enable_nodejs_fs_module'];
+  add(
+    'cloudflare.config.ts',
+    'export default ' +
+      JSON.stringify({ worker: { compatibilityDate: '2025-04-01', compatibilityFlags: flags } }),
+  );
+  const report = JSON.parse(run(0, 'build', 'worker.mjs', '-o', 'out.js', '--strict', '--json'));
+  assert.deepEqual(report.findings.map((f) => f.source).sort(), ['node:fs', 'node:fs/promises']);
+  const output = readFileSync(join(root, 'out.js'), 'utf8');
+  assert.deepEqual(await request(output, flags, '2025-04-01'), { status: 200, body: 'ready' });
+});
+
+test('Wrangler requirements reach strict check, build and source transforms', (t) => {
+  const { root, add, run } = project(t);
+  add('worker.mjs', "import 'fast-crc32c'; import 'ssh2'; import 'sse4_crc32'");
+  for (const config of [
+    { compatibility_date: '2025-10-01' },
+    {
+      compatibility_date: '2026-08-04',
+      compatibility_flags: ['no_nodejs_compat', 'no_nodejs_compat_v2'],
+    },
+    { compatibility_date: '2026-08-04', env: { dev: { compatibility_date: '2026-08-03' } } },
+  ]) {
+    add('wrangler.json', JSON.stringify(config));
+    for (const cmd of [['check'], ['build', '-o', 'out.js']]) {
+      const report = JSON.parse(run(1, ...cmd, 'worker.mjs', '--strict', '--json'));
+      for (const name of ['fast-crc32c', 'ssh2', 'sse4_crc32']) {
+        assert.ok(
+          report.findings.some((f) => f.source === name && f.action === 'unsupported'),
+          name,
+        );
+      }
+      assert.equal(existsSync(join(root, 'out.js')), false);
+    }
+  }
+  add('worker.mjs', "import crc from 'fast-crc32c'; export default crc");
+  add(
+    'wrangler.json',
+    JSON.stringify({
+      compatibility_date: '2026-08-04',
+      compatibility_flags: ['no_nodejs_compat_v2'],
+    }),
+  );
+  assert.equal(
+    JSON.parse(run(1, 'check', 'worker.mjs', '--strict', '--json')).findings[0].action,
+    'unsupported',
+  );
+  add('phinbel.json', '{"nodeCompat":true}');
+  assert.equal(
+    JSON.parse(run(0, 'check', 'worker.mjs', '--strict', '--json')).findings[0].action,
+    'replace',
+  );
+});
+
+test('v1-only Workers keep node:stream without assuming a global Buffer', async (t) => {
+  const { request } = await import('./workerd.mjs');
+  const { root, add, run } = project(t);
+  add(
+    'worker.mjs',
+    `
+    import {calculate} from 'sse4_crc32'
+    export default {fetch(){return Response.json([typeof globalThis.Buffer,calculate('123456789')])}}
+  `,
+  );
+  for (const [date, flags] of [
+    ['2024-09-22', ['nodejs_compat']],
+    ['2026-08-04', ['no_nodejs_compat_v2']],
+  ]) {
+    add('wrangler.json', JSON.stringify({ compatibility_date: date, compatibility_flags: flags }));
+    run(0, 'build', 'worker.mjs', '--strict', '-o', 'out.js');
+    const result = await request(readFileSync(join(root, 'out.js'), 'utf8'), flags, date);
+    assert.deepEqual(result, { status: 200, body: JSON.stringify(['undefined', 0xe3069283]) });
+  }
+});
+
+test('portable Buffer codecs match Node across adapter boundaries', async (t) => {
+  const { request } = await import('./workerd.mjs');
+  const { root, add, run } = project(t);
+  add('wrangler.json', '{"compatibility_date":"2025-10-01"}');
+  add(
+    'worker.mjs',
+    String.raw`
+    import {Buffer as Portable} from 'node:buffer'
+    import {Buffer as Safe} from 'safe-buffer'
+    import {Buffer as Safer} from 'safer-buffer'
+    import bufferFrom from 'buffer-from'
+    import url from 'base64url'
+    import {fromString} from '@smithy/util-buffer-from'
+    export default {fetch() {
+      const values = [Portable, Safe, Safer].map(B => {
+        const out = B.alloc(5)
+        const n = out.write('☕', 1, 2, 'utf8')
+        const count = out.write('-_8', 1, 2, 'BASE64URL')
+        return [
+          B.isEncoding('BASE64URL'), B.byteLength('-_8', 'Base64URL'),
+          B.from('-_8', 'BASE64URL').toString('hex'), B.from([251,255]).toString('base64url'),
+          n, count, out.toString('base64url', 1, 3),
+          B.from([226,152]).toString(), B.from([240,159,146]).toString(),
+          B.from('\ufeff☕').toString(), B.from('\ud800\ud800').toString('hex')
+        ]
+      })
+      return Response.json([
+        values, bufferFrom('-_8','BASE64URL').toString('base64url'),
+        fromString('-_8','BASE64URL').toString('hex'),url('\ud800\ud800'),typeof globalThis.Buffer
+      ])
+    }}
+ `,
+  );
+  run(0, 'build', 'worker.mjs', '--strict', '-o', 'out.js');
+  const out = await request(readFileSync(join(root, 'out.js'), 'utf8'), []);
+  assert.equal(out.status, 200, out.body);
+  assert.deepEqual(JSON.parse(out.body), [
+    Array(3).fill([true, 2, 'fbff', '-_8', 0, 2, '-_8', '�', '�', '\ufeff☕', 'efbfbdefbfbd']),
+    '-_8',
+    'fbff',
+    '77-977-9',
+    'undefined',
+  ]);
+});
+
+test('check and build infer a Cloudflare Worker without a Wrangler file or evaluating project code', async (t) => {
+  const { request } = await import('./workerd.mjs');
+  const { root, add, run } = project(t);
+  add(
+    'index.ts',
+    `
+    import crc from 'fast-crc32c';
+    import {gzipSync, gunzipSync} from 'node:zlib';
+    export default {fetch(){return Response.json([crc.calculate('123456789'),gunzipSync(gzipSync('ok')).toString()])}}
+  `,
+  );
+  const build = (allowed, native) => {
+    const args = ['--strict', '--json'];
+    const check = JSON.parse(run(allowed ? 0 : 1, 'check', ...args));
+    const result = JSON.parse(
+      run(allowed ? 0 : 1, 'build', 'index.ts', '-o', 'worker.mjs', ...args),
+    );
+    for (const { findings } of [check, result]) {
+      assert.equal(
+        findings.find((f) => f.source === 'fast-crc32c').action,
+        allowed ? 'replace' : 'unsupported',
+      );
+      assert.equal(
+        findings.some((f) => f.source === 'node:zlib' && f.replacement.endsWith('native.js')),
+        native,
+      );
+    }
+    assert.equal(existsSync(join(root, 'worker.mjs')), allowed);
+    assert.equal(existsSync(join(root, 'ran')), false);
+    if (allowed) return readFileSync(join(root, 'worker.mjs'), 'utf8');
+  };
+  add(
+    'cloudflare.config.ts',
+    `
+    import {defineConfig} from 'cf/config';
+    import * as entrypoint from './index.ts' with { type: 'cf-worker' };
+    import {writeFileSync} from 'node:fs';
+    writeFileSync('ran','do not run');
+    export default defineConfig(({mode}) => ({
+      worker: {
+        name: mode === 'production' ? 'app' : 'test',
+        entrypoint,
+        compatibilityDate: '2025-10-01',
+      }
+    }));
+  `,
+  );
+  build(false, false);
+  for (const flags of [['nodejs_compat'], ['nodejs_compat', 'no_nodejs_zlib']]) {
+    add(
+      'cloudflare.config.ts',
+      'export default ' +
+        JSON.stringify({ worker: { compatibilityDate: '2025-10-01', compatibilityFlags: flags } }),
+    );
+    const code = build(true, flags.length === 1);
+    assert.deepEqual(await request(code, flags), { status: 200, body: '[3808858755,"ok"]' });
+  }
+});
+
+test('Worker inference uses generated types and direct Wrangler commands only in the project directory', async (t) => {
+  const { root, add } = project(t);
+  const { workerTarget } = await import('../dist/wrangler.js');
+  const header = (date, flags = '') =>
+    '// Runtime types generated with workerd@1.20261217.1 ' + date + flags + '\n';
+  add(
+    'worker-configuration.d.ts',
+    '// Generated by Wrangler\n' + header('2025-10-01', ' nodejs_compat,no_nodejs_zlib'),
+  );
+  assert.deepEqual(workerTarget(root), {
+    nodeCompat: true,
+    globalBuffer: true,
+    fs: true,
+    zlib: false,
+  });
+  add('.cloudflare/types/index.d.ts', header('2026-08-04', ' no_nodejs_compat_v2'));
+  assert.deepEqual(workerTarget(root), {
+    nodeCompat: true,
+    globalBuffer: false,
+    fs: true,
+    zlib: false,
+  });
+  assert.equal(workerTarget(join(root, 'src')), undefined);
+  add(
+    'package.json',
+    JSON.stringify({
+      scripts: {
+        deploy:
+          'wrangler deploy --compatibility-date=2025-10-01 --compatibility-flags nodejs_compat',
+      },
+    }),
+  );
+  assert.deepEqual(workerTarget(root), {
+    nodeCompat: true,
+    globalBuffer: true,
+    fs: true,
+    zlib: true,
+  });
+  add(
+    'package.json',
+    JSON.stringify({
+      scripts: {
+        dev: 'wrangler dev --compatibility-date 2025-10-01',
+        deploy: 'wrangler deploy --compatibility-date=2026-08-04',
+      },
+    }),
+  );
+  assert.deepEqual(workerTarget(root), {
+    nodeCompat: false,
+    globalBuffer: false,
+    fs: false,
+    zlib: false,
+  });
+  add('cloudflare.config.ts', "export default {worker:{compatibilityDate:'2026-08-04'}}");
+  assert.deepEqual(workerTarget(root), {
+    nodeCompat: true,
+    globalBuffer: true,
+    fs: true,
+    zlib: true,
+  });
+  add('wrangler.toml', 'compatibility_date = 2025-01-01');
+  assert.deepEqual(workerTarget(root), {
+    nodeCompat: false,
+    globalBuffer: false,
+    fs: false,
+    zlib: false,
+  });
+  add('wrangler.jsonc', '{}');
+  assert.equal(workerTarget(root), undefined);
+});
+
+test('flags without a date only establish date-independent Worker capabilities', async (t) => {
+  const { root, add, run } = project(t);
+  const { workerTarget } = await import('../dist/wrangler.js');
+  const script = (flags) =>
+    add(
+      'package.json',
+      JSON.stringify({ scripts: { deploy: 'wrangler deploy --compatibility-flags ' + flags } }),
+    );
+  add(
+    'worker-configuration.d.ts',
+    '// Runtime types generated with workerd@1.20261217.1 2026-08-04\n',
+  );
+  script('nodejs_compat');
+  add(
+    'index.mjs',
+    "import crc from 'fast-crc32c'; export default crc.calculate('123456789'); export {basename} from 'node:path'",
+  );
+  for (const command of [['check'], ['build', 'index.mjs', '-o', 'worker.mjs']]) {
+    const report = JSON.parse(run(0, ...command, '--strict', '--json'));
+    assert.equal(report.warnings.length, 1);
+    assert.match(report.warnings[0], /fast-crc32c.*global Buffer/);
+    assert.doesNotMatch(report.warnings[0], /node:path/);
+  }
+  assert.deepEqual(workerTarget(root), {
+    nodeCompat: true,
+    globalBuffer: undefined,
+    fs: undefined,
+    zlib: undefined,
+  });
+  script('nodejs_compat_v2 nodejs_zlib enable_nodejs_fs_module');
+  assert.deepEqual(workerTarget(root), {
+    nodeCompat: true,
+    globalBuffer: true,
+    fs: true,
+    zlib: true,
+  });
+  assert.deepEqual(JSON.parse(run(0, 'check', '--strict', '--json')).warnings, []);
+  script('nodejs_compat no_nodejs_compat_v2');
+  assert.match(run(1, 'check', '--strict', '--json'), /needs global Buffer/);
+});
+
+test('unrelated flags without a date do not imply a plain Worker or reuse stale types', (t) => {
+  const { add, run } = project(t);
+  add(
+    'worker-configuration.d.ts',
+    '// Runtime types generated with workerd@1.20261217.1 2026-08-04\n',
+  );
+  add('index.mjs', "import 'fast-crc32c'; export {basename} from 'node:path'");
+  add(
+    'package.json',
+    JSON.stringify({ scripts: { dev: 'wrangler dev --compatibility-flags nodejs_als' } }),
+  );
+  function assertUnverified() {
+    const report = JSON.parse(run(0, 'check', '--strict', '--json'));
+    assert.match(report.warnings.join(' '), /fast-crc32c.*global Buffer/);
+    assert.match(report.warnings.join(' '), /node:path/);
+  }
+  assertUnverified();
+  add('wrangler.toml', 'compatibility_flags = ["nodejs_als"]');
+  assertUnverified();
+});
+
+test('a known missing Worker capability takes priority over uncertainty in either script order', async (t) => {
+  const { root, add } = project(t);
+  const { workerTarget } = await import('../dist/wrangler.js');
+  const dev = 'wrangler dev --compatibility-flags nodejs_compat';
+  for (const [date, expected] of [
+    ['2024-09-22', false],
+    ['2026-08-04', undefined],
+  ]) {
+    const deploy =
+      'wrangler deploy --compatibility-date ' + date + ' --compatibility-flags nodejs_compat';
+    for (const scripts of [
+      { dev, deploy },
+      { deploy, dev },
+    ]) {
+      add('package.json', JSON.stringify({ scripts }));
+      assert.deepEqual(workerTarget(root), {
+        nodeCompat: true,
+        globalBuffer: expected,
+        fs: expected,
+        zlib: expected,
+      });
+    }
+  }
+});
+
+test('Worker inference rejects ambiguous data and never guesses from Node dependencies or comments', async (t) => {
+  const { root, add } = project(t);
+  const { workerTarget } = await import('../dist/wrangler.js');
+  for (const deploy of [
+    'echo wrangler deploy --compatibility-date=2026-12-01',
+    'wrangler deploy --config another.toml --compatibility-date=2026-12-01',
+    'wrangler deploy --compatibility-date=$DATE',
+    'wrangler deploy --compatibility-date 2026-02-31',
+    'wrangler deploy --compatibility-date 2026-12-01 && echo ok',
+  ]) {
+    add(
+      'package.json',
+      JSON.stringify({
+        scripts: { deploy },
+        engines: { node: '>=24' },
+        devDependencies: { '@types/node': '24', wrangler: '4' },
+      }),
+    );
+    assert.equal(workerTarget(root), undefined, deploy);
+  }
+  add(
+    'worker-configuration.d.ts',
+    '// Runtime types generated with workerd@1.20261217.1 2026-12-01\n',
+  );
+  for (const contents of [
+    "export default {} // compatibilityDate: '2026-12-01'",
+    'export default {worker:{compatibilityDate:process.env.DATE}}',
+    "export default {worker:{compatibilityDate:'2025-10-01',compatibilityFlags:env.flags}}",
+    "export default {worker:{compatibilityDate:'2025-10-01',...override}}",
+    "export default {worker:{compatibilityDate:'2025-10-01'},...config}",
+    "export default {worker:{compatibilityDate:'2025-10-01',[key]:[]}}",
+    "export default {worker:{compatibilityDate:'2026-02-31'}}",
+    "export default {worker:{compatibilityDate:'2025-10-01',compatibilityFlags:['nodejs_compat',null]}}",
+    "export default factory({worker:{compatibilityDate:'2026-12-01'}})",
+    'export default {worker:',
+  ]) {
+    add('cloudflare.config.ts', contents);
+    assert.equal(workerTarget(root), undefined, contents);
+  }
+});
+
+test('generated Worker metadata reaches strict source transforms and explicit nodeCompat wins', (t) => {
+  const { add, run } = project(t);
+  add('index.mjs', "import 'ssh2'; import 'fast-crc32c'; import 'sse4_crc32'");
+  add(
+    'worker-configuration.d.ts',
+    '// Runtime types generated with workerd@1.20261217.1 2026-08-04 no_nodejs_compat_v2\n',
+  );
+  const unsupported = (status) =>
+    new Set(
+      JSON.parse(run(status, 'check', '--json', '--strict'))
+        .findings.filter((f) => f.action === 'unsupported')
+        .map((f) => f.source),
+    );
+  assert.deepEqual(unsupported(1), new Set(['ssh2', 'fast-crc32c']));
+  add('phinbel.json', '{"nodeCompat":true}');
+  assert.equal(unsupported(0).size, 0);
+  add('phinbel.json', '{"nodeCompat":false}');
+  assert.deepEqual(unsupported(1), new Set(['ssh2', 'fast-crc32c', 'sse4_crc32']));
+});
+
+test('a completely unknown target reports unverified requirements and stays quiet for portable packages', (t) => {
+  const { add, run } = project(t);
+  add('index.mjs', "import 'fast-crc32c'; import 'safe-buffer'");
+  const check = () => JSON.parse(run(0, 'check', '--strict', '--json'));
+  assert.match(check().warnings.join(' '), /fast-crc32c.*Buffer.*nodeCompat/);
+  add('index.mjs', "import 'safe-buffer'");
+  assert.deepEqual(check().warnings, []);
+  add('index.mjs', "import 'fast-crc32c'");
+  add('phinbel.json', '{"nodeCompat":true}');
+  assert.deepEqual(check().warnings, []);
+});
+
+test('cloudflare.config.ts supports cf/config helpers and static Worker factories', async (t) => {
+  const { workerTarget } = await import('../dist/wrangler.js');
+  const { root, add } = project(t);
+  const settings =
+    "compatibilityDate:'2025-10-01',compatibilityFlags:['nodejs_compat','no_nodejs_zlib']";
+  for (const code of [
+    `import {defineWorker,defineConfig} from 'cf/config';
+     import * as entrypoint from './src/index.ts' with {type:'cf-worker'};
+     export const api = defineWorker({name:'api',entrypoint,${settings}});
+     export default defineConfig({worker:api})`,
+    `import {defineConfig as project, defineWorker as app} from 'cf/config';
+     export default project({worker:app(({mode})=>({name:mode,${settings}}))})`,
+    `import * as cf from 'cf/config';
+     export default cf.defineConfig({worker: async (ctx)=>{return {name:ctx.mode,${settings}}}})`,
+    `export default function config(){
+       const worker = {${settings}} as const;
+       return {worker};
+     }`,
+    `const date = '2025-10-01';
+     const flags = ['nodejs_compat'] as const;
+     const worker = {name:date,compatibilityDate:date,compatibilityFlags:[...flags,'no_nodejs_zlib']};
+     const config = {worker} satisfies CloudflareConfig;
+     export {config as default}`,
+    `const defaults={compatibilityDate:'2025-10-01'};export default {worker:{...defaults,compatibilityFlags:['nodejs_compat','no_nodejs_zlib']}}`,
+  ]) {
+    add('cloudflare.config.ts', code);
+    assert.deepEqual(
+      workerTarget(root),
+      { nodeCompat: true, globalBuffer: true, fs: true, zlib: false },
+      code,
+    );
+  }
+});
+
+test('static Worker inference leaves mutations, untrusted helpers and mode-dependent settings unknown', async (t) => {
+  const { workerTarget } = await import('../dist/wrangler.js');
+  const { root, add } = project(t);
+  for (const code of [
+    "const worker={compatibilityDate:'2025-01-01'};worker.compatibilityFlags=['nodejs_compat'];export default {worker}",
+    "const flags=['nodejs_compat'];flags.pop();export default {worker:{compatibilityDate:'2025-01-01',compatibilityFlags:flags}}",
+    "import {defineConfig} from './custom';export default defineConfig({worker:{compatibilityDate:'2025-01-01'}})",
+    "export default ({mode})=>({worker:{compatibilityDate:'2025-01-01',compatibilityFlags:mode==='dev'?[]:['nodejs_compat']}})",
+    "export default {worker:()=>{if(mode)return {compatibilityDate:'2026-12-01'};return {compatibilityDate:'2025-01-01'}}}",
+    "export default {worker:()=>({compatibilityDate:'2025-01-01',compatibilityFlags:[...getFlags()]})}",
+    "const other={compatibilityDate:'2025-01-01'};export default {worker:{...other,compatibilityDate:'2026-12-01'}}",
+    "const worker={compatibilityDate:'2025-01-01'};export default {worker:{...settings(),...worker}}",
+  ]) {
+    add('cloudflare.config.ts', code);
+    assert.equal(workerTarget(root), undefined, code);
+  }
+});
+
+test('only unresolved runtime requirements produce compatibility diagnostics', (t) => {
+  const { add, run } = project(t);
+  const check = () => JSON.parse(run(0, 'check', '--strict', '--json'));
+  add('index.mjs', "export {basename} from 'node:path'");
+  const warnings = check().warnings;
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /node:path.*nodeCompat/);
+  add('index.mjs', "export {Buffer} from 'node:buffer'");
+  assert.deepEqual(check().warnings, []);
+  add('index.mjs', "export {basename} from 'node:path'");
+  add(
+    'package.json',
+    JSON.stringify({
+      scripts: {
+        deploy:
+          "pnpm exec wrangler deploy --compatibility-date '2025-10-01' --compatibility-flags=nodejs_compat",
+      },
+    }),
+  );
+  assert.deepEqual(check().warnings, []);
+  add(
+    'worker-configuration.d.ts',
+    '// Runtime types generated with workerd@1.20261217.1 2026-12-01\n',
+  );
+  add(
+    'package.json',
+    JSON.stringify({ scripts: { deploy: 'wrangler deploy --compatibility-date=$DEPLOY_DATE' } }),
+  );
+  assert.match(check().warnings.join(' '), /node:path.*nodeCompat/);
+});

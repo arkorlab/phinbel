@@ -8,7 +8,7 @@ import { createResolver } from 'phinbel';
 import { build } from './worker-build.mjs';
 import { requests } from './workerd.mjs';
 
-test('only redirect fs for direct consumers of the verified fs-ext entry', async (t) => {
+test('only track file descriptors for direct consumers of the verified fs-ext entry', async (t) => {
   const root = await mkdtemp(join(import.meta.dirname, 'worker-flock-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const file = join(root, 'consumer.ts');
@@ -17,18 +17,19 @@ test('only redirect fs for direct consumers of the verified fs-ext entry', async
     file,
     "import fs from 'node:fs'; import type ext from 'fs-ext'; const text='fs-ext';",
   );
-  assert.equal(resolver.resolve('node:fs', file), undefined);
-  await writeFile(file, "import fs from 'node:fs'; import ext from 'fs-ext';");
   assert.match(resolver.resolve('node:fs', file), /native-fs\.js$/);
-  assert.match(resolver.resolve('fs/promises', file, null, 'require'), /native-fs-promises\.cjs$/);
+  await writeFile(file, "import fs from 'node:fs'; import ext from 'fs-ext';");
+  assert.match(resolver.resolve('node:fs', file), /native-locked-fs\.js$/);
+  assert.match(
+    resolver.resolve('fs/promises', file, null, 'require'),
+    /native-locked-fs-promises\.cjs$/,
+  );
   assert.equal(resolver.resolve('fs', file, '/shim.js'), undefined);
-  for (const config of [
-    { nodeCompat: false },
-    { exclude: ['fs-ext'] },
-    { registry: false },
-    { overrides: { 'fs-ext': './shim.cjs' } },
-  ]) {
+  for (const config of [{ nodeCompat: false }, { registry: false }, { exclude: ['node:fs'] }]) {
     assert.equal(createResolver(config).resolve('node:fs', file), undefined);
+  }
+  for (const config of [{ exclude: ['fs-ext'] }, { overrides: { 'fs-ext': './shim.cjs' } }]) {
+    assert.match(createResolver(config).resolve('node:fs', file), /native-fs\.js$/);
   }
   const dir = join(root, 'other', 'node_modules', 'fs-ext');
   await mkdir(dir, { recursive: true });
@@ -39,7 +40,7 @@ test('only redirect fs for direct consumers of the verified fs-ext entry', async
   );
   const nested = join(root, 'other', 'consumer.cjs');
   await writeFile(nested, "const fs=require('fs');const ext=require('fs-ext');");
-  assert.equal(resolver.resolve('fs', nested), undefined);
+  assert.match(resolver.resolve('fs', nested), /native-fs\.js$/);
 });
 
 test('flock waits, closes and releases per path and request without patching the host', async (t) => {
@@ -48,15 +49,24 @@ test('flock waits, closes and releases per path and request without patching the
     `
     import assert from 'node:assert/strict';
     import fs,{openSync,closeSync} from 'node:fs';
-    import {open} from 'node:fs/promises';
+    import promises, {open, mkstemp} from 'node:fs/promises';
     import {promisify} from 'node:util';
     import ext from 'fs-ext';
     const flock=promisify(ext.flock);
     export default {async fetch() {
+      assert.equal(fs.promises, promises);
+      assert.equal(fs.promises.mkstemp, mkstemp);
+      const tmp=await mkstemp('/tmp/lock-');
+      await tmp.handle.close();
+      fs.unlinkSync(tmp.path);
       const path='/tmp/lock.txt';
       const a=openSync(path,'w+');
       const b=await promisify(fs.open)(path,'r');
       const c=await open(path,'r+');
+      await c.writeFile('first\\nsecond');
+      const lines=[];
+      for await (const line of c.readLines({start:0,autoClose:false})) lines.push(line);
+      assert.deepEqual(lines,['first','second']);
       const other=fs.openSync('/tmp/independent.txt','w');
       assert.notEqual(fs.openSync,process.getBuiltinModule('fs').openSync);
       ext.flockSync(a,'sh');

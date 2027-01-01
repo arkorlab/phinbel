@@ -4,17 +4,38 @@ import type enhancedResolve from 'enhanced-resolve';
 import type { UnpluginOptions } from 'unplugin';
 
 import { createResolver, type Options } from './core.js';
+import { requestNames, transformFilter } from './filters.js';
+import { getRegistry } from './registry.js';
 import { workerExternal } from './runtime-bindings.js';
-import { sourceFilter } from './source-rules.js';
+import { workerTarget, type WorkerTarget } from './wrangler.js';
 
-export function sourceLoader(options: Options) {
+export function compilerRuntime(
+  options: Options,
+  compiler: { context: string; options: { resolve: { conditionNames?: readonly string[] } } },
+) {
+  const target =
+    options.nodeCompat === undefined && compiler.options.resolve.conditionNames?.includes('workerd')
+      ? workerTarget(compiler.context)
+      : undefined;
+  // workerExternal binds native adapters via process.getBuiltinModule.
+  // A v1 Worker has node: imports but lacks both global Buffer and process.
+  return { target, allowNative: target ? target.globalBuffer === true : undefined };
+}
+
+export function sourceLoader(
+  options: Options,
+  registry: ReturnType<typeof getRegistry>,
+  target?: WorkerTarget,
+) {
+  const test = transformFilter(options, registry);
+  if (!test) return;
   return {
-    test: sourceFilter,
+    test,
     resourceQuery: /^$/,
     resourceFragment: /^$/,
     enforce: 'pre' as const,
     loader: fileURLToPath(new URL('./source-loader.cjs', import.meta.url)),
-    options,
+    options: target ? { ...options, nodeCompat: target.globalBuffer } : options,
   };
 }
 
@@ -45,9 +66,9 @@ export function webpackHooks(
   options: Options,
   skipEntry?: (file: string) => boolean,
   skipLayer?: (layer: string | null | undefined) => boolean,
-): UnpluginOptions {
+) {
   const name = 'phinbel';
-  const resolver = createResolver(options);
+  let resolver: ReturnType<typeof createResolver>;
   // Probe with the host's resolver, then change the request *before* module
   // rules run. The replacement may require a different parser or loader.
   async function redirect(
@@ -89,7 +110,11 @@ export function webpackHooks(
   return {
     name,
     webpack(compiler) {
-      if (options.nodeCompat !== false && options.mode !== 'audit') {
+      const registry = getRegistry(options.registry);
+      if (!requestNames(options, registry).size) return;
+      const runtime = compilerRuntime(options, compiler);
+      resolver = createResolver(options, runtime);
+      if ((options.nodeCompat ?? runtime.allowNative) !== false && options.mode !== 'audit') {
         const existing = compiler.options.externals ?? [];
         compiler.options.externals = [
           ...(Array.isArray(existing) ? existing : [existing]),
@@ -97,25 +122,28 @@ export function webpackHooks(
             workerExternal(request, contextInfo?.issuer),
         ];
       }
-      compiler.options.module.rules.unshift({
-        ...sourceLoader(options),
-        ...(skipEntry && { exclude: skipEntry }),
-        ...(skipLayer && { issuerLayer: (layer: string) => !skipLayer(layer) }),
-      });
+      const loader = sourceLoader(options, registry, runtime.target);
+      if (loader)
+        compiler.options.module.rules.unshift({
+          ...loader,
+          ...(skipEntry && { exclude: skipEntry }),
+          ...(skipLayer && { issuerLayer: (layer: string) => !skipLayer(layer) }),
+        });
       compiler.hooks.normalModuleFactory.tap(name, (factory) => {
-        factory.hooks.resolve.tapPromise(name, async (data) => {
-          if (!resolver.has(data.request) || skipLayer?.(data.contextInfo.issuerLayer)) return;
+        factory.hooks.resolve.tapAsync(name, (data, done) => {
+          if (!resolver.has(data.request) || skipLayer?.(data.contextInfo.issuerLayer))
+            return done();
           const host = factory.getResolver('normal', {
             ...data.resolveOptions,
             dependencyType: data.dependencyType,
           });
-          await redirect(data, host, {
+          redirect(data, host, {
             fileDependencies: data.fileDependencies,
             missingDependencies: data.missingDependencies,
             contextDependencies: data.contextDependencies,
-          });
+          }).then(() => done(), done);
         });
       });
     },
-  };
+  } satisfies UnpluginOptions;
 }

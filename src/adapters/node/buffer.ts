@@ -1,6 +1,9 @@
 import host from 'node:buffer';
 
 import { invalid, range } from '../validation.js';
+import { Blob, File } from './blob.js';
+
+export { Blob, File };
 
 function latin1(input: string) {
   if (typeof input !== 'string') throw invalid('input must be a string');
@@ -109,9 +112,17 @@ export const Buffer = /* @__PURE__ */ withStatics();
 export const isLatin1 = (host as typeof host & { isLatin1?: typeof latin1 }).isLatin1 ?? latin1;
 
 function extend() {
-  if (Buffer === host.Buffer && 'isLatin1' in host) return host;
+  if (
+    Buffer === host.Buffer &&
+    Blob === host.Blob &&
+    Object.is(File, host.File) &&
+    'isLatin1' in host
+  )
+    return host;
   const api = Object.create(Object.getPrototypeOf(host), Object.getOwnPropertyDescriptors(host));
   api.Buffer = Buffer;
+  api.Blob = Blob;
+  api.File = File;
   api.isLatin1 = isLatin1;
   return api;
 }
@@ -119,8 +130,6 @@ export default /* @__PURE__ */ extend();
 export const {
   atob,
   btoa,
-  Blob,
-  File,
   isAscii,
   isUtf8,
   SlowBuffer,

@@ -1,10 +1,11 @@
-import host from 'node:fs';
+import type fs from 'node:fs';
 
 import hooks from '../modules/hooks.cjs';
 import { closed, opened } from './locks.js';
-import promises from './native-fs-promises.js';
+import host from './native-fs.js';
+import promises from './native-locked-fs-promises.js';
 
-export * from 'node:fs';
+export * from './native-fs.js';
 export { promises };
 
 export const openSync: typeof host.openSync = (path, flags, mode) => {
@@ -19,9 +20,9 @@ export const closeSync: typeof host.closeSync = (fd) => {
 
 type Open = (err: NodeJS.ErrnoException | null, fd: number) => void;
 export function open(
-  path: host.PathLike,
-  flags: host.OpenMode,
-  mode: host.Mode | Open | undefined | null,
+  path: fs.PathLike,
+  flags: fs.OpenMode,
+  mode: fs.Mode | Open | undefined | null,
   cb?: Open,
 ) {
   const key = hooks.current();
@@ -32,7 +33,7 @@ export function open(
     done(err, fd);
   });
 }
-export function close(fd: number, callback?: host.NoParamCallback) {
+export function close(fd: number, callback?: fs.NoParamCallback) {
   const key = hooks.current();
   host.close(fd, (err) => {
     if (!err) closed(fd, key);

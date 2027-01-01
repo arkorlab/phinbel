@@ -88,44 +88,14 @@ The [Release workflow](.github/workflows/release.yaml) uses GitHub-hosted runner
 version, including the first, ships with [npm provenance](https://docs.npmjs.com/generating-provenance-statements/).
 pnpm builds, tests, packs and produces the production SBOMs without publishing permissions.
 Only the `publish` job can request an OIDC token. It never checks out code or installs project
-dependencies. It uploads the verified tarball with package scripts disabled, using pnpm 12.18.0
-for initial registration and the npm CLI for subsequent releases.
+dependencies. The npm CLI uploads the verified tarball using Trusted Publishing with package
+scripts disabled.
 
-### First publication
-
-[npm requires a registered name](https://docs.npmjs.com/cli/v12/commands/npm-trust/) before
-it accepts a Trusted Publisher. The signed tag `v0.1.0` remains in the repository, but npm
-never accepted that upload. Leave the tag in place. The first publication targets
-`phinbel@0.1.1` and follows [Upwind's initial registration](https://github.com/arkorlab/upwind/blob/v0.2.0/.github/workflows/publish.yaml#L193-L231).
-A temporary token authorizes registration while GitHub Actions OIDC signs the provenance.
-
-1. Check the GitHub environment `release` in `arkorlab/phinbel`. Require a release maintainer's
-   approval and limit deployment to tags matching `v*`. The workflow checks for required reviewers
-   before it can reference an environment that GitHub might otherwise create without protection.
-   Restrict creation and changes of release tags to maintainers. Review changes to the workflow
-   and [OpenPGP signer list](.github/release-signers.asc) on the default branch.
-2. Push the signed tag `v0.1.1` as described below. For an unregistered name this only prepares and
-   tests the artifact. Confirm the name is available and inspect the build before proceeding.
-3. In npm, [create a short-lived granular access token](https://docs.npmjs.com/creating-and-viewing-access-tokens/)
-   for the publishing account. Under **Packages and scopes**, select **Read and write (publish and stage)**
-   and **All Packages** because the new unscoped name cannot be selected yet. Enable **Bypass 2FA**
-   for this noninteractive publish. Leave **Organizations** at **No access**. Store the token only
-   as the `NPM_BOOTSTRAP_TOKEN` secret in the protected `release` environment. Never put its value in
-   a workflow input, issue or commit.
-4. Start the workflow on the signed tag itself, check the commit and approve the environment.
-
-   ```sh
-   gh workflow run release.yaml --ref v0.1.1 -f tag=v0.1.1 -f dry-run=false -f bootstrap=true
-   ```
-
-   Only the initial registration step receives the token, after the workflow rechecks that
-   the name is unregistered. It runs `npm whoami` without printing the account name. If the
-   check succeeds, `pnpm publish --provenance` uploads the verified tarball. The account
-   check alone cannot confirm permission to publish a new package.
-
-5. As soon as npm accepts the upload, revoke the token and delete the environment secret, even
-   if a subsequent check fails. Confirm the provenance and review the GitHub draft. Remove the
-   temporary bootstrap input and step in a follow-up pull request after registration.
+Keep the GitHub environment `release` in `arkorlab/phinbel` restricted to tags matching `v*`
+and require approval from a release maintainer. The workflow checks for required reviewers
+before it can reference an environment that GitHub might otherwise create without protection.
+Restrict creation and changes of release tags to maintainers. Review changes to the workflow
+and [OpenPGP signer list](.github/release-signers.asc) on the default branch.
 
 ### Trusted Publishing
 
@@ -140,20 +110,21 @@ npm trust list phinbel
 
 Use the exact filename and environment above. Complete the first trusted publish within two
 days of configuration. If the grant expires, recreate it before trying again. Disable traditional
-token publishing in the package settings. After `0.1.1`, the workflow also requires npm to
-identify GitHub as the trusted publisher before it creates the draft.
+token publishing in the package settings. The workflow requires npm to identify GitHub as
+the trusted publisher before it creates the draft.
 
 ### Release a version
 
 1. Merge the version change and wait for CI on the default branch. Use the exact SemVer
    in `package.json`, without build metadata. Stable releases use `latest`, prereleases use `next`.
 2. On the reviewed commit, sign an annotated tag using a key in the signer list. Pushing the
-   tag starts the release. For example, for version `0.1.1` run
+   tag starts the release. Use the version from the reviewed checkout.
 
    ```sh
-   git tag -s v0.1.1 -m 'Phinbel 0.1.1'
-   git verify-tag v0.1.1
-   git push origin refs/tags/v0.1.1
+   version="$(node -p "require('./package.json').version")"
+   git tag -s "v$version" -m "Phinbel $version"
+   git verify-tag "v$version"
+   git push origin "refs/tags/v$version"
    ```
 
 3. Confirm the signed commit and the build artifact before approving the `release` environment.

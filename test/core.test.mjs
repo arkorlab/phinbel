@@ -342,3 +342,42 @@ test('only verified broken roots can recover after a failed host lookup', async 
     assert.equal(probe(), undefined);
   }
 });
+
+test('crypto-random-string recovery requires the exact local browser export and enabled rule', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'phinbel-string-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const name = 'crypto-random-string';
+  const caller = join(root, 'consumer', 'index.cjs');
+  const dir = join(root, 'consumer', 'node_modules', name);
+  await mkdir(dir, { recursive: true });
+  const browser = join(dir, 'browser.js');
+  const map = { types: './index.d.ts', node: './index.js', browser: './browser.js' };
+  const save = (patch = {}) =>
+    writeFile(
+      join(dir, 'package.json'),
+      JSON.stringify({ name, version: '5.0.0', type: 'module', exports: map, ...patch }),
+    );
+  const probe = (options) => createResolver(options).resolve(name, caller, null, 'import');
+  await save();
+  assert.equal(probe(), undefined);
+  await writeFile(browser, '');
+  assert.equal(probe(), realpathSync(browser));
+  for (const options of [
+    { mode: 'audit' },
+    { exclude: [name] },
+    { registry: false },
+    { registry: { builtins: ['ulid'] } },
+  ])
+    assert.equal(probe(options), undefined);
+  assert.equal(createResolver().resolve(name, caller, join(dir, 'index.js'), 'import'), undefined);
+  for (const patch of [
+    { version: '5.0.1' },
+    { name: 'alias' },
+    { exports: { ...map, default: './other.js' } },
+    { exports: { ...map, browser: './other.js' } },
+    { type: 'commonjs' },
+  ]) {
+    await save(patch);
+    assert.equal(probe(), undefined);
+  }
+});

@@ -3,13 +3,12 @@ import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import type { UpwindPlugin } from '@stayingupwind/adapter';
-import { createWebpackPlugin } from 'unplugin';
 
 import { loadOptions } from './config.js';
 import { validateOptions, type Options } from './core.js';
 import { isClientEntry } from './next-boundary.js';
-import { getRegistry, getSourceRules } from './registry.js';
-import { runtimeRules } from './rules.js';
+import { defaultRegistry, getRegistry, getSourceRules } from './registry.js';
+import { ruleGroups, runtimeRules } from './rules.js';
 import { webpackHooks } from './webpack.js';
 
 type NextBuildConfig = Parameters<NonNullable<UpwindPlugin['modifyConfig']>>[0];
@@ -18,6 +17,12 @@ export type UpwindOptions = Pick<
   Options,
   'root' | 'mode' | 'nodeCompat' | 'exclude' | 'overrides' | 'registry'
 >;
+
+// Version checks happen on the resolved file. Register each shipped group
+// once rather than repeating its entries for every supported release.
+function entriesFor(registry: ActiveRegistry) {
+  return registry === defaultRegistry ? ruleGroups : registry.rules;
+}
 
 // Next externalizes some packages, including bcrypt and sharp, by default.
 // An external does not pass through either the loader or the webpack resolver.
@@ -29,7 +34,7 @@ function bundleCandidates(
   if (options.mode === 'audit') return;
   const external = new Set(config.serverExternalPackages);
   const targets = new Set(config.transpilePackages);
-  for (const { name } of [...registry.rules, ...getSourceRules(registry)]) {
+  for (const { name } of [...entriesFor(registry), ...getSourceRules(registry)]) {
     if (!external.has(name) && !options.exclude?.includes(name)) targets.add(name);
   }
   for (const source of Object.keys(options.overrides ?? {})) {
@@ -67,11 +72,19 @@ function installTurbopack(
   const resolveExtensions = config.turbopack?.resolveExtensions;
   const loader = fileURLToPath(new URL('./upwind-loader.cjs', import.meta.url));
   const packages = new Set([...Object.keys(unsupported), ...Object.keys(options.overrides ?? {})]);
+  const merged = { ...config.turbopack?.rules };
+  const prefix = '**/node_modules/';
   const entries = new Map<string, Set<string>>();
   function include(name: string, file: string) {
-    const files = entries.get(name);
-    if (files) files.add(file);
-    else entries.set(name, new Set([file]));
+    const path = name + '/' + file;
+    // Leave an existing exact rule in charge before combining alternatives.
+    if (merged[prefix + path]) return;
+    // All default entries use the same loader. Keep package-wide globs
+    // separate, and group custom registry entries by their loader options.
+    const group = options.registry || packages.has(name) ? name : '';
+    const files = entries.get(group);
+    if (files) files.add(path);
+    else entries.set(group, new Set([path]));
   }
   for (const name of packages) {
     if (options.exclude?.includes(name)) continue;
@@ -81,7 +94,9 @@ function installTurbopack(
     // The loader verifies this is the actual entry before replacing it.
     include(name, '**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx}');
   }
-  for (const { name, entry, strategy, replacement, needsBuffer, needsStream } of rules) {
+  for (const { name, entry, strategy, replacement, needsBuffer, needsStream } of entriesFor(
+    registry,
+  )) {
     if (packages.has(name) || options.exclude?.includes(name)) continue;
     include(name, entry);
     // Edge resolution can reach the bundled file directly via a browser
@@ -94,7 +109,6 @@ function installTurbopack(
     if (packages.has(rule.name) || options.exclude?.includes(rule.name)) continue;
     for (const entry of rule.entries) include(rule.name, entry);
   }
-  const merged = { ...config.turbopack?.rules };
   for (const [name, files] of entries) {
     // Next serializes the loader options once per glob. Sending an extended
     // default registry to every file would multiply its size by the number
@@ -112,11 +126,12 @@ function installTurbopack(
         },
       },
     ];
-    for (const file of files) {
-      const glob = `**/node_modules/${name}/${file}`;
-      // Leave an existing rule for exactly this file in charge.
-      merged[glob] ??= { condition: { all: ['production', { not: 'browser' }] }, loaders };
-    }
+    const paths = [...files];
+    const pattern = paths.length === 1 ? paths[0] : '{' + paths.join(',') + '}';
+    merged[prefix + pattern] ??= {
+      condition: { all: ['production', { not: 'browser' }] },
+      loaders,
+    };
   }
   // Built-ins and failed lookups have no on-disk entry to load. Only
   // inspect candidate server importers, keeping aliases and externals intact.
@@ -156,9 +171,7 @@ function installTurbopack(
   }
   const runtime = runtimeRules.filter(
     (rule) =>
-      registry.builtins?.includes(rule.name) &&
-      (options.nodeCompat === true || rule.portable) &&
-      (rule.name !== 'fs-ext' || !skipImport(rule.name)),
+      registry.builtins?.includes(rule.name) && (options.nodeCompat === true || rule.portable),
   );
   const sources = runtime.flatMap((rule) => rule.sources);
   const exclude = sources.filter(skipImport);
@@ -170,7 +183,7 @@ function installTurbopack(
     const content = new RegExp(quote + '(?:' + enabled.join('|') + ')' + quote);
     inspectImports(
       '*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}',
-      [...new Set(runtime.map((r) => r.name))],
+      runtime.map((r) => r.name),
       content,
       options.nodeCompat === undefined,
       exclude,
@@ -192,8 +205,8 @@ function installTurbopack(
 
 // The server compilation also discovers Client Components. Leave these
 // modules in place so Next can generate its client references.
-const nextWebpack = createWebpackPlugin<UpwindOptions, false>((options) =>
-  webpackHooks(
+function nextWebpack(options: UpwindOptions) {
+  const hooks = webpackHooks(
     options,
     (file) =>
       isAbsolute(file) &&
@@ -202,8 +215,9 @@ const nextWebpack = createWebpackPlugin<UpwindOptions, false>((options) =>
     // Client Component dependencies inherit the SSR layer even if only
     // their parent declares 'use client'.
     (layer) => layer === 'ssr',
-  ),
-);
+  );
+  return { apply: hooks.webpack };
+}
 
 /** Register with createAdapter({ plugins: [phinbel()] }) in the project's adapter module. */
 export function phinbel(options: UpwindOptions = {}): UpwindPlugin {

@@ -7,17 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Signed release tag (v0.1.1)
+        description: Signed release tag matching the package version (vMAJOR.MINOR.PATCH)
         required: true
         type: string
       dry-run:
         description: Verify, build and pack without publishing
         type: boolean
         default: true
-      bootstrap:
-        description: Authorize only the first publication of phinbel@0.1.1 with a temporary npm token
-        type: boolean
-        default: false
 
 permissions: {}
 concurrency:
@@ -27,8 +23,6 @@ concurrency:
 env:
   TAG: ${{ inputs.tag || github.ref_name }}
   DRY_RUN: ${{ inputs.dry-run || false }}
-  # v0.1.0 was signed but never registered. Keep the one-time exception on one version.
-  BOOTSTRAP_VERSION: '0.1.1'
 
 jobs:
   verify:
@@ -52,30 +46,11 @@ jobs:
         id: tag
         run: bash .github/scripts/verify-release.sh
       # GitHub can auto-create an unprotected environment when a job first names it.
-      - name: Check the first-release procedure and require environment approval
+      - name: Require a protected release environment
         id: gate
         if: ${{ !inputs.dry-run }}
-        env:
-          BOOTSTRAP: ${{ inputs.bootstrap || false }}
         run: |
           set -euo pipefail
-          if [[ "$BOOTSTRAP" == true && "$TAG" != "v$BOOTSTRAP_VERSION" ]]; then
-            echo "::error::Bootstrap is only available for v$BOOTSTRAP_VERSION"
-            exit 1
-          fi
-          if [[ "$TAG" == "v$BOOTSTRAP_VERSION" && "$BOOTSTRAP" != true ]]; then
-            status="$(curl -sS --retry 3 --max-time 30 -o /dev/null -w '%{http_code}' \
-              https://registry.npmjs.org/phinbel)"
-            case "$status" in
-              200) ;;
-              404)
-                echo "::notice::First release prepared. Dispatch from $TAG with bootstrap enabled to publish."
-                echo 'Name unregistered. See the first-release instructions in CONTRIBUTING.md.' >> "$GITHUB_STEP_SUMMARY"
-                exit 0
-                ;;
-              *) echo "::error::npm returned HTTP $status"; exit 1 ;;
-            esac
-          fi
           curl -fsS --max-time 20 --retry 3 "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/environments/release" |
             jq -e 'any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length > 0))' || {
               echo '::error::Configure required reviewers for the release environment. See CONTRIBUTING.md.'
@@ -151,10 +126,9 @@ jobs:
               echo '::error::Could not confirm the tag is free of existing GitHub releases or drafts'
               exit 1
             }
-      - name: Check the artifact and select an authentication method before reading any secret
+      - name: Verify the artifact and check whether the version is on npm
         id: package
         env:
-          BOOTSTRAP: ${{ inputs.bootstrap || false }}
           CHECKSUM: ${{ needs.build.outputs.checksum }}
         run: |
           set -euo pipefail
@@ -174,22 +148,11 @@ jobs:
               echo "phinbel@$version is already on npm. Checking provenance before drafting."
               exit 0
               ;;
-            404) ;;
+            404) echo 'publish=true' >> "$GITHUB_OUTPUT" ;;
             *) echo "::error::npm returned HTTP $status"; exit 1 ;;
           esac
-          if [[ "$BOOTSTRAP" == true ]]; then
-            # Never fall back to a token for an existing package, even on OIDC failure.
-            status="$(curl -sS --retry 3 --max-time 30 -o /dev/null -w '%{http_code}' "$registry/phinbel")"
-            if [[ "$TAG" != "v$BOOTSTRAP_VERSION" || "$status" != 404 ]]; then
-              echo '::error::Bootstrap requires the first signed tag and an unregistered name'
-              exit 1
-            fi
-            echo 'auth=bootstrap' >> "$GITHUB_OUTPUT"
-          else
-            echo 'auth=trusted' >> "$GITHUB_OUTPUT"
-          fi
       - name: Publish via npm Trusted Publishing
-        if: steps.package.outputs.auth == 'trusted'
+        if: steps.package.outputs.publish == 'true'
         env:
           NPM_CONFIG_USERCONFIG: /dev/null
         run: |
@@ -198,32 +161,6 @@ jobs:
           if [[ "$TAG" == *-* ]]; then dist_tag=next; fi
           npm publish "./phinbel-${TAG#v}.tgz" --registry=https://registry.npmjs.org/ \
             --tag "$dist_tag" --access public --provenance --ignore-scripts < /dev/null
-      # This job has no checkout from which to read packageManager.
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        if: steps.package.outputs.auth == 'bootstrap'
-        with:
-          version: '12.18.0'
-          run_install: false
-      - name: Register phinbel once with GitHub Actions provenance
-        if: steps.package.outputs.auth == 'bootstrap'
-        env:
-          NPM_BOOTSTRAP_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
-        run: |
-          set -euo pipefail
-          : "${NPM_BOOTSTRAP_TOKEN:?Missing release environment secret for the first publication}"
-          config="$(mktemp)"
-          trap 'rm -f "$config"' EXIT
-          # A literal backslash-n here became part of the credential in v0.1.0.
-          echo '//registry.npmjs.org/:_authToken=${NPM_BOOTSTRAP_TOKEN}' > "$config"
-          registry=https://registry.npmjs.org/
-          # A rejected PUT can look like an unknown package. Check identity before uploading.
-          if ! npm whoami --registry="$registry" --userconfig="$config" >/dev/null; then
-            echo '::error::npm whoami failed for the first publication. No upload attempted.'
-            exit 1
-          fi
-          echo 'npm authenticated the first publication account. Checking publish permission on upload.'
-          pnpm publish "./phinbel-$BOOTSTRAP_VERSION.tgz" --registry="$registry" --userconfig="$config" \
-            --tag latest --access public --provenance --ignore-scripts --no-git-checks < /dev/null
 
   draft:
     needs: [verify, build, publish]
@@ -251,8 +188,8 @@ jobs:
           # Version metadata can lag behind the publish and attestation endpoints.
           for attempt in {1..20}; do
             if curl -fsS --max-time 15 "$registry/phinbel/$version" |
-              jq -e --arg sri "$sri" --arg v "$version" '.dist.integrity == $sri and
-                ($v == env.BOOTSTRAP_VERSION or ._npmUser.trustedPublisher.id == "github") and
+              jq -e --arg sri "$sri" '.dist.integrity == $sri and
+                ._npmUser.trustedPublisher.id == "github" and
                 .dist.attestations.provenance.predicateType == "https://slsa.dev/provenance/v1"'; then
               break
             fi

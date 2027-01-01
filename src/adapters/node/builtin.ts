@@ -2,6 +2,7 @@
 // nodejs_compat. Next.js Edge exposes a throwing getBuiltinModule stub.
 export function builtin(name: 'node:buffer'): typeof import('node:buffer') | undefined;
 export function builtin(name: 'node:events'): typeof import('node:events') | undefined;
+export function builtin(name: 'node:stream/web'): typeof import('node:stream/web') | undefined;
 export function builtin(name: string) {
   try {
     return globalThis.process?.getBuiltinModule?.(name);

@@ -1,6 +1,6 @@
-import { dirname, extname, resolve } from 'node:path';
-
-import { createConfigLoader } from 'unconfig';
+import { existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, extname, join, resolve } from 'node:path';
 
 import { validateOptions, type Options } from './core.js';
 
@@ -15,8 +15,17 @@ export function defineConfig(options: Options): Options {
   return options;
 }
 
+const require = createRequire(import.meta.url);
+const extensions = ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs'];
+const jsonFiles = ['phinbel.config.json', 'phinbel.json'];
+const candidates = [...extensions.map((ext) => 'phinbel.config.' + ext), ...jsonFiles];
+
 function readConfig(cwd: string, file?: string | false): Options {
   if (file === false) return {};
+  // Avoid loading the config parser or throwing for each missing file on
+  // the default path. Check again for each project, including watch restarts.
+  if (file === undefined && !candidates.some((name) => existsSync(join(cwd, name)))) return {};
+  const { createConfigLoader } = require('unconfig') as typeof import('unconfig');
   // Never walk above the selected project and execute a parent workspace's
   // config accidentally. Keep JSON parsing strict, even on syntax errors.
   const loader = createConfigLoader<unknown>({
@@ -28,10 +37,10 @@ function readConfig(cwd: string, file?: string | false): Options {
         : [
             {
               files: 'phinbel.config',
-              extensions: ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs'],
+              extensions,
               parser: 'import',
             },
-            { files: ['phinbel.config.json', 'phinbel.json'], extensions: [], parser: 'json' },
+            { files: jsonFiles, extensions: [], parser: 'json' },
           ],
   });
   const [path] = loader.findConfigs.sync();

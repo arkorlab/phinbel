@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync } from 'node:fs';
-import { isBuiltin } from 'node:module';
+import { builtinModules, isBuiltin } from 'node:module';
 import { relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
@@ -11,6 +11,7 @@ import type { Finding } from './core.js';
 import { browserProbe } from './esbuild-browser.js';
 import { defaultRegistry, defineRegistry } from './registry.js';
 import { workerURLs } from './worker-urls.js';
+import { filesystem, workerTarget } from './wrangler.js';
 
 const help = `Phinbel for Cloudflare Workers
 
@@ -22,6 +23,9 @@ check   Trace reachable imports with esbuild without executing or writing the ap
         Defaults to src/index or index (.ts, .js, .mts, .mjs, .tsx, .jsx, .cts, .cjs).
 build   Bundle a Worker as an ES module with compatible replacements.
 add     Save packages needed by configured replacements in dependencies.
+
+check and build infer Node support from local Worker settings, Wrangler
+commands or generated runtime types. Set nodeCompat to override detection.
 
   -o, --outfile <file>   Output file for build
   -c, --config <file>    Config file (defaults to phinbel.config.ts or phinbel.json)
@@ -49,12 +53,18 @@ function defaultEntry() {
 
 // An external require() in an ES module becomes a dynamic require shim that
 // cannot run on Workers. Bridge static CommonJS calls with a real ESM import.
-const workerBuiltins = (nodeCompat = true): Plugin => ({
+const workerBuiltins = (nodeCompat = true, fs = nodeCompat): Plugin => ({
   name: 'phinbel-worker-builtins',
   setup(ctx) {
     const unavailable = (id: string) =>
-      `${id} is unavailable with nodeCompat: false. Enable nodejs_compat and set nodeCompat to true, or use a browser shim.`;
-    ctx.onResolve({ filter: /^[a-z_]/ }, async ({ path, pluginData, ...context }) => {
+      nodeCompat
+        ? `${id} requires the Worker filesystem. Enable nodejs_compat with compatibility date 2025-09-15 or later, or enable_nodejs_fs_module.`
+        : `${id} is unavailable with nodeCompat: false. Enable nodejs_compat and set nodeCompat to true, or use a browser shim.`;
+    // Keep ordinary package imports in esbuild even with the CLI's second
+    // plugin installed. Runtime URLs may expose modules unknown to Node.
+    const bare = builtinModules.filter((name) => !name.startsWith('node:')).join('|');
+    const filter = new RegExp('^((node|cloudflare|workerd):|(' + bare + ')$)');
+    ctx.onResolve({ filter }, async ({ path, pluginData, ...context }) => {
       if (pluginData === browserProbe) return;
       let id = path;
       if (!/^(node|cloudflare|workerd):/.test(path)) {
@@ -65,7 +75,7 @@ const workerBuiltins = (nodeCompat = true): Plugin => ({
         if (!browser.errors.length) return;
         id = 'node:' + path;
       }
-      if (!nodeCompat && id.startsWith('node:')) {
+      if ((!nodeCompat && id.startsWith('node:')) || (!fs && filesystem(id))) {
         // Preserve optional dependencies: throw only if a guarded call runs.
         if (context.kind === 'require-call' || context.kind === 'dynamic-import')
           return { path: id, namespace: 'phinbel-unavailable' };
@@ -227,6 +237,7 @@ async function main() {
   if (!checking && (!input || !outfile)) throw new Error('build requires an entry and --outfile');
   const entry = input || defaultEntry();
   const config = options();
+  const target = config.nodeCompat === undefined ? workerTarget(process.cwd()) : undefined;
   const mode = values.strict ? 'strict' : (config.mode ?? 'safe');
   const findings: Finding[] = [];
   let parents: Parents = new Map();
@@ -258,8 +269,13 @@ async function main() {
           mode: (checking || diagnostics) && mode === 'strict' ? 'safe' : mode,
           onFinding: (finding) => report.push(finding),
         }),
-        workerURLs(entry, { ...config, mode, onFinding: (finding) => report.push(finding) }),
-        workerBuiltins(config.nodeCompat),
+        workerURLs(entry, {
+          ...config,
+          nodeCompat: config.nodeCompat ?? target?.nodeCompat,
+          mode,
+          onFinding: (finding) => report.push(finding),
+        }),
+        workerBuiltins(config.nodeCompat ?? target?.nodeCompat, config.nodeCompat ?? target?.fs),
       ],
     });
   }

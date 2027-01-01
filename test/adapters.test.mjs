@@ -359,3 +359,48 @@ test('fixed-width adapters keep the low bytes with the native sign convention', 
   assert.equal(typed.getImplementation(), 'js');
   await assert.rejects(typed.setImplementation('native'), /not available/);
 });
+
+test('the private Buffer matches Node for UTF-8 boundaries and unpadded base64url', () => {
+  const { Buffer: Local } = require('../dist/adapters/buffer-shim.cjs');
+  assert.notEqual(Local, Buffer);
+  assert.notEqual(Local, require('phinbel-buffer').Buffer);
+  for (const text of ['Zg=', 'Zg==', 'YQ==Zg==', 'Zg==\n', 'a!b#']) {
+    assert.equal(Local.byteLength(text, 'base64url'), Buffer.byteLength(text, 'base64url'));
+    assert.equal(
+      Local.from(text, 'base64url').toString('hex'),
+      Buffer.from(text, 'base64url').toString('hex'),
+    );
+  }
+  for (const length of [0, 1, 2, 3, 4, 127, 255, 256, 4097, 65536]) {
+    const source = Uint8Array.from({ length: length + 4 }, (_, i) => (197 * i + 37) & 255).subarray(
+      2,
+      length + 2,
+    );
+    const expected = Buffer.from(source).toString('base64url');
+    const b = Local.from(source);
+    assert.equal(b.toString('BASE64URL'), expected);
+    assert.equal(Local.byteLength(expected, 'base64url'), length);
+    assert.deepEqual(Uint8Array.from(Local.from(expected, 'Base64Url')), source);
+  }
+  for (const str of ['\ufeff☕', 'a\ud800\ud800', '\ud800\udc00', '\udc00', '🍵☕a']) {
+    assert.equal(Local.byteLength(str), Buffer.byteLength(str));
+    for (let size = 0; size <= 8; size++) {
+      const write = (B) => {
+        const out = B.alloc(12, 0x2a);
+        return [out.write(str, 2, size), out.toString('hex')];
+      };
+      assert.deepEqual(write(Local), write(Buffer));
+    }
+  }
+  for (const lead of [0xc2, 0xe0, 0xe2, 0xed, 0xf0, 0xf4]) {
+    for (let i = 0; i < 256; i++) {
+      const bytes = [lead, i, 0x80, 0x80];
+      for (let end = 1; end <= 4; end++) {
+        assert.equal(
+          Local.from(bytes).toString('utf8', 0, end),
+          Buffer.from(bytes).toString('utf8', 0, end),
+        );
+      }
+    }
+  }
+});

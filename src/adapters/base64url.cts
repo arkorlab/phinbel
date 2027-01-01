@@ -1,5 +1,4 @@
 import Bytes = require('./buffer.cjs');
-import fromString = require('./encoding/string.cjs');
 
 function fromBase64(input: string) {
   return input.replaceAll('=', '').replaceAll('+', '-').replaceAll('/', '_');
@@ -12,7 +11,7 @@ function toBase64(input: string | Buffer) {
 
 function encode(input: string | Uint8Array, encoding: BufferEncoding = 'utf8') {
   if (Bytes.isBuffer(input)) return fromBase64(input.toString('base64'));
-  const bytes = typeof input === 'string' ? fromString(input, encoding) : Bytes.from(input);
+  const bytes = typeof input === 'string' ? Bytes.from(input, encoding) : Bytes.from(input);
   return fromBase64(bytes.toString('base64'));
 }
 
@@ -22,7 +21,7 @@ function toBuffer(input: string | Buffer) {
 
 function decode(input: string | Buffer, encoding: BufferEncoding = 'utf8') {
   const bytes = toBuffer(input);
-  return encoding === 'base64url' ? encode(bytes) : bytes.toString(encoding);
+  return bytes.toString(encoding);
 }
 
 export = Object.assign(encode, { encode, decode, fromBase64, toBase64, toBuffer, default: encode });

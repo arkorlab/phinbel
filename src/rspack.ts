@@ -4,8 +4,8 @@ import { join, relative, sep } from 'node:path';
 import type { Compiler } from '@rspack/core';
 
 import { createResolver, type Options } from './core.js';
-import { getRegistry, getSourceRules } from './registry.js';
-import { runtimeSources } from './rules.js';
+import { requestNames } from './filters.js';
+import { getRegistry } from './registry.js';
 import { workerExternal } from './runtime-bindings.js';
 import { sourceLoader } from './webpack.js';
 
@@ -20,18 +20,12 @@ const privateId = (source: string) => '\0phinbel/' + source + '/';
 // so probes, other plugins and unrelated subpaths still see the original.
 export function applyRspack(compiler: Compiler, resolver: Resolver, options: Options) {
   const registry = getRegistry(options.registry);
-  const { rules, unsupported } = registry;
-  if (getSourceRules(registry).length) compiler.options.module.rules.unshift(sourceLoader(options));
-  const sources = new Set(
-    [
-      ...runtimeSources.keys(),
-      ...Object.keys(options.overrides ?? {}),
-      ...rules.map((rule) => rule.name),
-      // Two import-only XZ releases need a root lookup for require().
-      'node-liblzma',
-      ...Object.keys(unsupported),
-    ].filter(resolver.has),
-  );
+  const loader = sourceLoader(options, registry);
+  if (loader) compiler.options.module.rules.unshift(loader);
+  // Most source edits only need the loader. Two import-only XZ releases
+  // also need a root lookup for require().
+  const sources = requestNames(options, registry, []);
+  if (resolver.has('node-liblzma')) sources.add('node-liblzma');
   if (!sources.size) return;
 
   const routes = new Map<string, Category | 'both'>();
@@ -85,6 +79,7 @@ export function applyRspack(compiler: Compiler, resolver: Resolver, options: Opt
   compiler.hooks.watchRun.tap(name, () => {
     // Watching a candidate triggers a build. Invalidate its manifest too
     // so the native resolver actually revisits the corresponding import.
+    if (!inputs.size) return;
     const changed = [...(compiler.modifiedFiles ?? []), ...(compiler.removedFiles ?? [])];
     if (!changed.length) return;
     const modified = new Set(compiler.modifiedFiles);
@@ -100,55 +95,59 @@ export function applyRspack(compiler: Compiler, resolver: Resolver, options: Opt
   const existing = compiler.options.externals ?? [];
   compiler.options.externals = [
     ...(Array.isArray(existing) ? existing : [existing]),
-    async ({ request, context, contextInfo, dependencyType, getResolve }) => {
+    ({ request, context, contextInfo, dependencyType, getResolve }) => {
       const issuer = contextInfo?.issuer;
       const binding = workerExternal(request, issuer);
       if (binding) return binding;
       if (!request || !sources.has(request) || !issuer || !context || !getResolve) return;
       if (dependencyType !== 'esm' && dependencyType !== 'commonjs') return;
-      const original = await new Promise<string | null | false>((done) => {
+      // Return synchronously for unrelated edges. Only candidate requests
+      // need a promise for Rspack's category-specific lookup.
+      return new Promise<string | null | false>((done) => {
         getResolve()(context, request, (error, result, resource) => {
           if (error) return done(null);
           if (result === false || resource?.query || resource?.fragment) return done(false);
           done(resource?.path ?? result ?? null);
         });
+      }).then((original) => {
+        if (original === false) return;
+        const kind = dependencyType === 'commonjs' ? 'require' : 'import';
+        const dir = join(context, directory(dependencyType, request));
+        const filename = join(dir, 'package.json');
+        const paths = new Set<string>();
+        inputs.set(filename, paths);
+        const target = resolver.resolve(request, issuer, original, kind, {
+          fileDependencies: paths,
+          missingDependencies: paths,
+        });
+        if (!target) return;
+        // writeModule emits a watch event. Avoid re-triggering the same build.
+        if (current.get(dir) !== target) {
+          const main = relative(dir, target).split(sep).join('/');
+          const { mainFields, byDependency } = compiler.options.resolve;
+          const fields = [
+            'main',
+            ...(mainFields ?? []),
+            ...(byDependency?.[dependencyType]?.mainFields ?? []),
+          ];
+          const manifest = Object.fromEntries(
+            fields.filter((key) => key !== '...').map((key) => [key, main]),
+          );
+          virtual.writeModule(filename, JSON.stringify(manifest));
+          current.set(dir, target);
+        }
+        // Record the enabled categories, never the order of concurrent hooks.
+        const id = key(issuer, contextInfo.issuerLayer, request);
+        const previous = routes.get(id);
+        routes.set(id, previous && previous !== dependencyType ? 'both' : dependencyType);
       });
-      if (original === false) return;
-      const kind = dependencyType === 'commonjs' ? 'require' : 'import';
-      const dir = join(context, directory(dependencyType, request));
-      const filename = join(dir, 'package.json');
-      const paths = new Set<string>();
-      inputs.set(filename, paths);
-      const target = resolver.resolve(request, issuer, original, kind, {
-        fileDependencies: paths,
-        missingDependencies: paths,
-      });
-      if (!target) return;
-      // writeModule emits a watch event. Avoid re-triggering the same build.
-      if (current.get(dir) !== target) {
-        const main = relative(dir, target).split(sep).join('/');
-        const { mainFields, byDependency } = compiler.options.resolve;
-        const fields = [
-          'main',
-          ...(mainFields ?? []),
-          ...(byDependency?.[dependencyType]?.mainFields ?? []),
-        ];
-        const manifest = Object.fromEntries(
-          fields.filter((key) => key !== '...').map((key) => [key, main]),
-        );
-        virtual.writeModule(filename, JSON.stringify(manifest));
-        current.set(dir, target);
-      }
-      // Record the enabled categories, never the order of concurrent hooks.
-      const id = key(issuer, contextInfo.issuerLayer, request);
-      const previous = routes.get(id);
-      routes.set(id, previous && previous !== dependencyType ? 'both' : dependencyType);
     },
   ];
+  if (options.mode === 'audit') return;
   compiler.hooks.normalModuleFactory.tap(name, (factory) => {
     routes.clear();
     factory.hooks.resolve.tap(name, (data) => {
-      if (!sources.has(data.request)) return;
+      if (!routes.size || !sources.has(data.request)) return;
       const { issuer, issuerLayer } = data.contextInfo;
       const route = routes.get(key(issuer, issuerLayer, data.request));
       if (route) data.request = privateId(data.request) + route;
