@@ -16,6 +16,8 @@ Use Node.js 24.10 or newer. Run this in your application to install [Phinbel fro
 pnpm add -D phinbel
 ```
 
+Keep optional dependencies enabled when installing for Next.js or for projects using `cloudflare.config.ts`. Phinbel uses the platform-specific Oxc parser on the build machine. The native binding stays out of the Worker bundle.
+
 ### Try the source build
 
 To try changes on `main` before their release, run these commands with pnpm 12.18.0 at the repository root. `pnpm pack` runs `pnpm run build` automatically.

@@ -18,7 +18,7 @@ test('a project without config or matches skips optional tooling', () => {
     '--eval',
     `
     import { registerHooks } from 'node:module'
-    const deferred = new Set(['enhanced-resolve', 'unconfig', '@babel/parser', 'es-module-lexer/js', 'unplugin', 'smol-toml', 'jsonc-parser'])
+    const deferred = new Set(['enhanced-resolve', 'unconfig', '@babel/parser', 'oxc-parser', '@typescript-eslint/scope-manager', 'es-module-lexer/js', 'unplugin', 'smol-toml', 'jsonc-parser'])
     registerHooks({
       resolve(id, context, next) {
         if (deferred.has(id)) throw new Error('Unexpected dependency: ' + id)
