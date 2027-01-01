@@ -260,6 +260,60 @@ test('SQL, bound values, transactions, blobs and snapshots work in workerd', asy
   );
 });
 
+test('cold SQLite constructors and early RETURNING exits keep request files consistent', (t) =>
+  checkDeferredWorker(
+    t,
+    `
+    import assert from 'node:assert/strict';
+    import Database from 'better-sqlite3';
+    export default {fetch(){
+      const file='/tmp/returning.db';
+      const db=new Database(file);
+      db.exec('CREATE TABLE t(n INTEGER UNIQUE)');
+      const saved=()=>{
+        const other=new Database(file,{readonly:true});
+        try{return other.prepare('SELECT n FROM t ORDER BY n').pluck().all()}
+        finally{other.close()}
+      };
+      const put=db.prepare('INSERT INTO t VALUES(?) RETURNING n').pluck();
+      assert.equal(put.get(1),1);
+      assert.deepEqual(saved(),[1]);
+      const many=db.prepare('INSERT INTO t VALUES(2),(3) RETURNING n');
+      for(const row of many.iterate()) break;
+      assert.equal(many.busy,false);
+      assert.deepEqual(saved(),[1,2,3]);
+      const undo=db.transaction(()=>{
+        assert.equal(put.get(4),4);
+        assert.deepEqual(saved(),[1,2,3]);
+        throw new Error('undo');
+      });
+      assert.throws(undo,/undo/);
+      assert.deepEqual(saved(),[1,2,3]);
+      assert.throws(()=>put.get(2),e=>e.code==='SQLITE_CONSTRAINT_UNIQUE');
+      assert.equal(put.busy,false);
+      db.exec('BEGIN; INSERT INTO t VALUES(4)');
+      assert.throws(()=>db.prepare('INSERT OR ROLLBACK INTO t VALUES(1)').run(),/UNIQUE/);
+      assert.equal(db.inTransaction,false);
+      assert.equal(put.get(5),5);
+      assert.deepEqual(saved(),[1,2,3,5]);
+      db.exec('SAVEPOINT batch /* outer */; SAVEPOINT "nested;name"');
+      put.get(9);
+      db.exec('ROLLBACK /* keep outer */ TO "nested;name"; RELEASE "nested;name"');
+      assert.equal(db.inTransaction,true);
+      assert.deepEqual(saved(),[1,2,3,5]);
+      assert.throws(()=>db.exec('INSERT OR FAIL INTO t VALUES(6),(1)'),/UNIQUE/);
+      assert.equal(db.inTransaction,true);
+      assert.deepEqual(saved(),[1,2,3,5]);
+      db.exec('RELEASE batch');
+      assert.deepEqual(saved(),[1,2,3,5,6]);
+      assert.throws(()=>db.exec('INSERT OR FAIL INTO t VALUES(7),(1)'),/UNIQUE/);
+      assert.deepEqual(saved(),[1,2,3,5,6,7]);
+      db.close();
+      return new Response('ok');
+    }};
+  `,
+  ));
+
 test('database bindings and errors do not silently change data', () => {
   const Database = require('../dist/adapters/sqlite/better.cjs');
   const db = Database(':memory:');

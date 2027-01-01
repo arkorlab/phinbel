@@ -64,6 +64,14 @@ function sqlite(code) {
   );
   const host = 'globalThis.process?.versions?.node&&globalThis.process?.type!="renderer"';
   code = edit(code, 'ba=!!globalThis.WorkerGlobalScope,ca=' + host, 'ba=false,ca=false');
+  // Da is the pinned asm.js build's synchronous thenable. Verify its
+  // implementation and unwrap it here so a cold constructor needs no turn
+  // of the event loop. The public initSqlJs() still returns its Promise.
+  code = edit(
+    code,
+    'function Da(a){return{then:function(b){b({instance:new Aa(a)})}}}',
+    'function Da(a){return {instance:new Aa(a)}}',
+  );
   code = edit(
     code,
     '(async function(){function a(c){c=kd=c.exports;',
@@ -72,7 +80,7 @@ function sqlite(code) {
   code = edit(
     code,
     'return function(c){return a(c.instance)}(await Oa(b))})().then(()=>jd());',
-    'Da(b).then(c=>{a(c.instance);jd()})})();',
+    'a(Da(b).instance);jd()})();',
   );
   // The asm.js loader does not use either of the Node-only branches.
   code = edit(code, 'require("node:fs")', 'undefined');

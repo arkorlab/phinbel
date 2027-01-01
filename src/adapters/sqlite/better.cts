@@ -114,13 +114,18 @@ class Statement {
       throw new TypeError('This statement does not return data. Use run() instead');
     const values = this.#bound ?? params.bind(this.#parameters, args);
     const query = this.#prepare();
+    let stepped = false;
     this.#busy = true;
     try {
       this.database.log?.(this.source);
       query.phinbelDoubles = true;
       execute(() => query.bind(values));
       const names = query.getColumnNames();
-      while (execute(() => query.step())) {
+      for (;;) {
+        stepped = false;
+        const more = execute(() => this.database.step(query));
+        stepped = true;
+        if (!more) break;
         if (discard) continue;
         const row = query.get(undefined, { useBigInt: this.#safe }).map(value);
         if (this.#mode === 'raw') yield row;
@@ -130,8 +135,10 @@ class Statement {
     } finally {
       query.free();
       this.#busy = false;
+      // get() and a break from iterate() close the generator at yield.
+      // SQLite has already applied every change in a RETURNING statement.
+      if (stepped) this.database.finished(this.source);
     }
-    this.database.finished(this.source);
   }
   iterate(...args: unknown[]) {
     return this.#rows(args);
@@ -175,7 +182,6 @@ class MemoryDatabase {
   #safe = false;
   #depth = 0;
   #transaction = false;
-  #savepoints: string[] = [];
   #write?: (data: Uint8Array) => void;
   constructor(filename: unknown = '', options: Options = {}) {
     let bytes = filename instanceof Uint8Array ? filename : undefined;
@@ -219,32 +225,44 @@ class MemoryDatabase {
     return !!this.#db;
   }
   get inTransaction() {
-    return (this.#transaction || this.#savepoints.length > 0) && this.open;
+    return this.#transaction && this.open;
+  }
+  #checkTransaction() {
+    // sql.js doesn't expose sqlite3_get_autocommit. A deferred BEGIN can
+    // only succeed after the last transaction or savepoint has ended. If
+    // one is still active, SQLite stops at BEGIN and never runs ROLLBACK.
+    try {
+      this.connection().run('BEGIN; ROLLBACK');
+      this.#transaction = false;
+    } catch {
+      // Leave the active transaction to its owner.
+    }
+  }
+  step(query: Query) {
+    try {
+      return query.step();
+    } catch (error) {
+      // A conflict handler (including one in a trigger) can roll back the
+      // whole transaction even when no ROLLBACK statement was issued.
+      if (this.inTransaction) this.#checkTransaction();
+      else if (this.#write && this.connection().getRowsModified() > 0) {
+        // SQLite's FAIL strategy preserves rows changed before a constraint
+        // failed, even though the step itself reported an error.
+        this.#write(this.connection().export());
+      }
+      throw error;
+    }
   }
   finished(source: string) {
     // Observe transaction boundaries in the actual statements accepted by
     // SQLite, including explicit BEGIN/COMMIT issued by client libraries.
     const sql = source.replace(/^(?:\s|;|--[^\n]*|\/\*[\s\S]*?\*\/)+/, '').trim();
     const command = /^([a-z]+)/i.exec(sql)?.[1].toUpperCase();
-    const point =
-      /^(SAVEPOINT|RELEASE(?:\s+SAVEPOINT)?|ROLLBACK(?:\s+TRANSACTION)?\s+TO(?:\s+SAVEPOINT)?)\s+([^;]+)/i.exec(
-        sql,
-      );
-    if (point) {
-      const name = point[2]
-        .trim()
-        .replace(/^['"\x60[]|['"\x60\]]$/g, '')
-        .toLowerCase();
-      if (command === 'SAVEPOINT') this.#savepoints.push(name);
-      else {
-        const at = this.#savepoints.lastIndexOf(name);
-        if (at >= 0) this.#savepoints.length = at + (command === 'ROLLBACK' ? 1 : 0);
-      }
-    } else if (command === 'BEGIN') this.#transaction = true;
-    else if (command === 'COMMIT' || command === 'END' || command === 'ROLLBACK') {
-      this.#transaction = false;
-      this.#savepoints = [];
-    }
+    if (command === 'BEGIN' || command === 'SAVEPOINT') this.#transaction = true;
+    else if (command === 'COMMIT' || command === 'END') this.#transaction = false;
+    // RELEASE can close the outer transaction, and ROLLBACK TO keeps it
+    // open. Ask SQLite instead of parsing quoted names and SQL comments.
+    else if (command === 'ROLLBACK' || command === 'RELEASE') this.#checkTransaction();
     if (!this.inTransaction && command !== 'SELECT' && command !== 'EXPLAIN')
       this.#write?.(this.connection().export());
   }
@@ -258,7 +276,7 @@ class MemoryDatabase {
     if (typeof text !== 'string') throw new TypeError('Expected a SQL string');
     execute(() => {
       for (const q of db.iterateStatements(text)) {
-        while (q.step()) {
+        while (this.step(q)) {
           /* exec discards rows */
         }
         this.finished(q.getSQL());
