@@ -120,6 +120,9 @@ jobs:
             -e UPWIND_TELEMETRY_DISABLED=1 -e NEXT_TELEMETRY_DISABLED=1 -e PHINBEL_UPWIND_E2E=1 \
             node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f \
             sh -ec '
+              # Next ignores workspace roots that include the home directory.
+              mkdir phinbel
+              cd phinbel
               tar -xf -
               corepack pnpm install --frozen-lockfile --ignore-scripts
               node -e "
