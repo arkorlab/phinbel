@@ -263,6 +263,40 @@ test('Turbopack redirects runtime imports in eligible graphs and preserves proje
   assert.ok(!preserved.includes("import zlib from 'node:zlib'"));
 });
 
+test('Turbopack tracks descriptors only when it also handles the fs-ext entry', async (t) => {
+  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
+  const file = join(await appFixture(t), 'server.ts');
+  const source = "import fs from 'node:fs'; const ext = require('fs-ext')";
+  await writeFile(file, source);
+  const transform = (options = {}, config = {}, code = source) => {
+    const result = configure({ nodeCompat: true, ...options }, config);
+    const [entry] = importRule(result, 'node:fs').loaders;
+    return require(entry.loader).call(
+      { resourcePath: file, getOptions: () => entry.options },
+      code,
+    );
+  };
+  const tracked = await transform();
+  assert.match(tracked, /native-locked-fs\.js/);
+  assert.ok(tracked.includes("require('fs-ext')"));
+  const client = "'use client';" + source;
+  assert.equal(await transform({}, {}, client), client);
+  for (const options of [
+    { registry: { builtins: ['node:fs'] } },
+    { exclude: ['fs-ext'] },
+    { overrides: { 'fs-ext': './shim.js' } },
+  ]) {
+    assert.match(await transform(options), /native-fs\.js/);
+  }
+  for (const config of [
+    { serverExternalPackages: ['fs-ext'] },
+    { turbopack: { resolveAlias: { 'fs-ext': './shim.js' } } },
+    { turbopack: { rules: { '**/node_modules/fs-ext/fs-ext.js': { loaders: ['custom'] } } } },
+  ]) {
+    assert.match(await transform({}, config), /native-fs\.js/);
+  }
+});
+
 test('Turbopack only redirects literal server requires of import-only XZ roots', async (t) => {
   t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
   const root = await appFixture(t);
