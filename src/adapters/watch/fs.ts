@@ -3,6 +3,7 @@ import fs, { type Stats, type PathLike } from 'node:fs';
 import { basename, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import hooks from '../modules/hooks.cjs';
 import { poll, snapshot } from './snapshot.js';
 
 export { realpathSync } from 'node:fs';
@@ -119,23 +120,31 @@ function observed(path: string, previous?: Stats): Stats {
   return stats;
 }
 
-// A package such as Gaze may own multiple listeners for the same path.
-// Weak handles keep completed requests and closed subscriptions collectible.
-const handles = new Set<WeakRef<FileHandle>>();
-const collected = new FinalizationRegistry<WeakRef<FileHandle>>((ref) => handles.delete(ref));
+// Workerd gives concurrent requests independent /tmp trees at the same
+// paths. Keep both the subscriptions and watch's root index with their owner.
+interface Watchers {
+  handles: Set<FileHandle>;
+  trees: Record<string, Record<string, Stats> | false>;
+}
+const requests = new WeakMap<object, Watchers>();
+function watchers() {
+  const key = hooks.scope();
+  let state = requests.get(key);
+  if (!state) {
+    state = { handles: new Set(), trees: Object.create(null) };
+    requests.set(key, state);
+  }
+  return state;
+}
 class FileHandle extends Handle {
   constructor(
     readonly path: string,
     readonly listener: FileListener,
   ) {
     super();
-    const ref = new WeakRef(this);
-    handles.add(ref);
-    collected.register(this, ref, ref);
-    this.once('close', () => {
-      collected.unregister(ref);
-      handles.delete(ref);
-    });
+    const { handles } = watchers();
+    handles.add(this);
+    this.once('close', () => handles.delete(this));
   }
 }
 
@@ -148,8 +157,8 @@ export function watchFile(
   const callback = typeof options === 'function' ? options : listener;
   if (!callback) throw new TypeError('Expected watchFile listener');
   const path = filename(file);
-  const handle = new FileHandle(path, callback);
   let last = observed(path);
+  const handle = new FileHandle(path, callback);
   handle.on('change', callback);
   handle.timer = poll(
     () => snapshot(path),
@@ -165,14 +174,17 @@ export function watchFile(
 }
 export function unwatchFile(file: PathLike, listener?: FileListener) {
   const path = filename(file);
-  for (const ref of handles) {
-    const item = ref.deref();
-    if (!item) handles.delete(ref);
-    else if (item.path === path && (typeof listener !== 'function' || listener === item.listener))
+  for (const item of watchers().handles) {
+    if (item.path === path && (typeof listener !== 'function' || listener === item.listener))
       item.close();
   }
 }
 
 // Only the exact watcher entries import this view. Preserve all other
 // methods, including stream constructors, without patching the global fs.
-export default Object.assign(Object.create(fs), { watch, watchFile, unwatchFile });
+export default Object.assign(Object.create(fs), {
+  watch,
+  watchFile,
+  unwatchFile,
+  watchedTrees: () => watchers().trees,
+});

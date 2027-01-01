@@ -46,6 +46,55 @@ test('two requests can independently lock and monitor the same /tmp path', async
   ]);
 });
 
+test('unwatchTree only stops watchFile listeners in the current request', async (t) => {
+  const { code, modules } = await build(
+    t,
+    `
+    import assert from 'node:assert/strict';
+    import fs from 'node:fs';
+    import watch from 'watch';
+    let ready=0, stopped=false;
+    const delay=ms=>new Promise(ok=>setTimeout(ok,ms));
+    async function until(condition){
+      for(let i=0;i<200;i++){
+        if(condition())return;
+        await delay(10);
+      }
+      throw new Error('timed out waiting for request-local file event');
+    }
+    export default {async fetch(req){
+      const first=new URL(req.url).pathname==='/0';
+      const dir='/tmp/tree',file=dir+'/file';
+      fs.mkdirSync(dir);
+      fs.writeFileSync(file,'before');
+      const events=[];
+      await new Promise(ok=>watch.watchTree(dir,{interval:0.02},name=>{
+        if(typeof name==='object')ok();
+        else events.push(name);
+      }));
+      ready++;
+      await until(()=>ready===2);
+      if(first){
+        watch.unwatchTree(dir);
+        stopped=true;
+      }else{
+        await until(()=>stopped);
+        fs.writeFileSync(file,'after');
+        await until(()=>events.length>0);
+        watch.unwatchTree(dir);
+      }
+      fs.writeFileSync(file,'ignored');
+      await delay(120);
+      assert.deepEqual(events,first?[]:[file]);
+      return new Response('ok');
+    }};
+  `,
+  );
+  for (const result of await requests(code, [], '2026-12-17', modules, 2, true)) {
+    assert.deepEqual(result, { status: 200, body: 'ok' });
+  }
+});
+
 test('proper-lockfile sync operations use a new timestamp after a previous lock', (t) =>
   checkWorker(
     t,

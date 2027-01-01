@@ -63,6 +63,11 @@ export function watchSource(name: string, file: string, code: string) {
   code = code
     .replace(/require\((['"])fs\1\)/, () => 'require(' + path + ').default')
     .replace("from 'node:fs'", () => 'from ' + path);
+  if (name === 'watch') {
+    return code
+      .replace('var watchedFiles = Object.create(null);', '')
+      .replaceAll('watchedFiles[root]', 'fs.watchedTrees()[root]');
+  }
   if (name === 'watchpack') {
     // Worker handles are cheap and request-specific. Never coalesce
     // subscriptions across otherwise unrelated /tmp files by pathname.
