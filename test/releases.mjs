@@ -44,6 +44,7 @@ import './level.test.mjs';
 import './esbuild.test.mjs';
 import './typescript-api.test.mjs';
 import './tasks.test.mjs';
+import './thread-stream.test.mjs';
 import './napi.test.mjs';
 import './graphics.test.mjs';
 import './compilers.test.mjs';
