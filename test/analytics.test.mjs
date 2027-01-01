@@ -102,3 +102,24 @@ test('nodejs-polars eager frames validate shapes, keep nulls and aggregate primi
  assert.throws(()=>pl.DataFrame({a:[1,2],b:[3]}));
  assert.throws(()=>df.getColumn('tag').sum());`,
   ));
+
+test('nodejs-polars matches 0.26.2 Series boolean reduction and null ordering', (t) =>
+  checkWorker(
+    t,
+    "import pl from 'nodejs-polars';",
+    `
+    for(const [values,expected] of [
+      [[],false], [[false,null],false], [[true,null,false],true],
+      [[true,false,true],false], [[true,true,null,true],false]
+    ]) assert.equal(pl.Series('flags',values,pl.Bool).sum(),expected);
+    assert.equal(pl.Series([true,null,false,true]).mean(),2/3);
+    const s=pl.Series([3,null,1,null,2]);
+    assert.deepEqual(s.sort().toArray(),[null,null,1,2,3]);
+    assert.deepEqual(s.sort({nullsLast:true}).toArray(),[1,2,3,null,null]);
+    assert.deepEqual(s.sort({descending:true}).toArray(),[null,null,3,2,1]);
+    assert.deepEqual(s.sort({descending:true,nullsLast:true}).toArray(),[3,2,1,null,null]);
+    const floats=pl.Series([NaN,1,null,NaN,2]);
+    assert.deepEqual(floats.sort().toArray(),[null,1,2,NaN,NaN]);
+    assert.deepEqual(floats.sort({descending:true,nullsLast:true}).toArray(),[NaN,NaN,2,1,null]);
+  `,
+  ));

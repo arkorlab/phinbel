@@ -111,14 +111,16 @@ class Column {
   }
   sum() {
     if (this.dtype === 'String') throw new TypeError('sum is not supported for strings');
-    if (this.dtype === 'Bool') return this.values.some((v) => v === true);
     if (this.dtype.endsWith('Int64')) {
       const n = this.values.reduce<bigint>((acc, v) => acc + BigInt(v ?? 0), 0n);
       if (!Number.isSafeInteger(Number(n)))
         throw new RangeError('Series sum exceeds safe integer precision');
       return Number(n);
     }
-    return this.values.reduce<number>((n, v) => n + Number(v), 0);
+    const sum = this.values.reduce<number>((n, v) => n + Number(v), 0);
+    // nodejs-polars 0.26.2's native Series.sum converts a Bool total back
+    // to a boolean (only 1 is true). DataFrame.sum has a different dtype.
+    return this.dtype === 'Bool' ? sum === 1 : sum;
   }
   mean() {
     const count = this.len() - this.nullCount();
@@ -143,8 +145,12 @@ class Column {
     return this.select(
       this.toArray().sort((a, b) => {
         if (a === b) return 0;
-        if (a === null || b === null) return (a === null) === nullsLast ? 1 : -1;
-        return a < b === descending ? 1 : -1;
+        if (a === null) return nullsLast ? 1 : -1;
+        if (b === null) return nullsLast ? -1 : 1;
+        const direction = descending ? -1 : 1;
+        if (Number.isNaN(a)) return Number.isNaN(b) ? 0 : direction;
+        if (Number.isNaN(b)) return -direction;
+        return a < b ? -direction : direction;
       }),
     );
   }
