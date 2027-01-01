@@ -92,7 +92,7 @@ function rewrite(
     }
   };
   if (builtinImports) {
-    if (skip()) return contents;
+    // The import rewriter checks the client boundary on the same syntax tree.
     const replace = require('./upwind-imports.cjs') as typeof import('./upwind-imports.cjs');
     return replace(this.resourcePath, contents, resolver, resolveRoot, dependencies).finally(watch);
   }

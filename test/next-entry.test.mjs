@@ -196,3 +196,62 @@ test('Turbopack can verify a JavaScript root selected by the host', async (t) =>
   };
   assert.equal(await replace('child.mjs', source, unmatched), source);
 });
+
+test('Turbopack preserves client directives before proposed re-exports in JavaScript', async (t) => {
+  const { dir, loader } = await fixture(t, { main: 'index.js' });
+  const file = 'index.js';
+  const replace = loader(false);
+  for (const source of [
+    "'use client'; export Widget from './widget'",
+    "'use\\x20client'; export Widget, { style } from './widget'",
+  ]) {
+    await writeFile(join(dir, file), source);
+    assert.equal(replace(file, source), source);
+  }
+});
+
+test('builtin imports retain original positions and resolution modes through re-exports', async () => {
+  const replace = require('../dist/upwind-imports.cjs');
+  const file = join(import.meta.dirname, 'server.js');
+  const resolver = {
+    has: (id) => id === 'node:module',
+    resolve: (_id, _file, _resolved, kind) => join(import.meta.dirname, kind + '.js'),
+  };
+  const source = [
+    "/* 🐬 */ export 例, { createRequire } from 'node:module'",
+    "export lib from 'node:module'",
+    'const from = 1; export default from',
+    "'node:module';",
+    "function local(require) { return require('node:module') }",
+    "const actual = require('node:module')",
+  ];
+  const expected = [...source];
+  expected[0] = '/* 🐬 */ export 例, { createRequire } from "./import.js"';
+  expected[1] = 'export lib from "./import.js"';
+  expected[5] = 'const actual = require("./require.js")';
+  assert.equal(await replace(file, source.join('\n'), resolver), expected.join('\n'));
+});
+
+test('ambient require, parameter properties and hoisted var use the right binding', async () => {
+  const replace = require('../dist/upwind-imports.cjs');
+  const file = join(import.meta.dirname, 'server.ts');
+  const resolver = {
+    has: (id) => id === 'zlib',
+    resolve: () => join(import.meta.dirname, 'shim.js'),
+  };
+  for (const prefix of ['', "export Zip from 'node:zlib';\n"]) {
+    const source =
+      prefix +
+      [
+        'declare function require(name: string): unknown;',
+        'declare namespace require { function resolve(name: string): string }',
+        "class C { constructor(private require: any) { require('zlib') } }",
+        "function f(x=require('zlib')) { var require = local; require('zlib') }",
+        "const actual = require('zlib');",
+      ].join('\n');
+    const expected = source
+      .replace("x=require('zlib')", 'x=require("./shim.js")')
+      .replace("actual = require('zlib')", 'actual = require("./shim.js")');
+    assert.equal(await replace(file, source, resolver), expected);
+  }
+});

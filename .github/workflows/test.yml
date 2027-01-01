@@ -70,3 +70,64 @@ jobs:
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm run build
       - run: node --test test/add-pnpm.test.mjs test/add-npm.test.mjs
+  upwind:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      UPWIND_TELEMETRY_DISABLED: '1'
+      NEXT_TELEMETRY_DISABLED: '1'
+      PHINBEL_UPWIND_E2E: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Verify the native Oxc parser
+        shell: bash
+        run: |
+          node <<'NODE'
+          require('oxc-parser')
+          const { basename } = require('node:path')
+          const binding = Object.keys(require.cache).find(file =>
+            basename(file).startsWith('parser.' + process.platform + '-') && file.endsWith('.node')
+          )
+          require('node:assert/strict').ok(binding, 'Expected the native Oxc parser')
+          console.log(binding)
+          NODE
+      - run: pnpm run build
+      - run: node --test test/cloudflare-config.test.mjs test/next-entry.test.mjs test/upwind.test.mjs
+  upwind-musl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and test Upwind on Alpine Linux
+        run: |
+          # Install inside Alpine so pnpm selects musl builds of Oxc and Next.js.
+          git archive HEAD | docker run --rm -i --platform linux/amd64 \
+            --user node --workdir /home/node \
+            -e UPWIND_TELEMETRY_DISABLED=1 -e NEXT_TELEMETRY_DISABLED=1 -e PHINBEL_UPWIND_E2E=1 \
+            node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f \
+            sh -ec '
+              tar -xf -
+              corepack pnpm install --frozen-lockfile --ignore-scripts
+              node -e "
+                require(\"oxc-parser\")
+                const binding = Object.keys(require.cache).find(file => file.endsWith(\"parser.linux-x64-musl.node\"))
+                require(\"node:assert/strict\").ok(binding, \"Expected the musl Oxc parser\")
+                console.log(binding)
+              "
+              corepack pnpm run build
+              node --test test/cloudflare-config.test.mjs test/next-entry.test.mjs test/upwind.test.mjs
+            '

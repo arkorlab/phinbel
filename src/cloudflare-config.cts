@@ -1,117 +1,172 @@
-import parser = require('@babel/parser');
-import traverse = require('@babel/traverse');
+import oxc = require('oxc-parser');
+import analyzeScopes = require('./oxc-scope.cjs');
 
-type Path = traverse.NodePath<import('@babel/types').Node | null | undefined>;
+type Value = oxc.Node | null | undefined;
 
-// Inspect only declarative values. In particular, don't load the entrypoint,
-// execute a factory, or evaluate bindings and other project code.
-function literal(path: Path): Path {
-  if (path.isTSAsExpression()) return literal(path.get('expression'));
-  if (path.isTSSatisfiesExpression()) return literal(path.get('expression'));
-  if (path.isTSTypeAssertion()) return literal(path.get('expression'));
-  if (!path.isIdentifier()) return path;
-  const binding = path.scope.getBinding(path.node.name);
-  if (
-    binding?.kind !== 'const' ||
-    !binding.constant ||
-    !binding.path.isVariableDeclarator() ||
-    !binding.path.get('id').isIdentifier() ||
-    binding.path.node.end! > path.node.start!
-  )
-    return path;
-  const init = literal(binding.path.get('init'));
-  // Strings are immutable. An array or object may have been changed by any
-  // other expression that references it. A named export alone is not a use.
-  if (
-    init.isStringLiteral() ||
-    init.isTemplateLiteral() ||
-    binding.referencePaths.every(
-      (ref) =>
-        ref.node === path.node ||
-        ref.isExportNamedDeclaration() ||
-        ref.parentPath?.isExportSpecifier(),
-    )
-  )
-    return init;
-  return path;
+function name(node: oxc.Node) {
+  if (node.type === 'Identifier') return node.name;
+  if (node.type === 'Literal' && typeof node.value === 'string') return node.value;
 }
 
-function fields(path: Path): Map<string, Path> | undefined {
-  if (!path.isObjectExpression()) return;
-  const result = new Map<string, Path>();
-  for (const prop of path.get('properties')) {
-    if (prop.isSpreadElement()) {
-      const spread = fields(literal(prop.get('argument')));
+// Index by node identity, so shadowed names cannot inherit a helper or a
+// static value from another scope. Never load or run the project's code.
+function bindings(program: oxc.Program) {
+  const constants = new Map<object, oxc.Expression>();
+  const imports = new Map<object, string>();
+  const namedExports = new Set<object>();
+  new oxc.Visitor({
+    VariableDeclaration(node) {
+      if (node.kind !== 'const') return;
+      for (const { id, init } of node.declarations) {
+        if (id.type === 'Identifier' && init) constants.set(id, init);
+      }
+    },
+    ImportDeclaration(node) {
+      if (
+        node.importKind === 'type' ||
+        !['cf/config', '@cloudflare/config', '@cloudflare/config/public'].includes(
+          node.source.value,
+        )
+      )
+        return;
+      for (const spec of node.specifiers) {
+        if (spec.type === 'ImportNamespaceSpecifier') imports.set(spec.local, '*');
+        if (spec.type === 'ImportSpecifier' && spec.importKind !== 'type') {
+          const helper = name(spec.imported);
+          if (helper === 'defineConfig' || helper === 'defineWorker')
+            imports.set(spec.local, helper);
+        }
+      }
+    },
+    ExportSpecifier(node) {
+      namedExports.add(node.local);
+    },
+  }).visit(program);
+
+  const helpers = new Map<object, string>();
+  const values = new Map<object, { init: oxc.Expression; shared: boolean }>();
+  for (const { defs, references } of analyzeScopes(program).variables) {
+    if (defs.length !== 1 || references.some((ref) => ref.isWrite() && !ref.init)) continue;
+    const init = constants.get(defs[0].name);
+    const helper = imports.get(defs[0].name);
+    if (!init && !helper) continue;
+    // A named export alone does not use a value. Other references may
+    // have mutated an array or object, including through an alias.
+    const reads = references.filter((ref) => ref.isRead() && !namedExports.has(ref.identifier));
+    for (const ref of references) {
+      if (helper) helpers.set(ref.identifier, helper);
+      if (init)
+        values.set(ref.identifier, {
+          init,
+          shared: reads.length > 1 || (reads.length === 1 && reads[0] !== ref),
+        });
+    }
+  }
+  return { helpers, values };
+}
+
+type Bindings = ReturnType<typeof bindings>;
+
+function literal(value: Value, env: Bindings): Value {
+  let shared = false;
+  while (value) {
+    if (
+      value.type === 'TSAsExpression' ||
+      value.type === 'TSSatisfiesExpression' ||
+      value.type === 'TSTypeAssertion'
+    ) {
+      value = value.expression;
+      continue;
+    }
+    if (value.type !== 'Identifier') break;
+    const binding = env.values.get(value);
+    if (!binding || binding.init.end > value.start) return;
+    shared ||= binding.shared;
+    value = binding.init;
+  }
+  // Strings are immutable and can safely be shared.
+  if (!shared || value?.type === 'Literal' || value?.type === 'TemplateLiteral') return value;
+}
+
+function fields(value: Value, env: Bindings): Map<string, oxc.Expression> | undefined {
+  if (value?.type !== 'ObjectExpression') return;
+  const result = new Map<string, oxc.Expression>();
+  for (const prop of value.properties) {
+    if (prop.type === 'SpreadElement') {
+      const spread = fields(literal(prop.argument, env), env);
       if (!spread) return;
-      for (const [name, value] of spread) {
-        if (result.has(name)) return;
-        result.set(name, value);
+      for (const [key, item] of spread) {
+        if (result.has(key)) return;
+        result.set(key, item);
       }
       continue;
     }
     // Unknown keys and getters can override an otherwise literal setting.
-    if (!prop.isObjectProperty() || prop.node.computed) return;
-    const key = prop.node.key;
-    const name =
-      key.type === 'Identifier' ? key.name : key.type === 'StringLiteral' ? key.value : undefined;
-    if (!name || name === '__proto__' || result.has(name)) return;
-    result.set(name, prop.get('value'));
+    if (prop.kind !== 'init' || prop.method || prop.computed) return;
+    const key = name(prop.key);
+    if (!key || key === '__proto__' || result.has(key)) return;
+    result.set(key, prop.value);
   }
   return result;
+}
+
+function helperName(callee: oxc.Expression, env: Bindings) {
+  if (callee.type === 'Identifier') return env.helpers.get(callee);
+  if (
+    callee.type === 'MemberExpression' &&
+    env.helpers.get(callee.object) === '*' &&
+    (!callee.computed || callee.property.type === 'Literal')
+  )
+    return name(callee.property);
 }
 
 // Both CloudflareConfig and its worker field are ConfigInput<T>. A callback
 // with one unconditional return can carry static settings even if other
 // fields, such as the Worker name or a binding, depend on the current mode.
-function config(value: Path, helper: 'defineConfig' | 'defineWorker') {
-  let path = literal(value);
-  if (path.isCallExpression()) {
-    const callee = path.get('callee');
-    const args = path.get('arguments');
-    if (
-      args.length !== 1 ||
-      !['cf/config', '@cloudflare/config', '@cloudflare/config/public'].some((module) =>
-        callee.referencesImport(module, helper),
-      )
-    )
-      return;
-    path = literal(args[0]);
+function config(input: Value, helper: 'defineConfig' | 'defineWorker', env: Bindings) {
+  let value = literal(input, env);
+  if (value?.type === 'CallExpression') {
+    if (value.arguments.length !== 1 || helperName(value.callee, env) !== helper) return;
+    value = literal(value.arguments[0], env);
   }
-  if (path.isFunction()) {
-    if (path.node.generator) return;
-    const body = path.get('body');
-    if (body.isBlockStatement()) {
-      const statements = body.get('body');
-      const last = statements.pop();
+  if (
+    value?.type === 'FunctionDeclaration' ||
+    value?.type === 'FunctionExpression' ||
+    value?.type === 'ArrowFunctionExpression'
+  ) {
+    if (value.generator || !value.body) return;
+    const body = value.body;
+    if (body.type === 'BlockStatement') {
+      const last = body.body.at(-1);
       if (
-        !last?.isReturnStatement() ||
-        !statements.every((s) => s.isVariableDeclaration({ kind: 'const' }))
+        last?.type !== 'ReturnStatement' ||
+        !body.body.slice(0, -1).every((s) => s.type === 'VariableDeclaration' && s.kind === 'const')
       )
         return;
-      path = literal(last.get('argument'));
-    } else path = literal(body);
+      value = literal(last.argument, env);
+    } else value = literal(body, env);
   }
-  return fields(path);
+  return fields(value, env);
 }
 
-function text(path: Path) {
-  const value = literal(path);
-  if (value.isStringLiteral()) return value.node.value;
-  if (value.isTemplateLiteral() && !value.node.expressions.length)
-    return value.node.quasis[0].value.cooked;
+function text(input: Value, env: Bindings) {
+  const value = literal(input, env);
+  if (value?.type === 'Literal' && typeof value.value === 'string') return value.value;
+  if (value?.type === 'TemplateLiteral' && !value.expressions.length)
+    return value.quasis[0].value.cooked;
 }
 
-function readFlags(path: Path): string[] | undefined {
-  const array = literal(path);
-  if (!array.isArrayExpression()) return;
+function readFlags(input: Value, env: Bindings): string[] | undefined {
+  const array = literal(input, env);
+  if (array?.type !== 'ArrayExpression') return;
   const flags: string[] = [];
-  for (const element of array.get('elements')) {
-    if (element.isSpreadElement()) {
-      const spread = readFlags(element.get('argument'));
+  for (const element of array.elements) {
+    if (element?.type === 'SpreadElement') {
+      const spread = readFlags(element.argument, env);
       if (!spread) return;
       flags.push(...spread);
     } else {
-      const flag = text(element);
+      const flag = text(element, env);
       if (!flag) return;
       flags.push(flag);
     }
@@ -120,31 +175,31 @@ function readFlags(path: Path): string[] | undefined {
 }
 
 function readWorker(code: string) {
-  const tree = parser.parse(code, { sourceType: 'module', plugins: ['typescript'] });
-  let exported: Path | undefined;
-  traverse.default(tree, {
-    ExportDefaultDeclaration(path) {
-      if (path.parentPath.isProgram()) exported = path.get('declaration');
-    },
-    ExportSpecifier(path) {
-      const parent = path.parentPath;
-      if (
-        parent.isExportNamedDeclaration() &&
-        parent.parentPath.isProgram() &&
-        !parent.node.source &&
-        path.get('exported').isIdentifier({ name: 'default' })
-      )
-        exported = path.get('local');
-    },
+  const { program, errors } = oxc.parseSync('cloudflare.config.ts', code, {
+    sourceType: 'module',
+    astType: 'ts',
+    range: true,
+    preserveParens: false,
+    showSemanticErrors: true,
   });
+  if (errors.length) return;
+  let exported: Value;
+  for (const node of program.body) {
+    if (node.type === 'ExportDefaultDeclaration') exported = node.declaration;
+    if (node.type === 'ExportNamedDeclaration' && node.exportKind !== 'type' && !node.source) {
+      for (const spec of node.specifiers) {
+        if (spec.exportKind !== 'type' && name(spec.exported) === 'default') exported = spec.local;
+      }
+    }
+  }
   if (!exported) return;
-  const worker = config(exported, 'defineConfig')?.get('worker');
+  const env = bindings(program);
+  const worker = config(exported, 'defineConfig', env)?.get('worker');
   if (!worker) return;
-  const settings = config(worker, 'defineWorker');
-  const value = settings?.get('compatibilityDate');
-  const date = value && text(value);
+  const settings = config(worker, 'defineWorker', env);
+  const date = text(settings?.get('compatibilityDate'), env);
   const list = settings?.get('compatibilityFlags');
-  const flags = list ? readFlags(list) : [];
+  const flags = list ? readFlags(list, env) : [];
   if (date && flags) return { date, flags };
 }
 
