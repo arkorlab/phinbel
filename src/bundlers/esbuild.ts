@@ -4,6 +4,7 @@ import type { Plugin } from 'esbuild';
 
 import { loadOptions, type PluginOptions } from '../config.js';
 import { createResolver } from '../core.js';
+import { workerWasm } from '../embedded-wasm.js';
 import { browserDisabled, browserProbe } from '../esbuild-browser.js';
 import { requestFilter, requestNames, transformFilter } from '../filters.js';
 import { getRegistry } from '../registry.js';
@@ -74,6 +75,10 @@ export function phinbel(inline: PluginOptions = {}): Plugin {
       }
       if (!names.size) return;
       const sourceFilter = transformFilter(options, registry);
+      // A disabled registry can still have project overrides. Those need
+      // resolution only, without Wasm hooks or changes to the host's loaders.
+      if (sourceFilter || registry.rules.some((r) => r.strategy === 'adapter' && names.has(r.name)))
+        workerWasm(build);
       if (sourceFilter) {
         build.onLoad({ filter: sourceFilter, namespace: 'file' }, ({ path, suffix }) => {
           if (suffix) return;

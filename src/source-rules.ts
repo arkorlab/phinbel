@@ -1,6 +1,9 @@
 import { createRequire } from 'node:module';
-import { dirname, join, relative, sep } from 'node:path';
 
+import { compileSource } from './compile-source.js';
+import { compilerRules } from './compiler-rules.js';
+import { adapterRequest } from './package-assets.js';
+import { packageRules, packageSource } from './package-source.js';
 import { sourceRules } from './rules.js';
 
 // Keep this filter narrow. The resolver also checks the real package name,
@@ -66,14 +69,6 @@ function agent(code: string) {
       .replace(/(?:path\.)?resolve\(__dirname, '\.\.', 'util\/pagent\.exe'\)/, "'pagent.exe'") +
     '\nfunction phinbelAgentError() { throw new Error("ssh2 cannot run Windows agent processes in a Worker") }\n'
   );
-}
-
-// A relative request works for nested dependencies and Turbopack, which
-// treats absolute paths in JS source as server-root URLs.
-function adapterRequest(file: string, path: string) {
-  const adapter = join(import.meta.dirname, 'adapters', path);
-  const id = relative(dirname(file), adapter).split(sep).join('/');
-  return JSON.stringify('./' + id);
 }
 
 function bcryptjs(entry: string, code: string) {
@@ -213,7 +208,31 @@ export function rewriteSource(
   entry: string,
   file: string,
   code: string,
+  track?: (file: string) => void,
 ) {
+  if (
+    compilerRules.some(
+      (r) => r.name === name && r.entries.includes(entry) && r.versions.includes(version),
+    )
+  ) {
+    code = compileSource(name, code, adapterRequest(file, 'generated.js'));
+  }
+  if (
+    packageRules.some(
+      (r) => r.name === name && r.entries.includes(entry) && r.versions.includes(version),
+    )
+  )
+    return packageSource(name, version, entry, file, code, track);
+  if (name === 'd3-dsv') {
+    const start = code.indexOf('function objectConverter(columns) {\n  return new Function(');
+    const end = code.indexOf('\n}', start);
+    if (start < 0 || end < 0) return code;
+    return (
+      code.slice(0, start) +
+      'function objectConverter(columns) {\n  const names = columns.slice();\n  return row => Object.fromEntries(names.map((key, i) => [key, row[i] || ""]));' +
+      code.slice(end)
+    );
+  }
   if (name === 'safer-buffer') {
     // Preserve the package's own filtering of SlowBuffer and unsafe allocators.
     // Workers expose no private V8 string-size limit through process.binding.
@@ -239,6 +258,56 @@ export function rewriteSource(
       .replace(byte, 'nodeCrypto.getRandomValues(new Uint8Array(1))[0]');
   }
   if (name === 'bcryptjs') return bcryptjs(entry, code);
+  if (name === 'argon2') {
+    return code.replace(
+      'const gypBuild = require("node-gyp-build");\n\nconst { hash: bindingsHash } = gypBuild(__dirname);',
+      () =>
+        'const { hash: bindingsHash } = require(' +
+        adapterRequest(file, 'argon2-binding.cjs') +
+        ');',
+    );
+  }
+  if (name === 'bcrypt') {
+    const loader =
+      "const path = require('path');\nconst bindings = require('node-gyp-build')(path.resolve(__dirname));";
+    return code.replace(
+      loader,
+      () => 'const bindings = require(' + adapterRequest(file, 'bcrypt.cjs') + ');',
+    );
+  }
+  if (name === '@node-rs/bcrypt') {
+    const binding = adapterRequest(file, 'bcrypt.cjs');
+    return entry === 'browser-entry.js'
+      ? code.replace("from '@node-rs/bcrypt-wasm32-wasi'", () => 'from ' + binding)
+      : code.replace("require('./binding')", () => 'require(' + binding + ')');
+  }
+  if (name === 'snappy' || name === '@napi-rs/lzma') {
+    const binding = adapterRequest(
+      file,
+      name === 'snappy' ? 'codecs/snappy.cjs' : 'codecs/lzma.cjs',
+    );
+    return code
+      .replace(
+        "import * as binding from '" +
+          (name === 'snappy' ? '@napi-rs/snappy' : name) +
+          "-wasm32-wasi'",
+        () => 'import * as binding from ' + binding,
+      )
+      .replace(/require\('\.\/index(?:\.js)?'\)/, () => 'require(' + binding + ')');
+  }
+  if (name === 'lzma-native') {
+    const binding = adapterRequest(file, 'codecs/lzma-native.cjs');
+    return code
+      .replace("require('node-gyp-build')(__dirname)", () => 'require(' + binding + ')')
+      .replace("var stream = require('readable-stream');", "var stream = require('node:stream');")
+      .replace('setImmediate(() => {', 'queueMicrotask(() => {');
+  }
+  if (name === 'lzma') {
+    return code.replace(
+      'require(require("path").join(__dirname, "src" ,"lzma_worker.js"))',
+      "require('./src/lzma_worker.js')",
+    );
+  }
   if (name === 'crypto-random-string') {
     if (entry !== 'browser.js') return randomString(file, code);
     // v5 passes a synchronous hex/base64 callback to both factories. Keep

@@ -1,3 +1,6 @@
+import { compilerRules } from './compiler-rules.js';
+import { packageRules } from './package-source.js';
+import { serverEntries } from './server-entries.js';
 // Only group published versions with the same entry, API and runtime requirements.
 // Keep gaps and prereleases explicit. A new patch needs verification too.
 function patches(minor: string, first: number, last: number) {
@@ -13,6 +16,7 @@ interface RuntimeRule {
   native: string;
   nativeReason: string;
   commonjs?: boolean;
+  tracked?: string;
   portable?: string;
   reason?: string;
 }
@@ -34,6 +38,7 @@ export const runtimeRules: RuntimeRule[] = [
     commonjs: true,
     sources: ['node:fs', 'fs'],
     native: 'adapters/node/native-fs.js',
+    tracked: 'adapters/node/native-locked-fs.js',
     nativeReason:
       'Keep the Worker filesystem and add temporary files, Blob streams and line reading.',
   },
@@ -43,6 +48,7 @@ export const runtimeRules: RuntimeRule[] = [
     commonjs: true,
     sources: ['node:fs/promises', 'fs/promises'],
     native: 'adapters/node/native-fs-promises.js',
+    tracked: 'adapters/node/native-locked-fs-promises.js',
     nativeReason: 'Use native file handles with line reading and exclusive temporary files.',
   },
   {
@@ -118,10 +124,12 @@ export const runtimeSources = new Map(
 // These packages have usable public APIs, but individual files load native
 // code or development-only modules. Preserve their original entry points.
 interface SourceRule {
+  compiler?: boolean;
   name: string;
   versions: readonly string[];
   entries: readonly string[];
   needsNode: boolean;
+  unverifiedReason?: string;
   reason: string;
 }
 
@@ -179,6 +187,87 @@ const ulid2 = {
 };
 
 export const sourceRules: readonly SourceRule[] = [
+  // A file may need both code-generation and package-specific edits.
+  // Report one finding, including the stricter host requirements.
+  ...compilerRules.filter(
+    (c) =>
+      !packageRules.some(
+        (p) =>
+          p.name === c.name &&
+          c.versions.every((v) => p.versions.includes(v)) &&
+          c.entries.every((e) => p.entries.includes(e)),
+      ),
+  ),
+  ...packageRules,
+  {
+    name: 'argon2',
+    versions: ['0.45.3'],
+    entries: ['argon2.cjs'],
+    needsNode: true,
+    reason: 'Keep PHC serialization and verification with the JavaScript Argon2 implementation.',
+  },
+  {
+    name: 'lzma-native',
+    versions: ['8.0.6'],
+    entries: ['index.js'],
+    needsNode: true,
+    reason: 'Use the published stream wrappers with a buffered JavaScript XZ codec.',
+  },
+  ...[
+    { name: 'snappy', version: '7.4.4', description: 'Snappy', entries: ['browser-entry.js'] },
+    {
+      name: '@napi-rs/lzma',
+      version: '1.5.3',
+      description: 'LZMA, LZMA2 and XZ',
+      entries: ['browser-entry.js', 'xz.browser.js', 'lzma.browser.js', 'lzma2.browser.js'],
+    },
+  ].flatMap(({ name, version, description, entries }) => {
+    const base = {
+      name,
+      versions: [version],
+      reason:
+        'Keep the package’s public ' +
+        description +
+        ' API and stream wrappers with a portable codec.',
+    };
+    return [
+      { ...base, entries, needsNode: false },
+      {
+        ...base,
+        entries: name === 'snappy' ? ['main.js'] : ['main.js', 'xz.js', 'lzma.js', 'lzma2.js'],
+        needsNode: true,
+      },
+    ];
+  }),
+  {
+    name: 'd3-dsv',
+    versions: ['3.0.2'],
+    entries: ['dist/d3-dsv.mjs'],
+    needsNode: false,
+    reason: 'Create DSV rows directly from the column headers without dynamic code generation.',
+  },
+  {
+    name: 'bcrypt',
+    versions: ['6.0.0'],
+    entries: ['bcrypt.js'],
+    needsNode: true,
+    unverifiedReason: 'Native bcrypt needs a Node.js addon. Review an explicit JS adapter.',
+    reason: 'Preserve the bcrypt wrapper and use the portable bcryptjs binding.',
+  },
+  {
+    name: '@node-rs/bcrypt',
+    versions: ['2.0.0'],
+    entries: ['index.js', 'browser-entry.js'],
+    needsNode: false,
+    reason: 'Keep the argument and cancellation handling without the native or WASI binding.',
+  },
+  {
+    name: 'lzma',
+    versions: ['2.3.2'],
+    entries: ['index.js'],
+    needsNode: false,
+    reason: 'Bundle the existing JS codec through a static relative request.',
+  },
   {
     name: 'safer-buffer',
     versions: [...patches('2.0', 0, 2), ...patches('2.1', 0, 2)],
@@ -345,6 +434,8 @@ interface RuleGroup {
   variant?: { dependency: string; versions: readonly string[]; replacement: string };
   needsBuffer: boolean;
   needsStream?: boolean;
+  preferNode?: boolean;
+  unverifiedReason?: string;
   reason: string;
 }
 
@@ -647,6 +738,61 @@ function encoding(
 }
 
 export const ruleGroups: readonly RuleGroup[] = [
+  ...serverEntries,
+  ...commonjs(
+    '@node-rs/argon2',
+    ['2.2.2'],
+    'argon2',
+    'Use the JavaScript Argon2 implementation with native random bytes and constant-time comparison.',
+    ['index.js', 'browser.js'],
+  ).map((rule) => ({ ...rule, needsBuffer: true })),
+  ...commonjs(
+    'zlib-sync',
+    ['0.1.10'],
+    'codecs/zlib-sync',
+    'Inflate zlib data synchronously with pako.',
+  ),
+  ...commonjs(
+    '@node-rs/xxhash',
+    ['1.7.8'],
+    'xxhash',
+    'Use JavaScript XXH32, XXH64 and XXH3 without a native or WASI binding.',
+    ['index.js', 'browser.js'],
+  ).map((rule) => ({ ...rule, replacement: 'adapters/xxhash.js' })),
+  ...commonjs(
+    'libsql',
+    ['0.3.19', '0.5.29'],
+    'sqlite/libsql',
+    'Run local SQL with the portable SQLite engine. Replication and encryption are unavailable.',
+  ),
+  ...commonjs(
+    'better-sqlite3',
+    ['12.11.1', '13.2.0'],
+    'sqlite/better',
+    'Run SQLite in memory or with request-scoped temporary files under /tmp. Persistent files are unavailable.',
+    ['lib/index.js'],
+  ).map((rule) => ({
+    ...rule,
+    unverifiedReason: 'This SQLite driver loads a native Node.js addon.',
+  })),
+  ...commonjs(
+    'sharp',
+    ['0.35.6'],
+    'image/sharp',
+    'Process PNG, JPEG, static WebP and raw pixels with JavaScript and linked libwebp Wasm.',
+    ['dist/index.cjs', 'dist/index.mjs'],
+  ).map((rule) => ({
+    ...rule,
+    needsBuffer: true,
+    unverifiedReason: 'Native sharp requires libvips. Review a Workers-specific image adapter.',
+  })),
+  ...commonjs(
+    'sql.js',
+    ['1.17.0'],
+    'sqlite/sql',
+    'Use the matching JavaScript SQLite build without fetching Wasm at runtime.',
+    ['dist/sql-wasm.js', 'dist/sql-wasm-browser.js'],
+  ),
   ...commonjs(
     'safe-buffer',
     ['5.0.0', '5.0.1', ...patches('5.1', 0, 2), '5.2.0', '5.2.1'],

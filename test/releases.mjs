@@ -8,10 +8,48 @@ import test from 'node:test';
 import { promisify } from 'node:util';
 
 import { spawnSync } from 'cross-spawn';
+import { transform } from 'esbuild';
 import { createResolver, rules, sourceRules } from 'phinbel/core';
 import { extract } from 'tar';
 
+import { packageRules } from '../dist/package-source.js';
+import { wasmModules } from './worker-build.mjs';
 import { request } from './workerd.mjs';
+import './server-entries.test.mjs';
+import './server-packages.test.mjs';
+import './metrics.test.mjs';
+import './template-packages.test.mjs';
+import './worker-rendering.test.mjs';
+import './tokenization.test.mjs';
+import './documents.test.mjs';
+import './pdf-operations.test.mjs';
+import './build-tools.test.mjs';
+import './local-builds.test.mjs';
+import './registration.test.mjs';
+import './git.test.mjs';
+import './media.test.mjs';
+import './ml.test.mjs';
+import './commands.test.mjs';
+import './callbacks.test.mjs';
+import './flock.test.mjs';
+import './grpc.test.mjs';
+import './worker-limits.test.mjs';
+import './ocr.test.mjs';
+import './analytics.test.mjs';
+import './archives.test.mjs';
+import './syntax.test.mjs';
+import './worker-files.test.mjs';
+import './watch.test.mjs';
+import './level.test.mjs';
+import './esbuild.test.mjs';
+import './typescript-api.test.mjs';
+import './tasks.test.mjs';
+import './thread-stream.test.mjs';
+import './napi.test.mjs';
+import './graphics.test.mjs';
+import './compilers.test.mjs';
+import './jieba.test.mjs';
+import './vite-utilities.test.mjs';
 
 const run = promisify(execFile);
 
@@ -34,7 +72,33 @@ async function unpack(root, dir, name, { version, filename }) {
     cwd: dir,
     file: join(root, filename),
     strip: 1,
-    filter: (path, entry) => entry.type === 'File' && /\.(?:[cm]?js|json)$/.test(path),
+    filter: (path, entry) => {
+      if (entry.type !== 'File') return false;
+      // Include the static assets read by source transforms. Leave unrelated
+      // prebuilds, large Wasm variants and source maps in their archives.
+      if (
+        /\.(?:[cm]?js|json|txt|utf8|bpe|svg|ttf|pfb|bcmap|afm|icc|styl|ts-jest-digest|d\.ts)$/.test(
+          path,
+        )
+      )
+        return true;
+      switch (name) {
+        case '@electric-sql/pglite':
+          return /\/dist\/(?:pglite\.data|(?:initdb|pglite)\.wasm)$/.test(path);
+        case 'html-docx-js':
+          return /\/build\/assets\/[^/]+\.(?:xml|rels)$/.test(path);
+        case 'kuromojin':
+          return /\/dict\/(?:kuromojin\.dict|NOTICE\.md)$/.test(path);
+        case '@mapbox/mbtiles':
+          return path.endsWith('/lib/schema.sql');
+        case 'swagger-typescript-api':
+          return /\.(?:ejs|eta)$/.test(path);
+        case 'swagger-ui-dist':
+          return /(?:\.(?:css|html|png)|\/(?:NOTICE|LICENSE))$/.test(path);
+        default:
+          return false;
+      }
+    },
   });
   const manifest = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'));
   assert.equal(manifest.name, name);
@@ -99,6 +163,7 @@ test('every published version and entry has a working replacement', async (t) =>
   await dependencies(legacy, { layerr: '2.0.1' }, {});
   const calls = [];
   const web = [];
+  let serverFiles = 0;
   for (const [name, rows] of Map.groupBy(rules, (rule) => rule.name)) {
     const versions = Map.groupBy(rows, (rule) => rule.version);
     const archives = pack(root, name, [...versions.keys()]);
@@ -111,7 +176,13 @@ test('every published version and entry has a working replacement', async (t) =>
       // Resolve the real bare import before checking the other host conditions.
       const main = createRequire(join(parent, version, 'consumer.cjs')).resolve(name);
       assert.ok(
-        versions.get(version).some((rule) => join(dir, rule.entry) === main),
+        versions
+          .get(version)
+          .some(
+            (rule) =>
+              join(dir, rule.entry) === main ||
+              (rule.preferNode && join(dir, rule.replacement) === main),
+          ),
         main,
       );
       for (const rule of versions.get(version)) {
@@ -121,6 +192,15 @@ test('every published version and entry has a working replacement', async (t) =>
         assert.ok((await stat(file)).isFile(), id);
         const target = resolver.resolveEntry(file);
         assert.ok(target, id);
+        if (rule.preferNode) {
+          // Browser and Node entries share a package. Check its published
+          // target here. The lockfile tests bundle these packages with
+          // their own full dependency graphs through bare imports.
+          assert.equal(target, join(dir, rule.replacement));
+          await transform(await readFile(target, 'utf8'), { sourcefile: target, loader: 'js' });
+          serverFiles++;
+          continue;
+        }
         // Pass the selected files through the real CLI, including format
         // variants that one set of bundler conditions cannot select together.
         const info = JSON.stringify({ name, version, entry: rule.entry });
@@ -131,7 +211,7 @@ test('every published version and entry has a working replacement', async (t) =>
     }
     t.diagnostic(name + ' — ' + versions.size + (versions.size === 1 ? ' release' : ' releases'));
   }
-  assert.equal(calls.length, rules.length);
+  assert.equal(calls.length + serverFiles, rules.length);
   await verify(root, calls, true);
   await verify(root, web, false);
   t.diagnostic(calls.length + ' entries with nodejs_compat, ' + web.length + ' without');
@@ -160,6 +240,8 @@ async function verify(root, calls, nodeCompat) {
   const result = await request(
     await readFile(join(root, 'out.mjs'), 'utf8'),
     nodeCompat ? ['nodejs_compat'] : [],
+    undefined,
+    await wasmModules(root),
   );
   assert.deepEqual(result, { status: 200, body: String(calls.length) });
 }
@@ -205,11 +287,21 @@ test('the published files with source rules can be bundled and used in workerd',
       const dir = join(parent, name + '@' + version, 'node_modules', name);
       const manifest = await unpack(root, dir, name, archive);
       for (const row of rows.filter((rule) => rule.versions.includes(version))) {
+        // Some integrations patch private compiler or resource-loading files,
+        // not an independently importable root. Check those exact published
+        // files here. The Worker tests run the public APIs with dependencies.
+        const internal = row.compiler || packageRules.includes(row);
         for (const entry of row.entries) {
           const file = join(dir, entry);
           const result = resolver.transform(file, await readFile(file, 'utf8'));
           assert.ok(result, file);
           assert.equal(resolver.transform(file, result), undefined, file);
+          if (internal) {
+            await transform(result, { sourcefile: file, loader: 'js' });
+            if (row.compiler) assert.match(result, /adapters\/generated\.js/, file);
+            files++;
+            continue;
+          }
           assert.doesNotMatch(
             result,
             /node-gyp-build|sshcrypto\.node|cpu-features'|\.node['"]|child_process'|new Function\(|\bimport\(|\bWebAssembly\b|__dirname|fs\.readFileSync\(fileURLToPath/,
@@ -219,8 +311,13 @@ test('the published files with source rules can be bundled and used in workerd',
             assert.equal(result.match(/QStash needs/g)?.length, 5, file);
           files++;
         }
+        if (internal) continue;
         let entries = [manifest.main];
-        if (name === 'node-liblzma' && !row.needsNode)
+        if (name === '@napi-rs/lzma' || name === 'snappy') {
+          entries = [...row.entries];
+          const published = entryFiles({ ...manifest, exports: Object.values(manifest.exports) });
+          for (const entry of entries) assert.ok(published.includes(entry), join(dir, entry));
+        } else if (name === 'node-liblzma' && !row.needsNode)
           entries = ['lib/lzma.browser.js', 'lib/lzma.inline.js', 'lib/wasm/index.js'];
         else if (name === '@upstash/qstash') entries.push(manifest.module);
         else if (!row.needsNode) {

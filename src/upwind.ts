@@ -78,13 +78,14 @@ function installTurbopack(
   function include(name: string, file: string) {
     const path = name + '/' + file;
     // Leave an existing exact rule in charge before combining alternatives.
-    if (merged[prefix + path]) return;
+    if (merged[prefix + path]) return false;
     // All default entries use the same loader. Keep package-wide globs
     // separate, and group custom registry entries by their loader options.
     const group = options.registry || packages.has(name) ? name : '';
     const files = entries.get(group);
     if (files) files.add(path);
     else entries.set(group, new Set([path]));
+    return true;
   }
   for (const name of packages) {
     if (options.exclude?.includes(name)) continue;
@@ -105,9 +106,12 @@ function installTurbopack(
       include(name, replacement);
     }
   }
+  let handlesFlock = false;
   for (const rule of getSourceRules(registry)) {
     if (packages.has(rule.name) || options.exclude?.includes(rule.name)) continue;
-    for (const entry of rule.entries) include(rule.name, entry);
+    for (const entry of rule.entries) {
+      if (include(rule.name, entry) && rule.name === 'fs-ext') handlesFlock = true;
+    }
   }
   for (const [name, files] of entries) {
     // Next serializes the loader options once per glob. Sending an extended
@@ -181,9 +185,15 @@ function installTurbopack(
     const enabled = sources.filter((id) => !exclude.includes(id));
     const quote = /["'`]/.source;
     const content = new RegExp(quote + '(?:' + enabled.join('|') + ')' + quote);
+    // Core needs the active fs-ext rule to verify descriptor tracking for
+    // fs imports. The add-on itself still goes through its entry loader.
+    const names = runtime.map((rule) => rule.name);
+    if (handlesFlock && !skipImport('fs-ext') && runtime.some((rule) => rule.tracked)) {
+      names.push('fs-ext');
+    }
     inspectImports(
       '*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}',
-      runtime.map((r) => r.name),
+      names,
       content,
       options.nodeCompat === undefined,
       exclude,

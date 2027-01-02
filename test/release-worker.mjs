@@ -20,6 +20,77 @@ const encoder = new TextEncoder();
 async function exercise(name, version, entry, api) {
   const data = Bytes.from(encoder.encode('123456789'));
   switch (name) {
+    case 'bcrypt': {
+      const salt = api.genSaltSync(4);
+      const digest = await api.hash(data, salt);
+      equal(api.compareSync(data, digest), true);
+      equal(await api.compare('different', digest), false);
+      break;
+    }
+    case '@node-rs/bcrypt': {
+      const digest = api.hashSync(data, { cost: 4 });
+      equal(await api.verify(data, digest), true);
+      equal(api.parseOptions(digest).cost, 4);
+      break;
+    }
+    case 'argon2':
+    case '@node-rs/argon2': {
+      const digest = await api.hash(data, { memoryCost: 32, timeCost: 2, parallelism: 1 });
+      equal(await api.verify(digest, data), true);
+      equal(await api.verify(digest, 'different'), false);
+      break;
+    }
+    case '@node-rs/xxhash':
+      equal(api.xxh32('hello'), 0xfb0077f9);
+      equal(new api.Xxh64().update('hello').digest(), 0x26c7827d889f6da3n);
+      break;
+    case 'better-sqlite3':
+    case 'libsql': {
+      const db = new api(':memory:');
+      equal(db.prepare('SELECT ? + 1 AS n').get(41).n, 42);
+      db.close();
+      break;
+    }
+    case 'sql.js': {
+      const SQL = await api();
+      const db = new SQL.Database();
+      equal(db.exec('SELECT 42 AS n')[0].values[0][0], 42);
+      db.close();
+      break;
+    }
+    case 'sharp': {
+      const encoded = await api({ create: { width: 4, height: 3, channels: 3, background: 'red' } })
+        .resize(2, 2)
+        .png()
+        .toBuffer();
+      const info = await api(encoded).metadata();
+      equal(info.width, 2);
+      equal(info.height, 2);
+      break;
+    }
+    case 'zlib-sync': {
+      const inflater = new api.Inflate();
+      inflater.push(Bytes.from([120, 156, 243, 200, 4, 0, 0, 251, 0, 178]), true);
+      equal(inflater.result.toString(), 'Hi');
+      break;
+    }
+    case 'snappy':
+      equal((await api.uncompress(api.compressSync(data))).toString(), '123456789');
+      break;
+    case 'lzma':
+      equal(api.decompress(api.compress('hello', 1)), 'hello');
+      break;
+    case 'lzma-native':
+      equal((await api.decompress(await api.compress(data))).toString(), '123456789');
+      break;
+    case '@napi-rs/lzma': {
+      const codec = api.xz ?? api;
+      equal(codec.decompressSync(codec.compressSync(data)).toString(), '123456789');
+      break;
+    }
+    case 'd3-dsv':
+      equal(api.csvParse('a,b\nx,y')[0].b, 'y');
+      break;
     case 'safe-buffer':
     case 'safer-buffer': {
       const { Buffer: Local } = api;

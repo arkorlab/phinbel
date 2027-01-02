@@ -4,17 +4,19 @@ Phinbel は、Cloudflare Workers 向けのビルド時に npm パッケージの
 
 名前は Arkor のマスコット Oddphin に由来する製品プレフィックス Phin と Babel を組み合わせました。
 
+[English](README.md) · [Workers 向けの対応範囲・制約・配布手順](docs/workers.ja.md)
+
 ## 試す
 
-Node.js 24.10 以降を使います。利用するアプリで次のコマンドを実行し、[npm から Phinbel をインストール](https://www.npmjs.com/package/phinbel)してください。
+Node.js 24.10 以降を使います。[Workers 向けガイド](docs/workers.ja.md) の追加機能を使うには、下記のソースからパッケージを作成してください。npm の公開版は、同じバージョン番号でも変更前の内容の場合があります。[npm の公開版](https://www.npmjs.com/package/phinbel)を使う場合は、アプリ側で次のコマンドを実行します。
 
 ```sh
 pnpm add -D phinbel
 ```
 
-Next.js または `cloudflare.config.ts` を使う場合は、オプションの依存関係を有効にしてインストールしてください。ビルド環境の OS と CPU に対応した Oxc パーサーを使います。Oxc のネイティブバインディングは Worker のバンドルには含まれません。
+Next.js、`cloudflare.config.ts`、`fs-ext` のいずれかを使う場合は、オプションの依存関係を有効にしてインストールしてください。ビルド環境の OS と CPU に対応した Oxc パーサーを使います。Oxc のネイティブバインディングは Worker のバンドルには含まれません。
 
-`main` の未公開の変更を試す場合は、pnpm 12.18.0 を使い、リポジトリーのルートで次のコマンドを実行します。`pnpm pack` は自動で `pnpm run build` を実行し、アーカイブを作成します。
+手元のソースからビルドするには、pnpm 12.18.0 を使い、リポジトリーのルートで次のコマンドを実行します。`pnpm pack` は自動で `pnpm run build` を実行し、アーカイブを作成します。
 
 ```sh
 pnpm install --frozen-lockfile
@@ -172,7 +174,15 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 - `nanoid` 0〜2 系は関数を直接呼び出す CommonJS API、既定の長さ、URL 用の文字集合を維持します。5.1.7 までの `customRandom` は選択されたエントリーに合わせて乱数の要求量を決めます。たとえば10文字の文字集合から10桁生成するとき、Node.js 向けは24バイト、ブラウザー向けは25バイトを要求します。3.3 未満では生成関数の作成時に長さが決まります。3.1.14 は公開版の `exports` が不正で解決できないため対象外です。Web Crypto の `getRandomValues` は1回につき 65,536 バイトまでです。
 - `fast-crc32c` の3パッケージ、`bufferutil` 1〜2 系、`utf-8-validate` 2〜3 系、`keccak` はグローバルの `Buffer` を使うため、`nodejs_compat` を有効にしてください。`keccak` は `readable-stream` が使う Node.js 組み込みモジュール、`sse4_crc32` 6〜7 系は `node:stream` も必要です。互換性日付を 2025-10-01 として検証しています。v1 のみの Worker では `node:stream` を使えますが、グローバルの `Buffer` はありません。詳しくは [Worker の自動判定](#worker-の自動判定)を参照してください。
 
-`bcrypt`、`better-sqlite3`、`sharp` は要確認として報告します。未登録のパッケージはそのまま通します。実際に Worker にリクエストを送り、利用する API の動作を確認してください。
+### Worker 内でライブラリーを実行する
+
+`bcrypt` 6.0.0 は JavaScript 実装、`better-sqlite3` 12.11.1 と 13.2.0 はメモリー上またはリクエスト内の一時ファイルを使う SQLite に対応します。`sharp` 0.35.6 は PNG、JPEG、静止画 WebP、画素データの一部の操作を扱えます。この 3 パッケージのほかのバージョンは引き続き要確認として報告します。未登録パッケージはそのまま通します。
+
+[Workers 向けガイド](docs/workers.ja.md) に、コンパイラー、Wasm、タスク、ファイル、画像、文書、動画などの対応範囲と Wrangler の設定例をまとめました。`phinbel check --json` でどの依存元に何が適用されたかを確認し、実際に利用する API をリクエスト内でテストしてください。
+
+- CLI は **複数のファイルを生成する** ことがあります。空の出力ディレクトリーを使い、生成した `.wasm` をエントリーの隣に置いたままコンパイル済み Wasm として配布します。
+- テンプレート、モジュール、ジョブ、コマンドには信頼できるコードだけを使ってください。同じ Worker の権限と CPU で動作します。OS のシェル、別プロセス、独立したスレッド、永続ローカルディスクは利用できません。
+- `pidusage` は非対応として報告します。ホストのプロセス統計は取得できません。Sentry のプロファイリングはサンプリングを無効にした初期化に対応します。
 
 ### 旧版のエントリー解決
 

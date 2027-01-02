@@ -1,3 +1,13 @@
+# The rendering fixture needs Sass 2 and Vue 2. Keep it independent of
+# the workspace root's Vite/Next Sass 1 peers and Vue 3 rendering tests.
+packages:
+  - 'test/fixtures/rendering'
+  - 'test/fixtures/syntax'
+  # Keep Babel 8 separate from the Babel 7 Jest transform.
+  - 'test/fixtures/hooks'
+  # shelljs-live still requires the 0.8 series of ShellJS.
+  - 'test/fixtures/shell'
+
 # Only the explicit install step may change node_modules.
 verifyDepsBeforeRun: false
 strictPeerDependencies: true
@@ -10,15 +20,70 @@ hoistPattern:
   - '*'
   - '!buffer'
   - '!process'
+  # A hidden Vue 2 compiler from the renderer fixture must not satisfy
+  # graphql-tag-pluck's undeclared optional Vue 3 dependency.
+  - '!@vue/compiler-sfc'
 
 # The fixtures use the JS fallbacks. esbuild and workerd resolve their
 # platform binaries from optional dependencies without postinstall scripts.
 allowBuilds:
+  '@sentry/node-cpu-profiler': false
+  deasync: false
+  fs-ext: false
+  tesseract.js: false
+  onnxruntime-node: false
+  protobufjs: false
+  # The installer fixtures only need their entry points. Never run a platform-specific postinstall.
+  '@ffmpeg-installer/darwin-arm64': false
+  '@ffmpeg-installer/darwin-x64': false
+  '@ffmpeg-installer/linux-arm': false
+  '@ffmpeg-installer/linux-arm64': false
+  '@ffmpeg-installer/linux-ia32': false
+  '@ffmpeg-installer/linux-x64': false
+  '@ffmpeg-installer/win32-ia32': false
+  '@ffmpeg-installer/win32-x64': false
+  '@ffprobe-installer/darwin-arm64': false
+  '@ffprobe-installer/darwin-x64': false
+  '@ffprobe-installer/linux-arm': false
+  '@ffprobe-installer/linux-arm64': false
+  '@ffprobe-installer/linux-ia32': false
+  '@ffprobe-installer/linux-x64': false
+  '@ffprobe-installer/win32-ia32': false
+  '@ffprobe-installer/win32-x64': false
+  mmmagic: false
+  tree-sitter: false
+  tree-sitter-json: false
+  tree-sitter-javascript: false
+  tree-sitter-typescript: false
+  tree-sitter-css: false
+  tree-sitter-html: false
+  libxmljs2: false
+  unix-dgram: false
+  '@scarf/scarf': false
+  dtrace-provider: false
+  sqlite3: false
+  msgpackr-extract: false
+  node-lmdb: false
+  lmdb: false
+  leveldown: false
+  classic-level: false
+  '@parcel/watcher': false
+  nsfw: false
+  nodejieba: false
+  re2: false
+  '@swc/core': false
+  canvas: false
+  argon2: false
+  bcrypt: false
+  lz4: false
+  zlib-sync: false
+  lzma-native: false
   '@audc/bufferutil': false
   '@mongodb-js/zstd': false
   '@trufflesuite/bigint-buffer': false
   bufferutil: false
   cpu-features: false
+  es5-ext: false
   esbuild: false
   fsevents: false
   keccak: false
@@ -33,3 +98,21 @@ minimumReleaseAgeExclude:
   - '@stayingupwind/adapter@0.11.0'
   - '@stayingupwind/core@0.11.0'
   - '@stayingupwind/runtime@0.11.0'
+
+packageExtensions:
+  # This renderer requires its Vue installation but omits the dependency
+  # from its published manifest. Keep the Vue 2 fixture paired.
+  'vue-server-renderer@2.7.16':
+    dependencies:
+      vue: 2.7.16
+
+# The Wasm fixtures supply only the binary. Their generated browser
+# loaders pull in a variety of mutually incompatible emnapi peer versions.
+# The Worker loader imports the pinned runtime directly.
+overrides:
+  # The test fixture uses its optional plugin's JS compiler, not the native tsc.
+  'unbuild@3.6.1>typescript': '-'
+  '@napi-rs/image-wasm32-wasi@1.17.1>@napi-rs/wasm-runtime': '-'
+  '@napi-rs/pinyin-wasm32-wasi@1.8.0>@napi-rs/wasm-runtime': '-'
+  '@napi-rs/wasm-tools-wasm32-wasi@1.1.2>@napi-rs/wasm-runtime': '-'
+  '@oxc-resolver/binding-wasm32-wasi@11.25.1>@napi-rs/wasm-runtime': '-'

@@ -1,0 +1,8 @@
+{
+  "name": "phinbel-native-grammar-fixtures",
+  "private": true,
+  "devDependencies": {
+    "tree-sitter": "0.21.1",
+    "tree-sitter-json": "0.24.8"
+  }
+}

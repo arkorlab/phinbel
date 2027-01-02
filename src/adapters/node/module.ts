@@ -4,6 +4,7 @@ import path from 'node:path';
 import { invalid } from '../validation.js';
 import { unimplemented } from './common.js';
 import { lookupPackageJSON, lookupPaths } from './package-json.js';
+import { registered } from './registration.js';
 import { SourceMap as PortableSourceMap } from './source-map.js';
 import { strip } from './strip-types.js';
 
@@ -31,6 +32,8 @@ export function createRequire(base: string | URL) {
   function resolve(id: string) {
     if (typeof id !== 'string') throw invalid('id must be a string');
     if (isBuiltin(id)) return id;
+    const match = registered(base, id);
+    if (match) return match.path;
     throw Object.assign(new Error("Cannot find module '" + id + "'"), { code: 'MODULE_NOT_FOUND' });
   }
   resolve.paths = (id: string) => {
@@ -39,6 +42,8 @@ export function createRequire(base: string | URL) {
   };
 
   const require = (id: string) => {
+    const match = registered(base, id);
+    if (match) return match.load();
     const value = load(id);
     if (!isBuiltin(id)) return value;
     // Older compatibility dates return an ESM namespace for a built-in.

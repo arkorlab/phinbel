@@ -1,33 +1,16 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { promisify } from 'node:util';
 
 import { poly1305 } from '@noble/ciphers/_poly1305.js';
 import { createResolver } from 'phinbel/core';
 
+import { build } from './worker-build.mjs';
 import { request } from './workerd.mjs';
 
 const require = createRequire(import.meta.url);
-const cli = join(import.meta.dirname, '../dist/cli.js');
-
-async function build(t, code, nodeCompat = true) {
-  const root = await mkdtemp(join(import.meta.dirname, 'worker-modules-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  await writeFile(join(root, 'worker.mjs'), code);
-  if (!nodeCompat) await writeFile(join(root, 'phinbel.json'), JSON.stringify({ nodeCompat }));
-  const { stdout } = await promisify(execFile)(
-    process.execPath,
-    [cli, 'build', 'worker.mjs', '-o', 'out.mjs', '--strict', '--json'],
-    { cwd: root },
-  );
-  const { findings, errors } = JSON.parse(stdout);
-  assert.deepEqual(errors, []);
-  return { code: await readFile(join(root, 'out.mjs'), 'utf8'), findings };
-}
 
 test('only the old XZ wrapper forwards its discarded memlimit', async (t) => {
   const root = await mkdtemp(join(import.meta.dirname, 'worker-scope-'));
@@ -168,6 +151,16 @@ test('native and WASM rewrites leave customized loaders and unrelated imports al
   }
   for (const name of ['node-gyp-build', 'cpu-features', 'fs/other', 'child_process']) {
     assert.equal(resolver.has(name), false);
+  }
+  // Keep normal Worker filesystem helpers. No liblzma entry should opt
+  // into request-local descriptor tracking reserved for fs-ext users.
+  for (const name of ['fs', 'node:fs', 'fs/promises', 'node:fs/promises']) {
+    assert.equal(resolver.has(name), true);
+    assert.match(resolver.resolve(name, native), /native-fs(?:-promises)?\.js$/);
+    assert.match(
+      resolver.resolve(name, join(root, 'wasm/bindings.js')),
+      /native-fs(?:-promises)?\.js$/,
+    );
   }
 });
 
@@ -362,4 +355,28 @@ test('the installed Node XZ wrapper drains small buffers and retains its stream 
     status: 200,
     body: JSON.stringify([false, true, true, 4, 147456, 2, 2, true, true, true, 9, 6, 8, 8]),
   });
+});
+
+test('a repeated dist manifest must agree with the installed package and version', async (t) => {
+  const dir = await mkdtemp(join(import.meta.dirname, 'worker-scope-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const name = 'ts-json-schema-generator';
+  const version = '3.0.0';
+  const pkg = join(dir, 'node_modules', name);
+  const nested = join(pkg, 'dist/package.json');
+  const file = join(pkg, 'dist/factory/generator.js');
+  await mkdir(dirname(file), { recursive: true });
+  const source =
+    'exports.createGenerator = createGenerator; function createGenerator(config){const ownsProgram = !config.tsProgram;}';
+  await writeFile(file, source);
+  await writeFile(join(pkg, 'package.json'), JSON.stringify({ name, version }));
+  const resolver = createResolver();
+  for (const patch of [{ name: 'unrelated' }, { version: '3.0.1' }, {}]) {
+    await writeFile(nested, JSON.stringify({ name, version, ...patch }));
+    const result = resolver.transform(file, source);
+    if (Object.keys(patch).length) assert.equal(result, undefined);
+    else assert.match(result, /compilers\/schema.cjs/);
+  }
+  await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: 'alias', version }));
+  assert.equal(resolver.transform(file, source), undefined);
 });

@@ -13,6 +13,10 @@ export interface CompatibilityRule {
   /** Reserved for the shipped rules. Custom registries can retain these unchanged. */
   readonly strategy?: (typeof shipped)[number]['strategy'];
   readonly needsStream?: boolean;
+  /** Shipped server entries keep the original browser API on a plain Worker. */
+  readonly preferNode?: boolean;
+  /** Shipped native integrations must still diagnose unverified releases. */
+  readonly unverifiedReason?: string;
   readonly variant?: (typeof shipped)[number]['variant'];
   readonly reason: string;
 }
@@ -172,9 +176,7 @@ export const defaultRegistry: Registry = Object.freeze({
   rules: Object.freeze(shipped),
   builtins: Object.freeze([...builtinNames]),
   unsupported: Object.freeze({
-    'better-sqlite3': 'This SQLite driver loads a native Node.js addon.',
-    bcrypt: 'Native bcrypt needs a Node.js addon. Review an explicit JS adapter.',
-    sharp: 'Native sharp requires libvips. Review a Workers-specific image adapter.',
+    pidusage: 'Workers have no host process table, /proc or per-PID CPU and memory statistics.',
   }),
 });
 

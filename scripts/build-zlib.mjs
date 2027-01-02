@@ -30,14 +30,14 @@ await writeFile(
 const { metafile } = await build({
   stdin: {
     contents:
-      "export { Readable, Transform, Writable } from 'readable-stream'; export { Buffer } from 'phinbel-buffer'",
+      "export { Readable, Transform, Writable } from 'readable-stream'; export { Buffer } from 'buffer'",
     resolveDir: process.cwd(),
   },
   outfile: dir + 'stream.js',
   bundle: true,
   metafile: true,
   plugins: [workerBuffer],
-  alias: { buffer: 'phinbel-buffer' },
+  alias: { buffer: './scripts/stream-buffer.mjs' },
   platform: 'browser',
   format: 'esm',
   target: 'es2023',

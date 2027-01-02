@@ -12,7 +12,8 @@ export async function writeNotices(outdir, ...metafiles) {
   const notices = [];
   for (const dir of [...packages].sort()) {
     const { name, version } = JSON.parse(await readFile(dir + '/package.json', 'utf8'));
-    notices.push(name + ' ' + version + '\n\n' + (await readFile(dir + '/LICENSE', 'utf8')));
+    const license = name === 'maybe-combine-errors' ? 'LICENSE.md' : 'LICENSE';
+    notices.push(name + ' ' + version + '\n\n' + (await readFile(dir + '/' + license, 'utf8')));
     if (name === '@pkgjs/parseargs') {
       // The bundled primordials module carries a separate Node.js notice.
       const source = await readFile(dir + '/internal/primordials.js', 'utf8');

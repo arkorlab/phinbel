@@ -10,6 +10,7 @@ import { loadOptions } from './config.js';
 import type { Finding } from './core.js';
 import { browserProbe } from './esbuild-browser.js';
 import { defaultRegistry, defineRegistry } from './registry.js';
+import { workerURLs } from './worker-urls.js';
 import { filesystem, workerTarget } from './wrangler.js';
 
 const help = `Phinbel for Cloudflare Workers
@@ -249,6 +250,10 @@ async function main() {
       ...(checking || diagnostics ? { write: false, outdir: '.phinbel-check' } : { outfile }),
       format: 'esm',
       platform: 'browser',
+      // Workers import .wasm files as precompiled WebAssembly.Module values.
+      // Keep the import and emit a content-addressed sibling asset, including
+      // for dynamic imports. check and diagnostic builds use write: false.
+      loader: { '.wasm': 'copy' },
       target: 'es2022',
       conditions: ['workerd', 'worker', 'module'],
       bundle: true,
@@ -262,6 +267,12 @@ async function main() {
           // An in-memory check or diagnostic retry can walk past rejected
           // entries without ever writing an unsupported bundle.
           mode: (checking || diagnostics) && mode === 'strict' ? 'safe' : mode,
+          onFinding: (finding) => report.push(finding),
+        }),
+        workerURLs(entry, {
+          ...config,
+          nodeCompat: config.nodeCompat ?? target?.nodeCompat,
+          mode,
           onFinding: (finding) => report.push(finding),
         }),
         workerBuiltins(config.nodeCompat ?? target?.nodeCompat, config.nodeCompat ?? target?.fs),

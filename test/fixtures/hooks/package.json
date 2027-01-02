@@ -1,0 +1,8 @@
+{
+  "name": "phinbel-babel-register-fixtures",
+  "private": true,
+  "devDependencies": {
+    "@babel/core": "8.1.9",
+    "@babel/register": "8.1.8"
+  }
+}

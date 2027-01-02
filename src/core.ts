@@ -382,6 +382,10 @@ export function createResolver(options: Options = {}, runtime: RuntimeContext = 
   const { rules, unsupported: reasons } = registry;
   const sourceRules = getSourceRules(registry);
   const unsupported = new Map(Object.entries(reasons));
+  const guarded = new Map<string, string>();
+  for (const rule of [...rules, ...sourceRules]) {
+    if (rule.unverifiedReason) guarded.set(rule.name, rule.unverifiedReason);
+  }
   const root = absolute(options.root ?? process.cwd());
   const overrides = new Map(Object.entries(options.overrides ?? {}));
   const builtins = new Map(
@@ -389,6 +393,32 @@ export function createResolver(options: Options = {}, runtime: RuntimeContext = 
   );
   const names = requestNames(options, registry, sourceRules);
   const has = (source: string) => names.has(source);
+
+  // Worker fstat reports the same inode for every file. Track descriptors
+  // at open time only if this importer actually consumes the known add-on.
+  function usesFlock(importer: string, dependencies?: enhancedResolve.ResolveContext) {
+    if (!has('fs-ext') || overrides.has('fs-ext') || !fileId(importer)) return false;
+    try {
+      const contents = readFileSync(importer, 'utf8');
+      if (!contents.includes('fs-ext')) return false;
+      const collect = createRequire(import.meta.url)(
+        './static-imports.cjs',
+      ) as typeof import('./static-imports.cjs');
+      if (!collect(importer, contents, (id) => id === 'fs-ext').length) return false;
+      const entry = lookup('fs-ext', importer);
+      if (!entry) return false;
+      const addOn = packageAt(entry, dependencies);
+      if (!addOn || addOn.name !== 'fs-ext' || addOn.source !== 'fs-ext') return false;
+      return sourceRules.some(
+        (r) =>
+          r.name === addOn.name &&
+          r.versions.includes(addOn.version) &&
+          r.entries.includes(relative(addOn.dir, entry).split(sep).join('/')),
+      );
+    } catch {
+      return false;
+    }
+  }
 
   function notify(finding: Finding) {
     const { action, source, version, importer, reason } = finding;
@@ -408,7 +438,20 @@ export function createResolver(options: Options = {}, runtime: RuntimeContext = 
   // scope, relative imports and resolution of external modules stay intact.
   function transform(file: string, code: string, dependencies?: enhancedResolve.ResolveContext) {
     if (!sourceFilter.test(file) || !fileId(file)) return;
-    const pkg = packageAt(file, dependencies);
+    let pkg = packageAt(file, dependencies);
+    // Some releases repeat their complete package.json under dist/. Use the
+    // installation-relative path only if both manifests verify the same
+    // identity. Do not cross a package boundary, alias or version change.
+    if (
+      pkg &&
+      basename(pkg.dir) === 'dist' &&
+      pkg.name &&
+      installedName(dirname(pkg.dir)) === pkg.name
+    ) {
+      const root = packageAt(pkg.dir, dependencies);
+      if (!root || root.name !== pkg.name || root.version !== pkg.version) return;
+      pkg = root;
+    }
     if (!pkg || pkg.name !== pkg.source || !has(pkg.source) || overrides.has(pkg.source)) return;
     const { source, version } = pkg;
     const entry = relative(pkg.dir, file).split(sep).join('/');
@@ -426,11 +469,15 @@ export function createResolver(options: Options = {}, runtime: RuntimeContext = 
         reason:
           source === 'node-liblzma'
             ? 'The Node entry needs streams and Buffer. Enable nodejs_compat or use the browser entry.'
-            : 'SSH needs Node.js networking, streams and crypto. Enable nodejs_compat.',
+            : source === 'ssh2' || source.startsWith('ssh2-')
+              ? 'SSH needs Node.js networking, streams and crypto. Enable nodejs_compat.'
+              : source + ' requires Node.js built-ins. Enable nodejs_compat.',
       });
       return;
     }
-    const result = rewriteSource(source, version, entry, file, code);
+    const result = rewriteSource(source, version, entry, file, code, (file) =>
+      dependencies?.fileDependencies?.add(file),
+    );
     if (result === code) return;
     if (notify({ ...context, action: 'replace', reason: rule.reason })) return result;
   }
@@ -472,17 +519,30 @@ export function createResolver(options: Options = {}, runtime: RuntimeContext = 
     const reason = unsupported.get(source);
     if (reason) return report('unsupported', reason);
     const candidates = rules.filter((rule) => rule.name === source && rule.version === version);
-    if (sourceRules.some((rule) => rule.name === source && rule.versions.includes(version))) return;
-    if (!candidates.length) return report('skip', 'No verified rule for this version.');
+    const guard = guarded.get(source);
+    const entry = relative(pkg.dir, resolved).split(sep).join('/');
+    if (
+      sourceRules.some(
+        (rule) =>
+          rule.name === source &&
+          rule.versions.includes(version) &&
+          ((!guard && candidates.length === 0) || rule.entries.includes(entry)),
+      )
+    )
+      return;
+    if (!candidates.length)
+      return guard
+        ? report('unsupported', guard)
+        : report('skip', 'No verified rule for this version.');
     // A release can ship separate CommonJS and ESM loaders. Match the host's
     // selected file against the package-relative paths in the registry.
-    const entry = relative(pkg.dir, resolved).split(sep).join('/');
     const rule = candidates.find(
       (rule) => rule.entry === entry || (rule.strategy === 'bundled' && rule.replacement === entry),
     );
     if (!rule) return;
     // A browser mapping can select the JS file directly (e.g. keccak).
     // Its runtime requirements still apply, but it needs no redirect.
+    if (rule.preferNode && modules === false) return;
     if (rule.needsBuffer && buffer === undefined) runtime.unverified?.(source, 'global Buffer');
     if (rule.needsStream && hasStream === undefined) runtime.unverified?.(source, 'node:stream');
     if (rule.needsBuffer && buffer === false) {
@@ -542,7 +602,9 @@ export function createResolver(options: Options = {}, runtime: RuntimeContext = 
       // With no target hint, keep the requirement of an existing node: import
       // for native-only supplements. A known plain Worker cannot load them.
       const useNative = runtime.allowNative !== false && (native ?? !builtin.portable);
-      const entry = useNative ? builtin.native : builtin.portable;
+      // Only a direct consumer of the verified add-on needs descriptor tracking.
+      const tracked = useNative && builtin.tracked && usesFlock(importer, dependencies);
+      const entry = tracked ? builtin.tracked : useNative ? builtin.native : builtin.portable;
       if (!entry) return;
       const replacement = join(
         import.meta.dirname,
@@ -556,7 +618,11 @@ export function createResolver(options: Options = {}, runtime: RuntimeContext = 
           importer,
           version: 'builtin',
           action: 'replace',
-          reason: useNative ? builtin.nativeReason : builtin.reason!,
+          reason: tracked
+            ? 'Keep the Worker filesystem helpers and track opened files for request-local fs-ext locks.'
+            : useNative
+              ? builtin.nativeReason
+              : builtin.reason!,
           replacement,
         })
       )
@@ -638,7 +704,7 @@ export function createResolver(options: Options = {}, runtime: RuntimeContext = 
       if (context.skip?.()) return;
       return decide(pkg.source, file, file, pkg, kind, context.dependencies);
     };
-    if (overrides.has(pkg.source) || unsupported.has(pkg.source)) {
+    if (overrides.has(pkg.source) || unsupported.has(pkg.source) || guarded.has(pkg.source)) {
       const { ordinary, cached } = serverEntries(context.resolveExtensions);
       const entries = context.cacheComponents ? cached : ordinary;
       const isEntry = entries.some((resolve) => {

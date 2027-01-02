@@ -29,6 +29,7 @@ const { metafile: native } = await build({
     'node:*',
     './parseargs.js',
     './parser.js',
+    './registration.js',
     './blob.js',
     './native-*.js',
     './readline/*.js',
@@ -167,7 +168,7 @@ for (const prefix of ['', 'native-']) {
 // entry points share state and function identities with their ESM peers.
 for (const rule of (await import('../dist/rules.js')).runtimeRules) {
   if (!rule.commonjs) continue;
-  for (const file of [rule.native, rule.portable]) {
+  for (const file of [rule.native, rule.portable, rule.tracked]) {
     if (!file) continue;
     await writeFile(
       'dist/' + file.replace(/\.js$/, '.cjs'),
