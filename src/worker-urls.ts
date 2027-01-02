@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { dirname, extname, join, resolve } from 'node:path';
 
 import type { Plugin } from 'esbuild';
@@ -8,6 +7,7 @@ import { callbackSource, type Edit } from './callback-source.js';
 import type { Options } from './core.js';
 import { adapterRequest, workerBaseURL } from './package-assets.js';
 import { getRegistry, getSourceRules } from './registry.js';
+import { analyzeSource, parseSource, prologueEnd, visit } from './source-analysis.js';
 import { mentionsTasks, taskLinks, taskModules } from './task-assets.js';
 
 const resources = [
@@ -52,45 +52,23 @@ export function workerURLs(entry: string, options: Options): Plugin {
               (!code.includes('import.meta') || !code.includes('.wasm') || !code.includes('URL'))))
         )
           return;
-        const require = createRequire(import.meta.url);
-        const { parse } = require('@babel/parser') as typeof import('@babel/parser');
-        const { default: traverse } =
-          require('@babel/traverse') as typeof import('@babel/traverse');
         const ext = extname(path).slice(1).replace(/^[cm]/, '');
-        let ast;
-        try {
-          ast = parse(code, {
-            sourceType: 'module',
-            plugins: [
-              ...(ext.startsWith('ts') ? ['typescript' as const] : []),
-              ...(ext.endsWith('x') ? ['jsx' as const] : []),
-            ],
-          });
-        } catch {
-          return;
-        }
+        const program = parseSource(code, path);
+        if (!program) return;
+        const scope = analyzeSource(program);
         const urls: { start: number; end: number; id: string; variable: string; url: string }[] =
           [];
-        let helper = '';
-        traverse(ast, {
-          Program(p) {
-            helper = p.scope.generateUidIdentifier('assetURL').name;
-          },
-          NewExpression(p) {
-            const { callee, arguments: args, start, end } = p.node;
-            if (
-              callee.type !== 'Identifier' ||
-              callee.name !== 'URL' ||
-              p.scope.hasBinding('URL', { noGlobals: true }) ||
-              start == null ||
-              end == null
-            )
+        const helper = scope.uid('assetURL');
+        visit(program, {
+          NewExpression({ callee, arguments: args, start, end }) {
+            if (callee.type !== 'Identifier' || callee.name !== 'URL' || !scope.free.has(callee))
               return;
             const first = args[0],
               second = args[1];
             const meta = (v: typeof first, name: string) =>
               v?.type === 'MemberExpression' &&
               !v.computed &&
+              !v.optional &&
               v.object.type === 'MetaProperty' &&
               v.object.meta.name === 'import' &&
               v.property.type === 'Identifier' &&
@@ -99,17 +77,20 @@ export function workerURLs(entry: string, options: Options): Plugin {
             if (
               args.length === 2 &&
               meta(second, 'url') &&
-              first.type === 'StringLiteral' &&
+              first.type === 'Literal' &&
+              typeof first.value === 'string' &&
               first.value.startsWith('./node_modules/')
             )
               id = first.value;
             if (
               args.length === 1 &&
               first.type === 'CallExpression' &&
+              !first.optional &&
               first.callee.type === 'MemberExpression' &&
               meta(first.callee, 'resolve') &&
               first.arguments.length === 1 &&
-              first.arguments[0].type === 'StringLiteral'
+              first.arguments[0].type === 'Literal' &&
+              typeof first.arguments[0].value === 'string'
             )
               id = first.arguments[0].value;
             if (id)
@@ -117,8 +98,8 @@ export function workerURLs(entry: string, options: Options): Plugin {
                 start,
                 end,
                 id,
-                variable: p.scope.generateUidIdentifier('asset').name,
-                url: p.scope.generateUidIdentifier('assetPath').name,
+                variable: scope.uid('asset'),
+                url: scope.uid('assetPath'),
               });
           },
         });
@@ -126,12 +107,13 @@ export function workerURLs(entry: string, options: Options): Plugin {
         const changes: Edit[] = [];
         const watchFiles: string[] = [];
         if (callbacks) {
-          const { edits, bindings } = callbackSource(ast);
+          const { edits, bindings } = callbackSource(scope);
           if (edits.length) {
+            const commonjs = program.sourceType !== 'module';
             const found = await build.resolve('deasync', {
               resolveDir: dirname(path),
               importer: path,
-              kind: 'import-statement',
+              kind: commonjs ? 'require-call' : 'import-statement',
             });
             if (
               !found.external &&
@@ -155,12 +137,16 @@ export function workerURLs(entry: string, options: Options): Plugin {
                 });
                 if (options.mode !== 'audit') {
                   changes.push(...edits);
+                  const adapter = adapterRequest(path, 'callback.js');
+                  const names = Array.from(
+                    bindings,
+                    ([name, local]) => name + (commonjs ? ':' : ' as ') + local,
+                  ).join(',');
+                  // Injecting an ESM import would invalidate a top-level return.
                   imports.push(
-                    'import {' +
-                      bindings.join(',') +
-                      '} from ' +
-                      adapterRequest(path, 'callback.js') +
-                      ';',
+                    commonjs
+                      ? 'const {' + names + '} = require(' + adapter + ');'
+                      : 'import {' + names + '} from ' + adapter + ';',
                   );
                 }
               }
@@ -213,7 +199,7 @@ export function workerURLs(entry: string, options: Options): Plugin {
         const jobs =
           options.nodeCompat === false
             ? { imports: [], watchFiles: [], edits: [] }
-            : await taskLinks(build, modules, options, path, ast);
+            : await taskLinks(build, modules, options, path, scope);
         if (!imports.length && !jobs.imports.length) return;
         if (imports.length > callbackImports)
           imports.unshift(
@@ -231,7 +217,7 @@ export function workerURLs(entry: string, options: Options): Plugin {
         )) {
           result = result.slice(0, start) + value + result.slice(end);
         }
-        const at = ast.program.directives.at(-1)?.end ?? ast.program.interpreter?.end ?? 0;
+        const at = prologueEnd(program);
         return {
           contents: result.slice(0, at) + '\n' + imports.join('\n') + '\n' + result.slice(at),
           watchFiles: [...watchFiles, ...jobs.watchFiles],

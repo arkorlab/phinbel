@@ -104,7 +104,7 @@ jobs:
           console.log(binding)
           NODE
       - run: pnpm run build
-      - run: node --test test/cloudflare-config.test.mjs test/next-entry.test.mjs test/upwind.test.mjs
+      - run: node --test test/cloudflare-config.test.mjs test/next-entry.test.mjs test/source-analysis.test.mjs test/upwind.test.mjs
   upwind-musl:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -132,5 +132,5 @@ jobs:
                 console.log(binding)
               "
               corepack pnpm run build
-              node --test test/cloudflare-config.test.mjs test/next-entry.test.mjs test/upwind.test.mjs
+              node --test test/cloudflare-config.test.mjs test/next-entry.test.mjs test/source-analysis.test.mjs test/upwind.test.mjs
             '

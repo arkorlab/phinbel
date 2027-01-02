@@ -1,151 +1,157 @@
-import { createRequire } from 'node:module';
+import type { CallExpression, Node } from 'oxc-parser';
 
-import type { NodePath } from '@babel/traverse';
-import type { CallExpression, File, Identifier, Node } from '@babel/types';
+import { prologueEnd, visit, type SourceAnalysis } from './source-analysis.js';
 
-type Call = NodePath<CallExpression>;
 export interface Edit {
   start: number;
   end: number;
   value: string;
 }
 
-function callOf(path: NodePath) {
-  const parent = path.parentPath;
-  if (parent?.isCallExpression() && parent.node.callee === path.node) return parent;
+function callOf(node: object, scope: SourceAnalysis) {
+  const parent = scope.parent(node);
+  if (parent?.type === 'CallExpression' && !parent.optional && parent.callee === node)
+    return parent;
 }
 
 // Only lift a wrapper if all its uses are direct calls. A stored callback,
 // export, reassignment or passing it to another function may require the
 // original synchronous contract.
-function uses(factory: Call): Call[] {
-  const direct = callOf(factory);
+function uses(factory: CallExpression, scope: SourceAnalysis): CallExpression[] {
+  const direct = callOf(factory, scope);
   if (direct) return [direct];
-  const variable = factory.parentPath;
+  const variable = scope.parent(factory);
+  if (variable?.type !== 'VariableDeclarator' || variable.id.type !== 'Identifier') return [];
+  const declaration = scope.parent(variable);
   if (
-    !variable.isVariableDeclarator() ||
-    variable.node.id.type !== 'Identifier' ||
-    !variable.parentPath.isVariableDeclaration({ kind: 'const' }) ||
-    variable.parentPath.parentPath.isExportNamedDeclaration()
+    declaration?.type !== 'VariableDeclaration' ||
+    declaration.kind !== 'const' ||
+    scope.parent(declaration)?.type === 'ExportNamedDeclaration'
   )
     return [];
-  const binding = variable.scope.getBinding(variable.node.id.name);
-  if (!binding?.constant || binding.path !== variable) return [];
-  const calls: Call[] = [];
-  for (const ref of binding.referencePaths) {
-    const call = callOf(ref);
+  const binding = scope.binding(variable.id);
+  if (!binding || binding.written || binding.declaration !== variable) return [];
+  const calls: CallExpression[] = [];
+  for (const ref of binding.reads) {
+    const call = callOf(ref, scope);
     if (!call) return [];
     calls.push(call);
   }
   return calls;
 }
 
-function imported(path: NodePath<Identifier>) {
-  const binding = path.scope.getBinding(path.node.name);
-  // Babel marks all live imports as non-constant. Reject local writes
-  // explicitly, as for static task imports.
-  if (!binding || binding.constantViolations.length) return false;
-  const decl = binding.path;
-  if (decl.isImportDefaultSpecifier() && decl.parentPath.isImportDeclaration()) {
+function imported(node: Node, scope: SourceAnalysis) {
+  if (node.type !== 'Identifier') return false;
+  const binding = scope.binding(node);
+  if (!binding || binding.written) return false;
+  const decl = binding.declaration;
+  if (decl.type === 'ImportDefaultSpecifier') {
+    const parent = scope.parent(decl);
     return (
-      decl.parentPath.node.source.value === 'deasync' && decl.parentPath.node.importKind !== 'type'
+      parent?.type === 'ImportDeclaration' &&
+      parent.source.value === 'deasync' &&
+      parent.importKind !== 'type'
     );
   }
-  if (
-    !decl.isVariableDeclarator() ||
-    decl.node.id.type !== 'Identifier' ||
-    decl.scope.getBinding('require')
-  )
-    return false;
-  const init = decl.node.init;
+  if (decl.type !== 'VariableDeclarator' || decl.id.type !== 'Identifier') return false;
+  const init = decl.init;
   return (
     init?.type === 'CallExpression' &&
+    !init.optional &&
     init.callee.type === 'Identifier' &&
     init.callee.name === 'require' &&
+    scope.free.has(init.callee) &&
     init.arguments.length === 1 &&
-    init.arguments[0].type === 'StringLiteral' &&
+    init.arguments[0].type === 'Literal' &&
     init.arguments[0].value === 'deasync'
   );
 }
 
-function container(call: Call) {
-  const fn = call.getFunctionParent();
-  if (!fn?.node.async || fn.node.generator || !fn.node.body) return;
-  const body = fn.node.body;
-  // The containing function can also own a default parameter or contain
-  // a class initializer, neither of which admits an await expression.
-  const scope = call.find(
-    (p) =>
-      p.node === body || p.isClassProperty() || p.isClassPrivateProperty() || p.isStaticBlock(),
-  );
-  if (scope?.node !== body) return;
-  if (body.type === 'BlockStatement') return body;
-  if (fn.isArrowFunctionExpression() && body.end === fn.node.end) return body;
+// Stop at the nearest function. A parameter initializer or class field
+// cannot receive an await even when it sits inside an async function.
+function container(call: CallExpression, scope: SourceAnalysis) {
+  let child: Node = call;
+  for (let node = scope.parent(child); node; node = scope.parent(node)) {
+    if (
+      node.type === 'PropertyDefinition' ||
+      node.type === 'AccessorProperty' ||
+      node.type === 'StaticBlock'
+    )
+      return;
+    if (
+      node.type === 'FunctionDeclaration' ||
+      node.type === 'FunctionExpression' ||
+      node.type === 'ArrowFunctionExpression'
+    ) {
+      if (!node.async || node.generator || node.body !== child) return;
+      if (child.type === 'BlockStatement' || child.end === node.end) return child;
+      return;
+    }
+    child = node;
+  }
 }
 
 // Starting a statement with "(" can turn a preceding expression into a
 // call in semicolon-free source. A single-statement branch needs no separator.
-function boundary(call: Call) {
-  const statement = call.findParent((p) => p.isStatement());
-  return statement?.inList &&
-    statement.isExpressionStatement() &&
-    statement.node.start === call.node.start
-    ? ';'
-    : '';
+function boundary(call: CallExpression, scope: SourceAnalysis) {
+  for (let node = scope.parent(call); node?.start === call.start; node = scope.parent(node)) {
+    if (node.type !== 'ExpressionStatement') continue;
+    const parent = scope.parent(node);
+    if (parent?.type === 'BlockStatement' || parent?.type === 'SwitchCase') return ';';
+  }
+  return '';
 }
 
 // Plan edits on the original AST so the same offsets can be used with
 // static resource and task linking. Never insert await in a sync function.
-export function callbackSource(ast: File) {
-  const { default: traverse } = createRequire(import.meta.url)(
-    '@babel/traverse',
-  ) as typeof import('@babel/traverse');
+export function callbackSource(scope: SourceAnalysis) {
   const edits: Edit[] = [];
-  const bindings: string[] = [];
+  const bindings = new Map<string, string>();
   const locals = new Map<Node, string[]>();
   const insert = (pos: number, value: string) => edits.push({ start: pos, end: pos, value });
   let capture = '',
     wait = '';
-  traverse(ast, {
-    CallExpression(path) {
-      const target = path.get('callee');
+  visit(scope.program, {
+    CallExpression(node) {
+      if (node.optional) return;
+      const target = node.callee;
       if (
-        target.isMemberExpression() &&
-        !target.node.computed &&
-        target.node.property.type === 'Identifier' &&
-        target.node.property.name === 'sleep'
+        target.type === 'MemberExpression' &&
+        !target.optional &&
+        !target.computed &&
+        target.property.type === 'Identifier' &&
+        target.property.name === 'sleep'
       ) {
-        const owner = target.get('object');
-        if (!owner.isIdentifier() || !imported(owner) || !container(path)) return;
+        if (!imported(target.object, scope) || !container(node, scope)) return;
         if (!wait) {
-          wait = path.scope.generateUidIdentifier('delay').name;
-          bindings.push('wait as ' + wait);
+          wait = scope.uid('delay');
+          bindings.set('wait', wait);
         }
         edits.push({
-          start: target.node.start!,
-          end: target.node.end!,
-          value: boundary(path) + '(await ' + wait,
+          start: target.start,
+          end: target.end,
+          value: boundary(node, scope) + '(await ' + wait,
         });
-        insert(path.node.end!, ')');
+        insert(node.end, ')');
         return;
       }
-      if (!target.isIdentifier() || !imported(target) || path.node.arguments.length !== 1) return;
-      const calls = uses(path);
-      if (!calls.length || calls.some((c) => !container(c))) return;
+      if (!imported(target, scope) || node.arguments.length !== 1) return;
+      const calls = uses(node, scope);
+      if (!calls.length || calls.some((c) => !container(c, scope))) return;
       if (!capture) {
-        capture = path.scope.generateUidIdentifier('capture').name;
-        bindings.push('capture as ' + capture);
+        capture = scope.uid('capture');
+        bindings.set('capture', capture);
       }
-      edits.push({ start: target.node.start!, end: target.node.end!, value: capture });
+      edits.push({ start: target.start, end: target.end, value: capture });
       for (const call of calls) {
-        const body = container(call)!;
-        const local = call.scope.generateUidIdentifier('completed').name;
+        const body = container(call, scope)!;
+        const local = scope.uid('completed');
         const names = locals.get(body) ?? [];
         names.push(local);
         locals.set(body, names);
-        insert(call.node.start!, boundary(call) + '((' + local + '=');
+        insert(call.start, boundary(call, scope) + '((' + local + '=');
         insert(
-          call.node.end!,
+          call.end,
           '),(' + local + '.pending?await ' + local + '.pending:' + local + ').value)',
         );
       }
@@ -154,10 +160,10 @@ export function callbackSource(ast: File) {
   for (const [body, variables] of locals) {
     const statement = 'let ' + variables.join(',') + ';';
     if (body.type === 'BlockStatement') {
-      insert(body.directives.at(-1)?.end ?? body.start! + 1, '\n' + statement + '\n');
+      insert(prologueEnd(body), '\n' + statement + '\n');
     } else {
-      insert(body.start!, '{' + statement + 'return (');
-      edits.unshift({ start: body.end!, end: body.end!, value: ');}' });
+      insert(body.start, '{' + statement + 'return (');
+      edits.unshift({ start: body.end, end: body.end, value: ');}' });
     }
   }
   return { edits, bindings };

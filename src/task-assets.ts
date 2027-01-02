@@ -1,14 +1,13 @@
 import { readFileSync, realpathSync, statSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { dirname, extname, join, resolve } from 'node:path';
 
-import type { Scope } from '@babel/traverse';
-import type { Node } from '@babel/types';
 import { transform, type PluginBuild } from 'esbuild';
+import type { Node } from 'oxc-parser';
 
 import type { Options } from './core.js';
 import { adapterRequest, workerBaseURL } from './package-assets.js';
 import { getRegistry, getSourceRules } from './registry.js';
+import { visit, type SourceAnalysis } from './source-analysis.js';
 import { taskRules } from './task-source.js';
 
 const wrappers: Record<string, string> = {
@@ -21,44 +20,46 @@ export function mentionsTasks(code: string) {
   return taskRules.some((r) => code.includes(r.name));
 }
 
-function imported(node: Node, scope: Scope) {
+function imported(node: Node, scope: SourceAnalysis) {
+  if (node.type === 'MemberExpression' && (node.computed || node.optional)) return;
   const prop =
-    node.type === 'MemberExpression' && !node.computed && node.property.type === 'Identifier'
+    node.type === 'MemberExpression' && node.property.type === 'Identifier'
       ? node.property.name
       : undefined;
   const ref = node.type === 'MemberExpression' ? node.object : node;
   if (ref.type !== 'Identifier') return;
-  const binding = scope.getBinding(ref.name);
-  if (!binding || binding.constantViolations.length) return;
-  const p = binding.path;
-  if (!p.parentPath?.isImportDeclaration() || p.parentPath.node.importKind === 'type') return;
-  const name = p.parentPath.node.source.value;
-  if (p.isImportDefaultSpecifier() || p.isImportNamespaceSpecifier())
+  const binding = scope.binding(ref);
+  if (!binding || binding.written) return;
+  const spec = binding.declaration;
+  const decl = scope.parent(spec);
+  if (decl?.type !== 'ImportDeclaration' || decl.importKind === 'type') return;
+  const name = decl.source.value;
+  if (spec.type === 'ImportDefaultSpecifier' || spec.type === 'ImportNamespaceSpecifier')
     return { name, method: prop ?? 'default' };
   if (
-    p.isImportSpecifier() &&
-    p.node.importKind !== 'type' &&
+    spec.type === 'ImportSpecifier' &&
+    spec.importKind !== 'type' &&
     !prop &&
-    p.node.imported.type === 'Identifier'
+    spec.imported.type === 'Identifier'
   )
-    return { name, method: p.node.imported.name };
+    return { name, method: spec.imported.name };
 }
 
-function value(node: Node | undefined, scope: Scope) {
+function value(node: Node | undefined, scope: SourceAnalysis) {
   if (node?.type !== 'Identifier') return node;
-  const binding = scope.getBinding(node.name);
-  if (!binding?.constant || !binding.path.isVariableDeclarator()) return;
-  return binding.path.node.init ?? undefined;
+  const binding = scope.binding(node);
+  if (binding && !binding.written && binding.declaration.type === 'VariableDeclarator')
+    return binding.declaration.init ?? undefined;
 }
 
 // Accept only a literal job path at the correct argument of a supported
 // import. Other URLs, arbitrary source strings, aliases and dynamic names
 // must not cause build-host filesystem reads.
 type Job = { id: string; base?: Node };
-function location(node: Node | undefined, scope: Scope): Job | undefined {
+function location(node: Node | undefined, scope: SourceAnalysis): Job | undefined {
   let arg = value(node, scope);
   let base;
-  if (arg?.type === 'CallExpression') {
+  if (arg?.type === 'CallExpression' && !arg.optional) {
     const binding = imported(arg.callee, scope);
     if (
       !binding ||
@@ -71,6 +72,7 @@ function location(node: Node | undefined, scope: Scope): Job | undefined {
   if (
     arg?.type === 'MemberExpression' &&
     !arg.computed &&
+    !arg.optional &&
     arg.property.type === 'Identifier' &&
     ['href', 'pathname'].includes(arg.property.name)
   )
@@ -80,10 +82,11 @@ function location(node: Node | undefined, scope: Scope): Job | undefined {
     if (
       arg.callee.type !== 'Identifier' ||
       arg.callee.name !== 'URL' ||
-      scope.hasBinding('URL', { noGlobals: true }) ||
+      !scope.free.has(arg.callee) ||
       arg.arguments.length !== 2 ||
       meta?.type !== 'MemberExpression' ||
       meta.computed ||
+      meta.optional ||
       meta.object.type !== 'MetaProperty' ||
       meta.object.meta.name !== 'import' ||
       meta.property.type !== 'Identifier' ||
@@ -93,16 +96,22 @@ function location(node: Node | undefined, scope: Scope): Job | undefined {
     base = meta;
     arg = relative;
   }
-  if (arg?.type === 'StringLiteral' && /^\.\/(?:[\w-]+\/)*[\w.-]+\.[cm]?[jt]s$/.test(arg.value))
+  if (
+    arg?.type === 'Literal' &&
+    typeof arg.value === 'string' &&
+    /^\.\/(?:[\w-]+\/)*[\w.-]+\.[cm]?[jt]s$/.test(arg.value)
+  )
     return { id: arg.value, base };
 }
 
-function filename(options: Node | undefined, scope: Scope) {
+function filename(options: Node | undefined, scope: SourceAnalysis) {
   const object = value(options, scope);
   if (object?.type !== 'ObjectExpression') return;
   for (const prop of object.properties) {
     if (
-      prop.type === 'ObjectProperty' &&
+      prop.type === 'Property' &&
+      prop.kind === 'init' &&
+      !prop.method &&
       !prop.computed &&
       prop.key.type === 'Identifier' &&
       prop.key.name === 'filename'
@@ -132,7 +141,7 @@ export async function taskLinks(
   modules: TaskModules,
   options: Options,
   file: string,
-  tree: ReturnType<typeof import('@babel/parser').parse>,
+  scope: SourceAnalysis,
 ) {
   const enabled = getSourceRules(getRegistry(options.registry));
   const allowed = taskRules.filter(
@@ -141,18 +150,15 @@ export async function taskLinks(
       !options.exclude?.includes(r.name) &&
       !Object.hasOwn(options.overrides ?? {}, r.name),
   );
-  const { default: traverse } = createRequire(import.meta.url)(
-    '@babel/traverse',
-  ) as typeof import('@babel/traverse');
   const jobs = new Map<string, Job[]>();
-  const add = (name: string, arg: Node | undefined, scope: Scope) => {
+  const add = (name: string, arg: Node | undefined) => {
     const job = location(arg, scope);
     if (!job) return;
     if (!jobs.has(name)) jobs.set(name, []);
     jobs.get(name)!.push(job);
   };
-  traverse(tree, {
-    NewExpression({ node, scope }) {
+  visit(scope.program, {
+    NewExpression(node) {
       const from = imported(node.callee, scope);
       if (!from) return;
       const { name, method } = from;
@@ -161,26 +167,23 @@ export async function taskLinks(
         ['piscina', 'tinypool', 'thread-stream'].includes(name) &&
         ['default', 'Piscina', 'Tinypool'].includes(method)
       )
-        add(name, filename(args[0], scope), scope);
+        add(name, filename(args[0], scope));
       if (['bthreads', 'jest-worker', 'threads'].includes(name) && method === 'Worker')
-        add(name, args[0], scope);
+        add(name, args[0]);
       if (name === 'poolifier' && ['FixedThreadPool', 'DynamicThreadPool'].includes(method))
-        add(name, args[method === 'FixedThreadPool' ? 1 : 2], scope);
+        add(name, args[method === 'FixedThreadPool' ? 1 : 2]);
     },
-    CallExpression({ node, scope }) {
+    CallExpression(node) {
+      if (node.optional) return;
       const from = imported(node.callee, scope);
       if (from?.name === 'worker-farm' && from.method === 'default')
-        add(
-          from.name,
-          location(node.arguments[0], scope) ? node.arguments[0] : node.arguments[1],
-          scope,
-        );
-      if (from?.name === 'workerpool' && from.method === 'pool')
-        add(from.name, node.arguments[0], scope);
+        add(from.name, location(node.arguments[0], scope) ? node.arguments[0] : node.arguments[1]);
+      if (from?.name === 'workerpool' && from.method === 'pool') add(from.name, node.arguments[0]);
       const obj = node.callee;
       if (
         obj.type === 'MemberExpression' &&
         !obj.computed &&
+        !obj.optional &&
         obj.property.type === 'Identifier' &&
         obj.property.name === 'acquire'
       ) {
@@ -189,7 +192,7 @@ export async function taskLinks(
           ctor?.type === 'NewExpression' &&
           imported(ctor.callee, scope)?.name === 'worker-threads-pool'
         )
-          add('worker-threads-pool', node.arguments[0], scope);
+          add('worker-threads-pool', node.arguments[0]);
       }
     },
   });
@@ -284,8 +287,7 @@ export async function taskLinks(
   // and only after the corresponding file has actually been linked.
   const edits = [];
   for (const [node, job] of bases) {
-    if (watchFiles.has(job))
-      edits.push({ start: node.start!, end: node.end!, value: workerBaseURL });
+    if (watchFiles.has(job)) edits.push({ start: node.start, end: node.end, value: workerBaseURL });
   }
   return { imports, watchFiles: [...watchFiles], edits };
 }
