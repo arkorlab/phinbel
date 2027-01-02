@@ -34,7 +34,7 @@ export function transformFilter(options: Options, registry: ReturnType<typeof ge
   );
 }
 
-export function requestFilter(names: Set<string>, framework: string, native?: boolean) {
+export function requestFilter(names: Set<string>, native?: boolean) {
   // The generated facades import host modules directly. Keep their bindings
   // external even if the public name is excluded or only the bare form is active.
   // test/filters.test.mjs bundles each facade in isolation to check this list.
@@ -62,7 +62,5 @@ export function requestFilter(names: Set<string>, framework: string, native?: bo
   // The only regexp metacharacter in validated package names and overrides
   // is a dot. Use syntax shared by JS, esbuild (Go) and Rolldown (Rust).
   const alternatives = [...ids].map((name) => name.replaceAll('.', '\\.'));
-  // node-resolve asks Rollup about the selected absolute path a second time.
-  if (names.size && framework === 'rollup') alternatives.push(String.raw`([a-zA-Z]:)?[\\/].*`);
   return new RegExp('^(' + alternatives.join('|') + ')$');
 }

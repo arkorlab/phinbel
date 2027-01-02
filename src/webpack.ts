@@ -7,35 +7,52 @@ import { createResolver, type Options } from './core.js';
 import { requestNames, transformFilter } from './filters.js';
 import { getRegistry } from './registry.js';
 import { workerExternal } from './runtime-bindings.js';
-import { workerTarget, type WorkerTarget } from './wrangler.js';
+import { workerTarget } from './wrangler.js';
+
+type Resolve = ReturnType<typeof createResolver>['resolve'];
 
 export function compilerRuntime(
   options: Options,
   compiler: { context: string; options: { resolve: { conditionNames?: readonly string[] } } },
-) {
-  const target =
-    options.nodeCompat === undefined && compiler.options.resolve.conditionNames?.includes('workerd')
-      ? workerTarget(compiler.context)
-      : undefined;
-  // workerExternal binds native adapters via process.getBuiltinModule.
-  // A v1 Worker has node: imports but lacks both global Buffer and process.
-  return { target, allowNative: target ? target.globalBuffer === true : undefined };
-}
-
-export function sourceLoader(
-  options: Options,
   registry: ReturnType<typeof getRegistry>,
-  target?: WorkerTarget,
 ) {
+  const infer =
+    options.nodeCompat === undefined &&
+    compiler.options.resolve.conditionNames?.includes('workerd');
+  // Both the resolver and the source loader need the same Worker settings.
+  // Avoid reading project metadata until one of them actually matches.
+  let runtime: ReturnType<typeof initialize> | undefined;
+  function initialize() {
+    const target = infer ? workerTarget(compiler.context) : undefined;
+    // A v1 Worker has node: imports but lacks both global Buffer and process.
+    return { target, allowNative: target ? target.globalBuffer === true : undefined };
+  }
+  const settings = () => (runtime ??= initialize());
+  let resolver: ReturnType<typeof createResolver> | undefined;
+  const resolve: Resolve = (...args) =>
+    (resolver ??= createResolver(options, settings())).resolve(...args);
   const test = transformFilter(options, registry);
-  if (!test) return;
   return {
-    test,
-    resourceQuery: /^$/,
-    resourceFragment: /^$/,
-    enforce: 'pre' as const,
-    loader: fileURLToPath(new URL('./source-loader.cjs', import.meta.url)),
-    options: target ? { ...options, nodeCompat: target.globalBuffer } : options,
+    resolve,
+    settings,
+    get allowNative() {
+      return options.nodeCompat ?? settings().allowNative;
+    },
+    loader: test && {
+      test,
+      resourceQuery: /^$/,
+      resourceFragment: /^$/,
+      enforce: 'pre' as const,
+      loader: fileURLToPath(new URL('./source-loader.cjs', import.meta.url)),
+      options: infer
+        ? {
+            ...options,
+            get nodeCompat() {
+              return settings().target?.globalBuffer;
+            },
+          }
+        : options,
+    },
   };
 }
 
@@ -68,17 +85,17 @@ export function webpackHooks(
   skipLayer?: (layer: string | null | undefined) => boolean,
 ) {
   const name = 'phinbel';
-  let resolver: ReturnType<typeof createResolver>;
   // Probe with the host's resolver, then change the request *before* module
   // rules run. The replacement may require a different parser or loader.
   async function redirect(
+    resolve: Resolve,
     data: ModuleRequest,
     host: HostResolver,
     dependencies: enhancedResolve.ResolveContext,
   ) {
     const { request, contextInfo, context } = data;
     const importer = contextInfo.issuer;
-    if (!importer || !resolver.has(request)) return;
+    if (!importer) return;
     const original = await new Promise<string | null | false>((done) => {
       host.resolve(contextInfo, context, request, dependencies, (error, result, resource) => {
         // The serialized result escapes literal hashes. Only the resource path
@@ -98,7 +115,7 @@ export function webpackHooks(
         : data.dependencyType === 'esm'
           ? 'import'
           : undefined;
-    const target = resolver.resolve(request, importer, original, kind, dependencies);
+    const target = resolve(request, importer, original, kind, dependencies);
     if (!target) return;
     // webpack's unsafe module cache can bypass the replacement lookup even
     // when an export condition changes in the watched package manifest.
@@ -111,18 +128,10 @@ export function webpackHooks(
     name,
     webpack(compiler) {
       const registry = getRegistry(options.registry);
-      if (!requestNames(options, registry).size) return;
-      const runtime = compilerRuntime(options, compiler);
-      resolver = createResolver(options, runtime);
-      if ((options.nodeCompat ?? runtime.allowNative) !== false && options.mode !== 'audit') {
-        const existing = compiler.options.externals ?? [];
-        compiler.options.externals = [
-          ...(Array.isArray(existing) ? existing : [existing]),
-          async ({ request, contextInfo }: ModuleRequest) =>
-            workerExternal(request, contextInfo?.issuer),
-        ];
-      }
-      const loader = sourceLoader(options, registry, runtime.target);
+      const names = requestNames(options, registry);
+      if (!names.size) return;
+      const runtime = compilerRuntime(options, compiler, registry);
+      const { loader } = runtime;
       if (loader)
         compiler.options.module.rules.unshift({
           ...loader,
@@ -131,13 +140,17 @@ export function webpackHooks(
         });
       compiler.hooks.normalModuleFactory.tap(name, (factory) => {
         factory.hooks.resolve.tapAsync(name, (data, done) => {
-          if (!resolver.has(data.request) || skipLayer?.(data.contextInfo.issuerLayer))
-            return done();
+          // Project externals have already run. Handle the native facades
+          // here without a second asynchronous hook on every request.
+          const binding = workerExternal(data.request, data.contextInfo.issuer);
+          if (binding && options.mode !== 'audit' && runtime.allowNative !== false)
+            return done(null, new compiler.webpack.ExternalModule(binding, 'var', data.request));
+          if (!names.has(data.request) || skipLayer?.(data.contextInfo.issuerLayer)) return done();
           const host = factory.getResolver('normal', {
             ...data.resolveOptions,
             dependencyType: data.dependencyType,
           });
-          redirect(data, host, {
+          redirect(runtime.resolve, data, host, {
             fileDependencies: data.fileDependencies,
             missingDependencies: data.missingDependencies,
             contextDependencies: data.contextDependencies,

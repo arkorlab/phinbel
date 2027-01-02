@@ -18,5 +18,5 @@ export function nativeBinding(source: string, importer: string) {
 // for these internal dependencies only, after project externals.
 export function workerExternal(request?: string, issuer?: string) {
   if (request && issuer && nativeBinding(request, issuer))
-    return 'var globalThis.process.getBuiltinModule(' + JSON.stringify(request) + ')';
+    return 'globalThis.process.getBuiltinModule(' + JSON.stringify(request) + ')';
 }
