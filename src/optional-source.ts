@@ -1,4 +1,6 @@
-import { createRequire } from 'node:module';
+import type { CallExpression, ImportExpression, Node } from 'oxc-parser';
+
+import { freeReads, parseSource, visit } from './source-analysis.js';
 
 // These packages statically name optional peers, drivers or plugins in
 // feature-specific branches. Retain installed dependencies, including aliases,
@@ -79,50 +81,42 @@ export const optionalRules = entries.map(([name, versions, entry, peers]) => ({
   reason: 'Keep unused optional dependencies out of Worker builds when absent.',
 }));
 
-const require = createRequire(import.meta.url);
 const mark = '/* phinbel: optional dependency */';
 
 export function optionalSource(code: string, peers: readonly string[]) {
   if (code.includes(mark)) return code;
-  const { parse } = require('@babel/parser') as typeof import('@babel/parser');
-  const { default: traverse } = require('@babel/traverse') as typeof import('@babel/traverse');
-  let tree;
-  try {
-    tree = parse(code, {
-      sourceType: 'unambiguous',
-      allowReturnOutsideFunction: true,
-      createImportExpressions: false,
-    });
-  } catch {
-    return code;
-  }
+  const program = parseSource(code);
+  if (!program) return code;
   const edits: { start: number; end: number; value: string }[] = [];
-  traverse(tree, {
-    CallExpression(path) {
-      const { callee, arguments: args, start, end } = path.node;
-      if (
-        start == null ||
-        end == null ||
-        args.length !== 1 ||
-        args[0].type !== 'StringLiteral' ||
-        !peers.includes(args[0].value)
-      )
-        return;
-      const dynamic = callee.type === 'Import';
-      if (
-        !dynamic &&
-        (callee.type !== 'Identifier' ||
-          callee.name !== 'require' ||
-          path.scope.hasBinding('require', { noGlobals: true }))
-      )
-        return;
-      const request = code.slice(start, end);
-      // esbuild and other bundlers recognize guarded requests. Do not
-      // suppress an error thrown by a peer that actually was installed.
-      const value = dynamic
+  let free: Set<object> | undefined;
+  function matches(node: Node) {
+    return node.type === 'Literal' && typeof node.value === 'string' && peers.includes(node.value);
+  }
+  function guard({ start, end, type }: CallExpression | ImportExpression) {
+    const request = code.slice(start, end);
+    // esbuild and other bundlers recognize guarded requests. Do not
+    // suppress an error thrown by a peer that actually was installed.
+    const value =
+      type === 'ImportExpression'
         ? '(' + mark + request + '.catch(error=>{throw error}))'
         : '(()=>{' + mark + 'try{return ' + request + '}catch(error){throw error}})()';
-      edits.push({ start, end, value });
+    edits.push({ start, end, value });
+  }
+  visit(program, {
+    ImportExpression(node) {
+      if (!node.phase && !node.options && matches(node.source)) guard(node);
+    },
+    CallExpression(node) {
+      const { callee, arguments: args } = node;
+      if (
+        !node.optional &&
+        callee.type === 'Identifier' &&
+        callee.name === 'require' &&
+        args.length === 1 &&
+        matches(args[0]) &&
+        (free ??= freeReads(program)).has(callee)
+      )
+        guard(node);
     },
   });
   for (const { start, end, value } of edits.toReversed())

@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
-import { createRequire } from 'node:module';
 import { gunzipSync } from 'node:zlib';
 
 import type { PluginBuild } from 'esbuild';
+
+import { parseSource } from './source-analysis.js';
 
 // A data URL keeps the source transform independent of the output directory.
 // Only handle the tagged assets we emit. Neither part reads a path from source.
@@ -66,11 +67,11 @@ export function viz(code: string) {
   const i = code.indexOf(start),
     j = code.indexOf(end, i);
   if (i < 0 || j < 0 || !code.includes(create)) return code;
-  const { parseExpression } = createRequire(import.meta.url)(
-    '@babel/parser',
-  ) as typeof import('@babel/parser');
-  const node = parseExpression(code.slice(i + start.length, j));
-  if (node.type !== 'StringLiteral') return code;
+  const program = parseSource('(' + code.slice(i + start.length, j) + ')');
+  const statement = program?.body[0];
+  if (program?.body.length !== 1 || statement?.type !== 'ExpressionStatement') return code;
+  const node = statement.expression;
+  if (node.type !== 'Literal' || typeof node.value !== 'string') return code;
   const data = Buffer.alloc(node.value.length);
   for (let n = 0; n < data.length; n++) {
     const value = node.value.charCodeAt(n);
