@@ -290,7 +290,10 @@ async function exercise(name, version, entry, api) {
         );
       const bytes = await callback(api.unxz, await callback(api.xz, 'abc'));
       equal(new TextDecoder().decode(bytes), 'abc');
-      if (api.xzAsync) {
+      if (/^[01]\./.test(version)) {
+        equal('xzAsync' in api, false);
+        equal('unxzAsync' in api, false);
+      } else {
         const compressed = await api.xzAsync('abc', { check: 4 });
         equal(compressed[7], 4);
         equal(new TextDecoder().decode(await api.unxzAsync(compressed)), 'abc');

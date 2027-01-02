@@ -2,7 +2,13 @@ import type { UnpluginOptions } from 'unplugin';
 
 import { loadOptions, type PluginOptions } from './config.js';
 import { createResolver } from './core.js';
-import { requestFilter, requestNames, transformFilter, xzAlias } from './filters.js';
+import {
+  matchesPattern,
+  requestFilter,
+  requestNames,
+  transformFilter,
+  xzAlias,
+} from './filters.js';
 import { getRegistry } from './registry.js';
 import { rollupExports } from './rollup-exports.js';
 import { runtimeSources } from './rules.js';
@@ -52,7 +58,7 @@ function cloudflareEnvironment(resolve: ViteResolve) {
 
 function provides(resolve: ViteResolve, id: string) {
   return !!resolve.builtins?.some((name) =>
-    typeof name === 'string' ? name === id : name.test(id),
+    typeof name === 'string' ? name === id : matchesPattern(name, id),
   );
 }
 
@@ -245,7 +251,7 @@ export function rollupHooks(framework: string, inline: PluginOptions = {}) {
           vite?.alias?.some(({ find }) =>
             typeof find === 'string'
               ? source === find || source.startsWith(find + '/')
-              : find.test(source),
+              : matchesPattern(find, source),
           )
         )
           return;

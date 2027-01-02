@@ -441,6 +441,9 @@ test('permissive Base64 adapters discard non-ASCII units after version-specific 
 
 test('base64url pads in bytes at the original string length', () => {
   const original = require('base64url');
+  // The published pad-string helper writes UTF-8 into a buffer, then
+  // overwrites bytes starting at input.length, even inside a character.
+  assert.equal(original.toBase64('漢'), '\ufffd===');
   for (const version of ['2.0.0', '3.0.0', '3.0.1']) {
     const url = adapter('base64url', version);
     for (const value of ['æ', '漢', '🍵!', 'a-漢b', '\ud800abcx', 'Zg', '-_8', Buffer.from('漢')]) {
@@ -449,6 +452,14 @@ test('base64url pads in bytes at the original string length', () => {
       const encoded = original.toBase64(value).replace(/[^\x00-\x7f]/g, '');
       assert.deepEqual(url.toBuffer(value), Buffer.from(encoded, 'base64'));
     }
+  }
+});
+
+test('base64-url 2.x defaults falsy decoding encodings to UTF-8', () => {
+  for (const version of ['2.0.0', '2.3.3']) {
+    const url = adapter('base64-url', version);
+    for (const encoding of [undefined, '', null]) assert.equal(url.decode('4piV', encoding), '☕');
+    assert.throws(() => url.decode('4piV', 'invalid'), TypeError);
   }
 });
 

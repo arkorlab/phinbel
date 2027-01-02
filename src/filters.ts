@@ -5,6 +5,12 @@ import { activeSourceFilter } from './source-rules.js';
 
 const defaultNames = new Set(defaultRegistry.rules.map((rule) => rule.name));
 
+// Global and sticky expressions keep a cursor. Probe a copy so the result
+// is independent of earlier imports and the host retains its own lastIndex.
+export function matchesPattern(pattern: RegExp, value: string) {
+  return (pattern.global || pattern.sticky ? new RegExp(pattern) : pattern).test(value);
+}
+
 // A host alias can deliberately point to a hoisted copy of XZ, or even to
 // a file that doesn't exist yet. Neither case is an absent package wrapper.
 export function xzAlias(options: Options, source: string, aliases: unknown) {
@@ -12,7 +18,9 @@ export function xzAlias(options: Options, source: string, aliases: unknown) {
   if (Array.isArray(aliases)) {
     return aliases.some(
       ({ name, find }) =>
-        name === source || find === source || (find instanceof RegExp && find.test(source)),
+        name === source ||
+        find === source ||
+        (find instanceof RegExp && matchesPattern(find, source)),
     );
   }
   return Object.hasOwn(aliases, source) || Object.hasOwn(aliases, source + '$');

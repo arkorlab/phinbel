@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { globSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -37,6 +38,21 @@ async function split(root, contents, options = {}) {
   assert.ok(result.outputFiles.length > 1);
   return request(result.outputFiles, options.nodeCompat ? ['nodejs_compat'] : []);
 }
+
+test('every generated split module exposes the same values as its CommonJS adapter', async () => {
+  const adapters = new URL('../dist/adapters/', import.meta.url);
+  const files = globSync('**/*.cjs.mjs', { cwd: adapters });
+  assert.ok(files.includes('crc-stream.cjs.mjs'));
+  for (const file of files) {
+    const { default: api } = await import(new URL(file.slice(0, -4), adapters));
+    const esm = await import(new URL(file, adapters));
+    assert.equal(esm.default, api, file);
+    assert.deepEqual(Object.keys(esm).sort(), Object.keys({ ...api, default: api }).sort(), file);
+    for (const key of Object.keys(api)) {
+      if (key !== 'default') assert.equal(esm[key], api[key], file + ' ' + key);
+    }
+  }
+});
 
 test('split imports of an absent historical XZ wrapper retain both API shapes', async (t) => {
   const root = await mkdtemp(join(import.meta.dirname, 'split-'));

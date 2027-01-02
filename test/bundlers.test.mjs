@@ -898,6 +898,25 @@ test('an explicit alias to a hoisted XZ entry wins over missing wrapper recovery
   }
 });
 
+test('repeated Worker probes leave stateful Vite aliases to the host', async () => {
+  const { resolveId } = vitePlugin({ nodeCompat: false });
+  for (const [source, find] of [
+    ['node-liblzma', /^node-liblzma$/g],
+    ['node:buffer', /^node:buffer$/y],
+  ]) {
+    const alias = [{ find, replacement: './shim.js' }];
+    const host = {
+      environment: { config: { resolve: { alias } } },
+      resolve: () => assert.fail('Phinbel must not probe an explicit alias'),
+    };
+    for (const index of [0, 3, 0]) {
+      find.lastIndex = index;
+      assert.equal(await resolveId.handler.call(host, source, import.meta.filename, {}), undefined);
+      assert.equal(find.lastIndex, index);
+    }
+  }
+});
+
 test('bundlers replace transitive CommonJS dependencies and preserve other imports', async (t) => {
   const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
   t.after(() => rm(root, { recursive: true, force: true }));

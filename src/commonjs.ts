@@ -53,6 +53,8 @@ export function commonJSNames(source: string, version: string, entry: string) {
       }
       break;
     case 'node-liblzma':
+      // The 0.x and 1.x wrappers use callbacks. The Promise helpers
+      // xzAsync and unxzAsync belong to the ESM entries starting in 2.x.
       if (
         (version.startsWith('0.') && entry === 'lib/XzStream.js') ||
         (version.startsWith('1.') && entry === 'lib/lzma.js')

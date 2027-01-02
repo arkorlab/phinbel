@@ -23,6 +23,9 @@ for (const path of adapters) {
   const names = Object.keys(require(file))
     .filter((key) => key !== 'default')
     .sort();
-  const exports = ['default', ...names].join(', ');
-  await writeFile(file + '.mjs', 'export { ' + exports + " } from './" + basename(file) + "';\n");
+  // Node's static CommonJS analysis cannot discover properties assigned
+  // by factories or Object.assign. Read them from the actual default.
+  const lines = ["import api from './" + basename(file) + "';", 'export default api;'];
+  if (names.length) lines.push('export const { ' + names.join(', ') + ' } = api;');
+  await writeFile(file + '.mjs', lines.join('\n') + '\n');
 }
