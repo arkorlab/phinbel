@@ -12,7 +12,7 @@ import { nodeResolve } from '@rollup/plugin-node-resolve';
 import { createRsbuild } from '@rsbuild/core';
 import { rspack } from '@rspack/core';
 import { build as esbuild, context as esbuildContext } from 'esbuild';
-import phinbel from 'phinbel';
+import phinbel, { rules as phinbelRules } from 'phinbel';
 import esbuildPlugin from 'phinbel/esbuild';
 import rolldownPlugin from 'phinbel/rolldown';
 import rollupPlugin from 'phinbel/rollup';
@@ -214,10 +214,11 @@ const builds = {
     });
     return result.output[0].code;
   },
-  async rollup(entry, options) {
+  async rollup(entry, options, onwarn) {
     return generate(
       await rollup({
         input: entry,
+        onwarn,
         plugins: [
           rollupPlugin(options),
           nodeResolve({ exportConditions: ['workerd'] }),
@@ -401,6 +402,83 @@ test('native Worker bundles retain host modules and supply missing Node APIs', a
         ]),
       });
     });
+  }
+});
+
+test('sse4_crc32 binds node:stream in a Worker even when it is external', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const input = join(root, 'worker.mjs');
+  await writeFile(
+    input,
+    `
+    import crc from 'sse4_crc32'
+    export default { async fetch() {
+      const sink = crc.fromStream({ pipe: out => out }, crc.calculate('123'))
+      const done = new Promise((resolve, reject) => sink.once('finish', resolve).once('error', reject))
+      sink.write('456')
+      sink.end('789')
+      await done
+      return Response.json([crc.calculate('123456789'), sink.crc])
+    } }
+  `,
+  );
+  // A reduced registry must work without the native zlib rule also importing streams.
+  const options = {
+    nodeCompat: true,
+    mode: 'strict',
+    registry: { rules: phinbelRules.filter(({ name }) => name === 'sse4_crc32') },
+  };
+  for (const external of [[], ['node:stream']]) {
+    for (const host of ['esbuild', 'rolldown', 'vite']) {
+      await t.test(host + (external.length ? ' external' : ' default'), async () => {
+        let code;
+        if (host === 'esbuild') {
+          const result = await esbuild({
+            entryPoints: [input],
+            platform: 'browser',
+            format: 'esm',
+            bundle: true,
+            write: false,
+            plugins: [esbuildPlugin(options)],
+            external,
+          });
+          code = result.outputFiles[0].text;
+        } else if (host === 'rolldown') {
+          const bundle = await rolldown({
+            input,
+            platform: 'browser',
+            external,
+            plugins: [rolldownPlugin(options)],
+          });
+          try {
+            code = (await bundle.generate({ format: 'esm' })).output[0].code;
+          } finally {
+            await bundle.close();
+          }
+        } else {
+          const result = await vite({
+            root,
+            configFile: false,
+            logLevel: 'error',
+            plugins: [vitePlugin(options)],
+            ssr: { target: 'webworker', noExternal: true },
+            build: { ssr: input, write: false, minify: false, rolldownOptions: { external } },
+          });
+          code = result.output[0].code;
+        }
+        assert.doesNotMatch(code, /require\(["']node:stream["']\)/);
+        const expected = {
+          status: 200,
+          body: JSON.stringify([0xe3069283, 0xe3069283]),
+        };
+        assert.deepEqual(await request(code), expected);
+        // v1 has node:stream but no process.getBuiltinModule to patch a
+        // leftover require at run time.
+        if (external.length)
+          assert.deepEqual(await request(code, ['nodejs_compat', 'no_nodejs_compat_v2']), expected);
+      });
+    }
   }
 });
 
@@ -701,6 +779,125 @@ test('bundlers recover the import-only XZ root from a nested require', async (t)
   }
 });
 
+test('bundlers restore absent XZ wrappers for ESM and nested require on plain Workers', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const name = 'node-liblzma';
+  await install(root, name, { version: '1.1.5', main: './lib/lzma.js' }, {});
+  const legacy = await install(
+    root,
+    'consumer',
+    { main: 'index.cjs' },
+    {
+      'index.cjs': "module.exports = require('node-liblzma')",
+    },
+  );
+  await install(legacy, name, { version: '0.4.5-1', main: './lib/XzStream.js' }, {});
+  const entry = join(root, 'main.mjs');
+  await writeFile(
+    entry,
+    `
+    import {xzSync, unxzSync} from 'node-liblzma'
+    import old from 'consumer'
+    globalThis.result = () => [
+      old.unxzSync(xzSync('☕')).toString(),
+      unxzSync(old.xzSync('classic')).toString()
+    ]
+  `,
+  );
+  for (const [host, build] of Object.entries(builds)) {
+    await t.test(host, async () => {
+      const found = [];
+      const code = await build(entry, {
+        nodeCompat: false,
+        mode: 'strict',
+        onFinding: (f) => found.push(f),
+      });
+      assert.deepEqual(
+        found
+          .filter((f) => f.source === name && f.action === 'replace')
+          .map((f) => f.version)
+          .sort(),
+        ['0.4.5-1', '1.1.5'],
+      );
+      assert.deepEqual(
+        await request(
+          code + '\nexport default { fetch() { return Response.json(globalThis.result()) } }',
+          [],
+        ),
+        { status: 200, body: '["☕","classic"]' },
+      );
+    });
+  }
+});
+
+test('an explicit alias to a hoisted XZ entry wins over missing wrapper recovery', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const app = join(root, 'app');
+  const name = 'node-liblzma';
+  const main = './lib/lzma.js';
+  const parent = await install(root, name, { version: '0.0.0-test', main, type: 'module' }, {});
+  await mkdir(join(parent, 'lib'));
+  await writeFile(join(parent, main), 'export const marker = "explicit-parent"');
+  const local = await install(app, name, { version: '1.1.4', main }, {});
+  const entry = join(app, 'main.mjs');
+  await writeFile(entry, "import * as api from 'node-liblzma'; globalThis.result = api.marker");
+  const alias = { [name]: join(parent, main) };
+  const options = { nodeCompat: false, mode: 'strict' };
+  const plugin = { name: 'app-alias', resolveId: (id) => alias[id] };
+  const cases = {
+    esbuild: async () =>
+      (
+        await esbuild({
+          entryPoints: [entry],
+          bundle: true,
+          write: false,
+          alias,
+          plugins: [esbuildPlugin(options)],
+        })
+      ).outputFiles[0].text,
+    rollup: async () =>
+      generate(
+        await rollup({ input: entry, plugins: [rollupPlugin(options), plugin, nodeResolve()] }),
+      ),
+    rolldown: async () =>
+      generate(
+        await rolldown({ input: entry, resolve: { alias }, plugins: [rolldownPlugin(options)] }),
+      ),
+    vite: async () =>
+      (
+        await vite({
+          root: app,
+          configFile: false,
+          logLevel: 'error',
+          resolve: { alias },
+          ssr: { target: 'webworker', noExternal: true },
+          build: { ssr: entry, write: false, rolldownOptions: { output: { format: 'iife' } } },
+          plugins: [vitePlugin({ ...options, environments: ['ssr'] })],
+        })
+      ).output[0].code,
+    webpack: () => builds.webpack(entry, options, { alias }),
+    rspack: () => builds.rspack(entry, options, { alias }),
+  };
+  for (const [host, build] of Object.entries(cases)) {
+    const context = {};
+    runInNewContext(await build(), context);
+    assert.equal(context.result, 'explicit-parent', host);
+  }
+  // Without an alias, the missing wrapper and its manifest must be watched.
+  const bundle = await rollup({
+    input: entry,
+    plugins: [rollupPlugin(options), nodeResolve(), commonjs()],
+  });
+  try {
+    assert.ok(bundle.watchFiles.includes(join(local, main)));
+    assert.ok(bundle.watchFiles.includes(join(local, 'package.json')));
+  } finally {
+    await bundle.close();
+  }
+});
+
 test('bundlers replace transitive CommonJS dependencies and preserve other imports', async (t) => {
   const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -816,6 +1013,66 @@ test('webpack and Rspack defer Worker metadata until a matching loader or import
     );
   }
   assert.ok(loads.length > 0);
+});
+
+test('only the verified SFTP root bridges the module.exports export for require', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const name = 'ssh2-sftp-client';
+  const dir = join(root, 'node_modules', name);
+  const entry = join(root, 'entry.mjs');
+  await mkdir(join(dir, 'src'), { recursive: true });
+  const source = `
+    class SftpClient { version = 'fixture' }
+    export default SftpClient;
+    export { SftpClient as 'module.exports' };
+  `;
+  await writeFile(join(dir, 'src/index.js'), source);
+  await writeFile(join(dir, 'src/other.js'), source);
+  await writeFile(
+    join(root, 'consumer.cjs'),
+    `
+    const Required = require('ssh2-sftp-client')
+    module.exports = [Required, require('ssh2-sftp-client/src/other.js')]
+  `,
+  );
+  await writeFile(
+    entry,
+    `
+    import Client from 'ssh2-sftp-client'
+    import pair from './consumer.cjs'
+    const [Required, other] = pair
+    globalThis.result = [typeof Required, Required === Client, typeof other].join(',')
+  `,
+  );
+  for (const nameOfHost of ['esbuild', 'rspack', 'rsbuild']) {
+    await t.test(nameOfHost, async () => {
+      for (const [version, options, expected] of [
+        ['13.0.1', {}, 'function,true,object'],
+        ['13.0.1', { mode: 'audit' }, 'object,false,object'],
+        ['13.0.1', { exclude: [name] }, 'object,false,object'],
+        ['13.0.2', {}, 'object,false,object'],
+      ]) {
+        await writeFile(
+          join(dir, 'package.json'),
+          JSON.stringify({
+            name,
+            version,
+            main: 'src/index.js',
+            type: 'module',
+          }),
+        );
+        const code = await builds[nameOfHost](entry, { nodeCompat: true, ...options });
+        const context = {};
+        runInNewContext(code, context);
+        assert.equal(
+          context.result,
+          expected,
+          nameOfHost + ' ' + version + JSON.stringify(options),
+        );
+      }
+    });
+  }
 });
 
 test('webpack and Rspack preserve both module formats of the same installed version', async (t) => {
@@ -1588,6 +1845,59 @@ test('Rollup respects aliases and externals applied to the file selected by node
   }
 });
 
+test('Worker bundlers recover the invalid Nano ID 3.1.14 export map', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const input = join(root, 'worker.mjs');
+  await install(
+    root,
+    'nanoid',
+    {
+      name: 'nanoid',
+      version: '3.1.14',
+      type: 'module',
+      main: 'index.cjs',
+      module: 'index.js',
+      browser: { './index.js': './index.browser.js' },
+      exports: {
+        '.': {
+          browser: './index.browser.js',
+          require: './index.cjs',
+          import: './index.js',
+          types: 'index.d.ts',
+        },
+        'index.d.ts': 'index.d.ts',
+      },
+    },
+    {
+      'index.js': "throw new Error('Node entry')",
+      'index.cjs': "throw new Error('CommonJS entry')",
+      'index.browser.js': "throw new Error('old browser entry')",
+    },
+  );
+  await writeFile(join(root, 'consumer.cjs'), "module.exports = require('nanoid').nanoid");
+  await writeFile(
+    input,
+    `
+    import { nanoid } from 'nanoid'
+    import required from './consumer.cjs'
+    globalThis.result = [nanoid(9).length, required(5).length].join(',')
+  `,
+  );
+  for (const host of Object.keys(builds)) {
+    await t.test(host, async () => {
+      const code = await builds[host](
+        input,
+        { nodeCompat: false, mode: 'strict' },
+        host === 'rollup' ? (warning) => assert.fail(warning.message) : undefined,
+      );
+      const sandbox = { crypto };
+      runInNewContext(code, sandbox);
+      assert.equal(sandbox.result, '9,5');
+    });
+  }
+});
+
 test('workerd-only hosts recover the browser export of crypto-random-string 5', async (t) => {
   const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -1837,7 +2147,14 @@ test('v1 Worker builds avoid native bindings that cannot be loaded by the output
     entry,
     `import {Buffer} from 'node:buffer'
      import {gzipSync,gunzipSync} from 'node:zlib'
-     globalThis.run=()=>Buffer.from(gunzipSync(gzipSync('ok'))).toString('hex')`,
+     import crc from 'sse4_crc32'
+     globalThis.run=async ()=>{
+       const sink=crc.fromStream({pipe: out=>out}, crc.calculate('123'))
+       const done=new Promise((resolve,reject)=>sink.once('finish',resolve).once('error',reject))
+       sink.end('456789')
+       await done
+       return [Buffer.from(gunzipSync(gzipSync('ok'))).toString('hex'),sink.crc]
+     }`,
   );
   // esbuild and Vite use IIFE output here. The webpack family loads native
   // modules via process.getBuiltinModule, which a v1 Worker lacks.
@@ -1854,9 +2171,53 @@ test('v1 Worker builds avoid native bindings that cannot be loaded by the output
         assert.ok(hit, name + ' ' + source);
         assert.doesNotMatch(basename(hit.replacement), /^native/, name + ' ' + source);
       }
-      const worker = output + '\nexport default {fetch(){return new Response(globalThis.run())}}';
-      assert.deepEqual(await request(worker, flags), { status: 200, body: '6f6b' }, name);
+      const worker =
+        output + '\nexport default {async fetch(){return Response.json(await globalThis.run())}}';
+      assert.deepEqual(
+        await request(worker, flags),
+        { status: 200, body: JSON.stringify(['6f6b', 0xe3069283]) },
+        name,
+      );
     }
+  }
+});
+
+test('a known IIFE cannot import node:stream even with explicit Node compatibility', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const entry = join(root, 'worker.mjs');
+  await writeFile(
+    entry,
+    "import crc from 'sse4_crc32';globalThis.sum = crc.calculate('123456789')",
+  );
+  for (const name of ['esbuild', 'vite']) {
+    const output = await builds[name](entry, { nodeCompat: true, mode: 'strict' });
+    const worker = output + '\nexport default {fetch(){return Response.json(globalThis.sum)}}';
+    assert.deepEqual(await request(worker), { status: 200, body: String(0xe3069283) }, name);
+  }
+});
+
+test('explicit Node compatibility does not give v1 Workers process.getBuiltinModule', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'bundlers-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const flags = ['nodejs_compat', 'no_nodejs_compat_v2'];
+  await writeFile(
+    join(root, 'wrangler.json'),
+    JSON.stringify({ compatibility_date: '2025-10-01', compatibility_flags: flags }),
+  );
+  const entry = join(root, 'worker.mjs');
+  await writeFile(
+    entry,
+    `import crc from 'sse4_crc32'
+     import {Buffer} from 'node:buffer'
+     globalThis.run = () => crc.calculate(Buffer.from('123456789'))`,
+  );
+  for (const name of ['webpack', 'rspack', 'rsbuild']) {
+    await t.test(name, async () => {
+      const output = await builds[name](entry, { nodeCompat: true, mode: 'strict' });
+      const worker = output + '\nexport default {fetch(){return Response.json(globalThis.run())}}';
+      assert.deepEqual(await request(worker, flags), { status: 200, body: '3808858755' });
+    });
   }
 });
 

@@ -8,7 +8,7 @@ import { build, formatMessagesSync, type Message, type Metafile, type Plugin } f
 
 import { loadOptions } from './config.js';
 import type { Finding } from './core.js';
-import { browserProbe } from './esbuild-browser.js';
+import { browserProbe, moduleExportsNamespace } from './esbuild-browser.js';
 import { defaultRegistry, defineRegistry } from './registry.js';
 import { workerURLs } from './worker-urls.js';
 import { filesystem, workerTarget } from './wrangler.js';
@@ -111,7 +111,11 @@ function recordImports(graph: Graph): Plugin {
         // Skip nested resolver probes from this plugin, Phinbel and workerBuiltins.
         if (pluginData !== undefined) return;
         const result = await ctx.resolve(path, { ...context, pluginData: probe });
-        if (result.namespace === 'file' && !result.external && result.path) {
+        if (
+          (result.namespace === 'file' || result.namespace === moduleExportsNamespace) &&
+          !result.external &&
+          result.path
+        ) {
           const children = graph.get(context.importer) ?? [];
           children.push(result.path);
           graph.set(context.importer, children);
@@ -137,11 +141,18 @@ function shortestPaths(root: string, graph: Graph): Parents {
 function bundleParents(meta: Metafile, entry: string): Parents {
   const entryPoint = Object.values(meta.outputs).find((output) => output.entryPoint)?.entryPoint;
   const graph: Graph = new Map();
-  for (const [path, info] of Object.entries(meta.inputs))
+  // The CommonJS proxy has the same absolute path as its ESM entry. Keep
+  // the original file just once in both successful and retried traces.
+  const proxy = moduleExportsNamespace + ':';
+  for (const [path, info] of Object.entries(meta.inputs)) {
+    if (path.startsWith(proxy)) continue;
     graph.set(
       resolve(path),
-      info.imports.filter((edge) => !edge.external).map((edge) => resolve(edge.path)),
+      info.imports
+        .filter((edge) => !edge.external)
+        .map(({ path }) => resolve(path.startsWith(proxy) ? path.slice(proxy.length) : path)),
     );
+  }
   return shortestPaths(resolve(entryPoint ?? entry), graph);
 }
 

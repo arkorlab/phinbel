@@ -5,6 +5,19 @@ import { activeSourceFilter } from './source-rules.js';
 
 const defaultNames = new Set(defaultRegistry.rules.map((rule) => rule.name));
 
+// A host alias can deliberately point to a hoisted copy of XZ, or even to
+// a file that doesn't exist yet. Neither case is an absent package wrapper.
+export function xzAlias(options: Options, source: string, aliases: unknown) {
+  if (source !== 'node-liblzma' || options.overrides?.[source] || !aliases) return false;
+  if (Array.isArray(aliases)) {
+    return aliases.some(
+      ({ name, find }) =>
+        name === source || find === source || (find instanceof RegExp && find.test(source)),
+    );
+  }
+  return Object.hasOwn(aliases, source) || Object.hasOwn(aliases, source + '$');
+}
+
 // Match import specifiers, including those only installed under a dependency.
 // A root-level package lookup cannot tell us what another importer can see.
 export function requestNames(
@@ -39,6 +52,7 @@ export function requestFilter(names: Set<string>, native?: boolean) {
   // external even if the public name is excluded or only the bare form is active.
   // test/filters.test.mjs bundles each facade in isolation to check this list.
   const ids = new Set(names);
+  if (names.has('sse4_crc32') && native !== false) ids.add('node:stream');
   for (const [source, rule] of runtimeSources) {
     if (!names.has(source) || !(native ?? !rule.portable)) continue;
     ids.add(rule.host);

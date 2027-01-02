@@ -1,4 +1,5 @@
 import Bytes = require('./buffer.cjs');
+import fromString = require('./from-string.cjs');
 
 function bufferFrom(
   value: ArrayBuffer | string | ArrayLike<number>,
@@ -7,7 +8,7 @@ function bufferFrom(
 ) {
   if (typeof value === 'number') throw new TypeError('"value" argument must not be a number');
   if (typeof value === 'string')
-    return Bytes.from(value, typeof encodingOrOffset === 'string' ? encodingOrOffset : 'utf8');
+    return fromString(value, typeof encodingOrOffset === 'string' ? encodingOrOffset : 'utf8');
   if (Object.prototype.toString.call(value) === '[object ArrayBuffer]') {
     // Unlike the SDK helpers, buffer-from copies the selected bytes.
     const input = value as ArrayBuffer;

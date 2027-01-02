@@ -2,7 +2,7 @@ import type { UnpluginOptions } from 'unplugin';
 
 import { loadOptions, type PluginOptions } from './config.js';
 import { createResolver } from './core.js';
-import { requestFilter, requestNames, transformFilter } from './filters.js';
+import { requestFilter, requestNames, transformFilter, xzAlias } from './filters.js';
 import { getRegistry } from './registry.js';
 import { rollupExports } from './rollup-exports.js';
 import { runtimeSources } from './rules.js';
@@ -73,6 +73,7 @@ export function rollupHooks(framework: string, inline: PluginOptions = {}) {
   let probes = 0;
   const transform = { id: sourceFilter };
   const exportsProbe = framework === 'rollup' ? rollupExports() : undefined;
+  let rolldownAliases: unknown;
   let root: string | undefined;
   let state: ReturnType<typeof initialize> | undefined;
   function initialize() {
@@ -110,10 +111,17 @@ export function rollupHooks(framework: string, inline: PluginOptions = {}) {
     // single invocation. Do not share a target across those environments.
     const environments = new WeakMap<ViteConfig, ReturnType<typeof make>>();
     function select(config?: ViteConfig) {
-      if (!config?.resolve.conditions?.includes('workerd') || options.nodeCompat !== undefined)
-        return defaults;
+      if (!config) return defaults;
       const cached = environments.get(config);
       if (cached) return cached;
+      const output = (config.build?.rolldownOptions ?? config.build?.rollupOptions)?.output;
+      const globals = [output].flat().some((o) => o?.format === 'iife' || o?.format === 'umd');
+      if (!config.resolve.conditions?.includes('workerd') || options.nodeCompat !== undefined) {
+        if (!globals) return defaults;
+        const current = make(undefined, false);
+        environments.set(config, current);
+        return current;
+      }
       const vite = config.resolve;
       // Cloudflare's Build Output layout identifies the entry Worker even
       // when its Vite environment was renamed. Auxiliary Workers can have
@@ -134,9 +142,7 @@ export function rollupHooks(framework: string, inline: PluginOptions = {}) {
               configured?.zlib === true,
           }
         : configured;
-      const output = (config.build?.rolldownOptions ?? config.build?.rollupOptions)?.output;
-      const globals = [output].flat().some((o) => o?.format === 'iife' || o?.format === 'umd');
-      const current = make(target, target ? !globals : undefined);
+      const current = make(target, !globals);
       environments.set(config, current);
       return current;
     }
@@ -150,6 +156,11 @@ export function rollupHooks(framework: string, inline: PluginOptions = {}) {
       ...exportsProbe.hooks,
       buildStart() {
         if (!probes) hooks.resolveId.filter = filter;
+      },
+    },
+    rolldown: {
+      options(config) {
+        rolldownAliases = config.resolve?.alias;
       },
     },
     vite: {
@@ -190,6 +201,13 @@ export function rollupHooks(framework: string, inline: PluginOptions = {}) {
         const node = edge.custom?.['node-resolve'];
         const parent = edge.custom?.[rollupProbe];
         const { names, forHost } = (state ??= initialize());
+        // If a nearer XZ wrapper appears later it must win over both the
+        // adapter and a previously selected hoisted copy on the next build.
+        const watch = { add: (file: string) => this.addWatchFile(file) };
+        const xzFiles =
+          source === 'node-liblzma' || parent?.source === 'node-liblzma'
+            ? { fileDependencies: watch, missingDependencies: watch }
+            : undefined;
         // node-resolve asks plugins about the absolute file a second time. The
         // CommonJS plugin will eagerly load that result, including any native
         // dependencies, before the outer resolve() returns. Redirect this one
@@ -203,10 +221,18 @@ export function rollupHooks(framework: string, inline: PluginOptions = {}) {
           const selected = await host.resolve(source, importer, { ...context, skipSelf: true });
           if (!selected || selected.external || selected.id !== source) return;
           parent.handled = true;
-          return forHost(host).resolver.resolve(parent.source, importer, source);
+          return forHost(host).resolver.resolve(
+            parent.source,
+            importer,
+            source,
+            undefined,
+            xzFiles,
+          );
         }
         if (!names.has(source)) return;
         const { resolver, options: settings, target } = forHost(host);
+        if (xzAlias(settings, source, host.environment?.config.resolve.alias ?? rolldownAliases))
+          return;
         if (!('resolve' in this)) return resolver.resolve(source, importer);
         // Rolldown reports kind directly. Rollup's CommonJS plugin supplies a custom flag.
         const kind = edge.kind === 'require-call' || node?.isRequire ? 'require' : undefined;
@@ -240,7 +266,8 @@ export function rollupHooks(framework: string, inline: PluginOptions = {}) {
         const probe = { source, importer, handled: false };
         const options = { ...context, skipSelf: true };
         const resolveOriginal = async () => {
-          if (!probeFilter || kind) return host.resolve(source, importer, options);
+          if (!probeFilter || (kind && source !== 'node-liblzma'))
+            return host.resolve(source, importer, options);
           hooks.resolveId.filter = probeFilter;
           probes++;
           try {
@@ -260,7 +287,7 @@ export function rollupHooks(framework: string, inline: PluginOptions = {}) {
         // fallback, leave Rollup to resolve it once, with normal diagnostics.
         if (
           exportsProbe &&
-          conditionalRoot &&
+          source === 'crypto-random-string' &&
           !settings.overrides?.[source] &&
           !(
             settings.registry &&
@@ -283,19 +310,52 @@ export function rollupHooks(framework: string, inline: PluginOptions = {}) {
         }
         let original;
         try {
-          original = await resolveOriginal();
+          if (
+            exportsProbe &&
+            (source === 'nanoid' || source === 'node-liblzma') &&
+            !settings.overrides?.[source]
+          ) {
+            // Allow the host to select an alias first. Only emit a recovery
+            // finding when the selected root really needs to be replaced.
+            const files = new Set<string>();
+            const selected = await exportsProbe.resolve(
+              source,
+              importer,
+              () =>
+                resolver.resolve(source, importer, null, kind, {
+                  fileDependencies: files,
+                  missingDependencies: files,
+                }),
+              files,
+              resolveOriginal,
+            );
+            if (typeof selected === 'string') {
+              for (const file of files) this.addWatchFile(file);
+              return selected;
+            }
+            if (!selected) return;
+            original = selected;
+          } else original = await resolveOriginal();
         } catch (error) {
           // Vite throws instead of returning null for unmatched export conditions.
           // Leave other host errors, and releases we don't recognize, intact.
           if (
             framework === 'vite' &&
-            conditionalRoot &&
             error instanceof Error &&
             error.message.includes('rolldown:vite-resolve') &&
-            error.message.includes('"." is not exported under the conditions')
+            ((conditionalRoot &&
+              error.message.includes('"." is not exported under the conditions')) ||
+              (source === 'nanoid' &&
+                error.message.includes('"exports" cannot contain some keys starting with')))
           ) {
-            const entry = resolver.resolve(source, importer, null, kind);
-            if (entry) return entry;
+            const files = new Set<string>();
+            const entry = resolver.resolve(source, importer, null, kind, {
+              fileDependencies: files,
+            });
+            if (entry) {
+              for (const file of files) this.addWatchFile(file);
+              return entry;
+            }
           }
           throw error;
         }
@@ -325,11 +385,21 @@ export function rollupHooks(framework: string, inline: PluginOptions = {}) {
           return;
         }
         if (probe.handled) return original;
-        if (!original) return resolver.resolve(source, importer, null, kind, undefined, native);
+        if (!original) return resolver.resolve(source, importer, null, kind, xzFiles, native);
+        // node-resolve probes were handled above. A different Rollup
+        // plugin can explicitly select an alias for the same package.
+        if (
+          framework === 'rollup' &&
+          source === 'node-liblzma' &&
+          !settings.overrides?.[source] &&
+          original.resolvedBy &&
+          original.resolvedBy !== 'node-resolve'
+        )
+          return;
         // @rollup/plugin-commonjs can return a virtual import proxy. Its
         // metadata retains the entry that was selected before wrapping.
         const file = original.meta?.commonjs?.resolved?.id ?? original.id;
-        return resolver.resolve(source, importer, file, kind);
+        return resolver.resolve(source, importer, file, kind, xzFiles);
       },
     },
   } satisfies UnpluginOptions;

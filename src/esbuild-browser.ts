@@ -1,11 +1,45 @@
 import { readFileSync } from 'node:fs';
 import { basename, dirname, join, relative, sep } from 'node:path';
 
-import type { BuildOptions, OnResolveArgs } from 'esbuild';
+import type { BuildOptions, OnResolveArgs, PluginBuild } from 'esbuild';
 
 // Probe the browser resolver without re-entering either Phinbel or the
 // CLI's native/optional built-in bridge.
 export const browserProbe = Symbol('phinbel-browser-resolution');
+export const moduleExportsNamespace = 'phinbel-module-exports';
+
+// With default browser main fields esbuild keeps "main" as a secondary
+// resolution for "module". If that copy is also required it links both to
+// "main". Returning a path from onResolve discards this information and
+// changes which SDK decoder consumes an initial BOM. Let esbuild keep the
+// pair, and supply the verified replacement when it loads each entry.
+export function utf8Entries(build: PluginBuild, names: Set<string>) {
+  const { bundle, platform = 'browser', mainFields } = build.initialOptions;
+  if (!bundle || platform !== 'browser' || mainFields) return;
+  if (!names.has('@aws-sdk/util-utf8') && !names.has('@smithy/util-utf8')) return;
+  const filter = /[\\/](@aws-sdk|@smithy)[\\/]util-utf8[\\/]dist-(es|cjs)[\\/]index\.js$/;
+  const entries = new Map<string, { adapter: string; watchFiles: string[] }>();
+  build.onStart(() => entries.clear());
+  build.onLoad({ filter, namespace: 'file' }, ({ path, suffix }) => {
+    const entry = entries.get(path);
+    if (suffix || !entry) return;
+    const cjs = entry.adapter.endsWith('.cjs');
+    return {
+      contents: cjs
+        ? 'export { default, fromUtf8, toUtf8, toUint8Array } from ' +
+          JSON.stringify(entry.adapter + '.mjs')
+        : 'export { fromUtf8, toUtf8, toUint8Array } from ' + JSON.stringify(entry.adapter),
+      resolveDir: dirname(path),
+      watchFiles: entry.watchFiles,
+    };
+  });
+  return (file: string, adapter: string, watchFiles: string[]) => {
+    if (!filter.test(file) || !/[\\/]encoding[\\/]utf8-(array|string)\.c?js$/.test(adapter))
+      return false;
+    entries.set(file, { adapter, watchFiles });
+    return true;
+  };
+}
 
 const extensions = ['.tsx', '.ts', '.jsx', '.js', '.css', '.json'];
 

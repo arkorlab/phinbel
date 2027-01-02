@@ -22,8 +22,31 @@ export const workerBuffer = {
           throw new Error('Recheck buffer shim layout: ' + pattern);
         contents = contents.replace(pattern, () => replacement);
       }
-      // The existing decoder already accepts both alphabets and missing
-      // padding. Only the string output needs its own encoding branch.
+      // Node 26.15 ignores non-ASCII Base64 characters (already handled by
+      // buffer's base64clean) and stops at non-ASCII hex digits. Never
+      // truncate code units to bytes before recognizing digits or padding.
+      // parseInt accepts partial pairs, signs and whitespace. Write only
+      // complete pairs and respect a caller-supplied zero-length limit.
+      edit(
+        /function hexWrite \([\s\S]*?(?=function utf8Write )/g,
+        `function hexDigit(code) {
+          if (code >= 48 && code <= 57) return code - 48
+          const lower = code | 32
+          return lower >= 97 && lower <= 102 ? lower - 87 : -1
+        }
+        function hexWrite(buf, string, offset, length) {
+          const size = Math.min(length, Math.floor(string.length / 2))
+          for (let i = 0; i < size; i++) {
+            const high = hexDigit(string.charCodeAt(i * 2))
+            const low = hexDigit(string.charCodeAt(i * 2 + 1))
+            if (high < 0 || low < 0) return i
+            buf[offset + i] = (high << 4) | low
+          }
+          return size
+        }
+        `,
+      );
+      // The decoder accepts both alphabets and missing padding.
       edit(
         /case 'base64':\n        return base64Slice\(this, start, end\)/g,
         `case 'base64url':

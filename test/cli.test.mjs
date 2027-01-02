@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -8,10 +9,10 @@ import { pathToFileURL } from 'node:url';
 const cli = join(import.meta.dirname, '../dist/cli.js');
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
-function project(t) {
+function project(t, parent = import.meta.dirname) {
   // Keep the app below the repository so its consumer resolves the actual
   // fast-crc32c package installed by the lockfile.
-  const root = mkdtempSync(join(import.meta.dirname, 'cli-'));
+  const root = mkdtempSync(join(parent, 'cli-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   function add(path, content) {
     const file = join(root, path);
@@ -89,6 +90,103 @@ test('build applies replacements, workerd exports and CommonJS builtin imports',
   const result = JSON.parse(run(0, 'build', 'worker.ts', '--outfile', 'dist/app.mjs', '--json'));
   assert.ok(result.findings.some((f) => f.source === 'fast-crc32c' && f.action === 'replace'));
   assert.equal((await import(pathToFileURL(join(root, 'dist/app.mjs')))).default, 'e3069283');
+});
+
+test('strict check and build replace verified Zstandard prereleases before loading native code', async (t) => {
+  // The missing main in alpha.0 must not fall through to the repository's
+  // own installation of zstd during the host lookup.
+  const { root, add, run } = project(t, tmpdir());
+  const name = '@mongodb-js/zstd';
+  const versions = [
+    '2.0.0-alpha.0',
+    '2.0.0-alpha.1',
+    '2.0.0-alpha.2',
+    '2.0.0-alpha.3',
+    '3.0.0-alpha',
+    '8.0.0-alpha',
+  ];
+  const imports = versions.map((version, index) => {
+    const dir = version + '/node_modules/' + name;
+    const main = index ? 'lib/index.js' : 'index.js';
+    add(dir + '/package.json', JSON.stringify({ name, version, main }));
+    add(
+      dir + '/lib/index.js',
+      'try { require("../build/Release/zstd.node") } catch { try { require("../build/Debug/zstd.node") } catch (e) { throw e } }',
+    );
+    add(version + '/index.cjs', "module.exports = require('@mongodb-js/zstd')");
+    return 'import api' + index + " from './" + version + "/index.cjs'";
+  });
+  const values = versions.map((_, index) => 'api' + index).join(',');
+  add(
+    'worker.js',
+    imports.join('\n') +
+      `
+    export default async () => Promise.all([${values}].map(async api =>
+      (await api.decompress(await api.compress(Uint8Array.of(65)))).toString()))
+  `,
+  );
+  const check = JSON.parse(run(0, 'check', 'worker.js', '--strict', '--json'));
+  const build = JSON.parse(run(0, 'build', 'worker.js', '-o', 'out.mjs', '--strict', '--json'));
+  for (const report of [check, build]) {
+    const rows = report.findings.filter((row) => row.source === name);
+    assert.deepEqual(rows.map((row) => row.version).sort(), versions);
+    assert.ok(
+      rows.every((row) => row.action === 'replace' && row.replacement.endsWith('mongodb-zstd.cjs')),
+    );
+  }
+  assert.doesNotMatch(readFileSync(join(root, 'out.mjs'), 'utf8'), /zstd\.node/);
+  const { default: roundTrip } = await import(pathToFileURL(join(root, 'out.mjs')));
+  assert.deepEqual(
+    await roundTrip(),
+    versions.map(() => 'A'),
+  );
+});
+
+test('strict mode restores missing historical XZ roots and keeps a repaired entry', async (t) => {
+  const { root, add, run } = project(t, tmpdir());
+  add(
+    'worker.js',
+    `
+    import xz from 'consumer'
+    export default () => xz.unxzSync(xz.xzSync('雪')).toString()
+  `,
+  );
+  add('node_modules/consumer/index.js', "module.exports = require('node-liblzma')");
+  const dir = 'node_modules/node-liblzma/';
+  const manifest = { name: 'node-liblzma', version: '1.1.5', main: './lib/lzma.js' };
+  add(dir + 'package.json', JSON.stringify(manifest));
+  const args = ['worker.js', '--strict', '--json'];
+  const check = JSON.parse(run(0, 'check', ...args));
+  const build = JSON.parse(run(0, 'build', ...args, '-o', 'worker.mjs'));
+  assert.deepEqual(check.findings, build.findings);
+  const rows = build.findings.filter((row) => row.source === manifest.name);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].action, 'replace');
+  assert.equal(rows[0].version, manifest.version);
+  assert.match(rows[0].replacement, /legacy\.cjs$/);
+  assert.equal(existsSync(join(root, dir, manifest.main)), false);
+  const { default: roundTrip } = await import(pathToFileURL(join(root, 'worker.mjs')));
+  assert.equal(roundTrip(), '雪');
+  add(dir + manifest.main, 'module.exports = { xzSync: x => x, unxzSync: () => "repaired" }');
+  const fixed = JSON.parse(run(0, 'build', ...args, '-o', 'fixed.mjs'));
+  assert.ok(!fixed.findings.some((f) => f.source === manifest.name && f.action === 'replace'));
+  assert.equal((await import(pathToFileURL(join(root, 'fixed.mjs')))).default(), 'repaired');
+});
+
+test('SFTP trails include the CommonJS caller and physical entry exactly once', (t) => {
+  const { add, run } = project(t);
+  add('consumer.cjs', "module.exports = require('ssh2-sftp-client')");
+  for (const fail of [false, true]) {
+    add(
+      'worker.mjs',
+      "export { default } from './consumer.cjs';" + (fail ? "import './missing.js'" : ''),
+    );
+    const { findings } = JSON.parse(run(fail ? 1 : 0, 'check', 'worker.mjs', '--strict', '--json'));
+    const { trail } = findings.find((row) => row.source === 'ssh2-sftp-client');
+    assert.equal(trail.length, 3);
+    assert.deepEqual(trail.slice(0, 2), ['worker.mjs', 'consumer.cjs']);
+    assert.match(trail[2].split(sep).join('/'), /\/ssh2-sftp-client\/src\/index\.js$/);
+  }
 });
 
 test('build bridges CommonJS Worker built-ins with ESM namespace imports', (t) => {

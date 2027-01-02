@@ -4,10 +4,11 @@ import { join, relative, sep } from 'node:path';
 import type { Compiler, Module, NormalModuleFactory, ResolveData } from '@rspack/core';
 
 import { createResolver, type Finding, type Options } from './core.js';
-import { requestFilter, requestNames } from './filters.js';
+import { requestFilter, requestNames, xzAlias } from './filters.js';
 import { warnFinding } from './findings.js';
 import { getRegistry, getSourceRules } from './registry.js';
 import { workerExternal } from './runtime-bindings.js';
+import { moduleExportsProxy } from './source-rules.js';
 import { compilerRuntime } from './webpack.js';
 
 type Category = 'esm' | 'commonjs';
@@ -151,6 +152,14 @@ function virtualTargets(compiler: Compiler, sources: Set<string>, audit: boolean
     const target = decide(request, issuer, original, kind, {
       fileDependencies: paths,
       missingDependencies: paths,
+      requireModuleExports(file) {
+        const proxy = join(dir, 'require.cjs');
+        if (current.get(proxy) !== file) {
+          virtual.writeModule(proxy, moduleExportsProxy(file.replaceAll('#', '\0#')));
+          current.set(proxy, file);
+        }
+        return proxy;
+      },
     });
     if (paths.size)
       inputs.set(filename, { paths, resource: !target && original ? original : filename });
@@ -313,7 +322,7 @@ function filterRequests(
       data.request = targets.bind(context, request, binding);
       return;
     }
-    if (!sources.has(request)) return;
+    if (!sources.has(request) || xzAlias(options, request, compiler.options.resolve.alias)) return;
     const imported = (esm ??= probe('esm'))(request, context, issuer);
     const required = (cjs ??= probe('commonjs'))(request, context, issuer);
     const pending = warnings.get(issuer)?.get(request);
@@ -338,12 +347,14 @@ export function applyRspack(compiler: Compiler, options: Options) {
   const runtime = compilerRuntime(options, compiler, registry);
   const { loader, resolve } = runtime;
   if (loader) compiler.options.module.rules.unshift(loader);
-  // Most source edits only need the loader. Two import-only XZ releases
-  // also need a root lookup for require().
+  // Also resolve source packages whose root can be missing or whose
+  // explicit CommonJS export needs a proxy for require().
   const sources = requestNames(
     options,
     registry,
-    getSourceRules(registry).filter(({ name }) => name === 'node-liblzma'),
+    getSourceRules(registry).filter(
+      (rule) => rule.name === 'node-liblzma' || rule.requireModuleExports,
+    ),
   );
   if (!sources.size) return;
 
@@ -395,6 +406,12 @@ export function applyRspack(compiler: Compiler, options: Options) {
         if (binding) return 'var ' + binding;
         if (!request || !sources.has(request) || !issuer || !context || !getResolve) return;
         if (dependencyType !== 'esm' && dependencyType !== 'commonjs') return;
+        const aliases = compiler.options.resolve;
+        if (
+          xzAlias(options, request, aliases.alias) ||
+          xzAlias(options, request, aliases.byDependency?.[dependencyType]?.alias)
+        )
+          return;
         // Return synchronously for unrelated edges. Only candidate requests
         // need a promise for Rspack's category-specific lookup.
         return new Promise<string | null | false>((done) => {

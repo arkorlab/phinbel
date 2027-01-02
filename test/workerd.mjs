@@ -1,3 +1,5 @@
+import { basename } from 'node:path';
+
 import { Miniflare } from 'miniflare';
 
 export const config = {
@@ -23,6 +25,12 @@ export async function requests(
   count = 2,
   parallel = false,
 ) {
+  const entries =
+    typeof contents === 'string'
+      ? { 'index.js': { type: 'esm', contents } }
+      : Object.fromEntries(
+          contents.map(({ path, text }) => [basename(path), { type: 'esm', contents: text }]),
+        );
   const worker = new Miniflare({
     workers: [
       {
@@ -30,10 +38,7 @@ export async function requests(
           ...config,
           compatibilityFlags,
           compatibilityDate,
-          manifest: {
-            mainModule: 'index.js',
-            modules: { ...modules, 'index.js': { type: 'esm', contents } },
-          },
+          manifest: { mainModule: 'index.js', modules: { ...modules, ...entries } },
         },
       },
     ],

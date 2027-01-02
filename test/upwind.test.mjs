@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { extname, join, matchesGlob } from 'node:path';
+import { extname, join, matchesGlob, relative, sep } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -339,6 +339,51 @@ test('Turbopack only redirects literal server requires of import-only XZ roots',
     "import('node-liblzma'); require('node-liblzma/wasm')",
   ])
     assert.equal(await apply(unchanged), unchanged);
+});
+
+test('Turbopack watches missing XZ wrappers and preserves repaired and client imports', async (t) => {
+  t.mock.property(process, 'env', { ...process.env, TURBOPACK: '1' });
+  const root = await appFixture(t);
+  const name = 'node-liblzma';
+  const dir = join(root, 'node_modules', name);
+  const main = './lib/lzma.js';
+  await mkdir(join(dir, 'lib'), { recursive: true });
+  await writeFile(join(dir, 'package.json'), JSON.stringify({ name, version: '1.1.5', main }));
+  const rule = importRule(configure({ mode: 'strict', nodeCompat: false }), name);
+  const { loader, options } = rule.loaders[0];
+  const files = new Set();
+  const missing = new Set();
+  const apply = (source) =>
+    require(loader).call(
+      {
+        resourcePath: join(root, 'caller.ts'),
+        getOptions: () => options,
+        addDependency: (file) => files.add(file),
+        addMissingDependency: (file) => missing.add(file),
+      },
+      source,
+    );
+  const adapter = require.resolve('../dist/adapters/xz/legacy.cjs');
+  const target = JSON.stringify('./' + relative(root, adapter).split(sep).join('/'));
+  const source = [
+    "import { xzSync } from 'node-liblzma'",
+    "export { unxzSync } from 'node-liblzma'",
+    "const api = require('node-liblzma')",
+    'const lazy = () => import(`node-liblzma`)',
+  ].join('\n');
+  assert.equal(await apply(source), source.replace(/['`]node-liblzma['`]/g, target));
+  assert.ok(files.has(join(dir, 'package.json')));
+  assert.ok(files.has(adapter));
+  assert.ok(missing.has(join(dir, main)));
+  for (const unchanged of [
+    "'use client';\n" + source,
+    "import type { Xz } from 'node-liblzma'",
+    "function custom(require) { return require('node-liblzma') }",
+    "require('node-liblzma/lib/lzma.js')",
+  ])
+    assert.equal(await apply(unchanged), unchanged);
+  await writeFile(join(dir, main), 'module.exports = {}');
+  assert.equal(await apply(source), source);
 });
 
 test('Turbopack checks runtime requirements on browser-selected entries in Edge builds', async (t) => {
@@ -1196,12 +1241,30 @@ for (const bundler of ['turbopack', 'webpack']) {
         );
       }
       await legacyXz(root);
+      const missing = join(root, 'missing/node_modules/node-liblzma');
+      await mkdir(missing, { recursive: true });
+      await writeFile(
+        join(missing, 'package.json'),
+        JSON.stringify({
+          name: 'node-liblzma',
+          version: '0.4.3',
+          main: './lib/XzStream.js',
+        }),
+      );
+      await writeFile(
+        join(root, 'missing/use.mjs'),
+        `
+        import { xzSync, unxzSync } from 'node-liblzma'
+        export default () => unxzSync(xzSync('restored')).toString()
+      `,
+      );
       await mkdir(join(root, 'app/checksum'), { recursive: true });
       await writeFile(
         join(root, 'app/checksum/route.js'),
         `
       import pair from 'consumer'
       import legacy from '../../legacy/use.cjs'
+      import restored from '../../missing/use.mjs'
       import bigint, { toBigIntBE } from '@vekexasia/bigint-buffer2'
       import { toBufferBE } from '@trufflesuite/bigint-buffer'
       import { toBase64 } from '@smithy/util-base64'
@@ -1231,6 +1294,7 @@ for (const bundler of ['turbopack', 'webpack']) {
         // gives us the native result with this width.
         if (toBufferBE(0x1234n, 1)[0] !== 0x34) throw new Error('Missing BigInt adapter')
         if (legacy !== 'legacy-xz') throw new Error('Wrong XZ package')
+        if (restored() !== 'restored') throw new Error('Missing historical XZ adapter')
         return new Response([
           toBigIntBE(bytes).toString(16), bigint.getImplementation(), pair[1],pair[4],
           direct.toString(16), adapted.toString(16), toBase64(toUtf8(fromUtf8('☕'))),

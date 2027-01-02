@@ -79,6 +79,8 @@ Vite、esbuild、webpack、Rspack、Rsbuild では `workerd` 条件のビルド�
 
 esbuild プラグインは自動判定時にメモリー上でメタファイルを生成し、ツリーシェイク後も残る外部の `node:` 読み込みを確認します。ビルド設定で `metafile` を指定する必要はありません。
 
+`format: 'esm'` と `splitting: true` で分割しても、CommonJS アダプターや同梱の JS 実装の動的インポートでは、`default` に加えて確認済みの名前付きエクスポートを使えます。たとえば `const { compress } = await import('@mongodb-js/zstd')` と書けます。`ssh2` などファイル変換の対象となる CommonJS パッケージのルートにも適用します。明示的な上書き、除外指定、未登録版には esbuild の挙動がそのまま適用されます。
+
 判定に必要な値が動的な場合や設定が曖昧な場合は、古い型情報を根拠にしません。互換性が不明なままグローバルの `Buffer` や Node.js 組み込みモジュールが必要な場合、CLI は `--strict` でも警告にとどめます。確実に指定するには `phinbel.json` に `{"nodeCompat":false}`（互換なし）または `{"nodeCompat":true}`（互換あり）を記述してください。明示した値が最優先です。Cloudflare 側の設定は変わりません。
 
 ## 置換先の依存関係を追加する
@@ -168,10 +170,11 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 - `randombytes` はコールバックを省略すると同期的に `Buffer` を返します。`random-bytes` と `uid-safe` はコールバックを省略すると Promise を返し、同期処理には `.sync()` が使えます。`randomfill` は指定された範囲だけに書き込みます。大きな要求は Web Crypto の上限に合わせて分割します。
 - `@mongodb-js/zstd` は `nodejs_compat` なしで動作し、`compress` と `decompress` は `Promise<Buffer>` を返します。JavaScript 版は Worker のスレッド上で入力全体を処理します。入力と展開後のサイズを制限してください。圧縮後のバイト列やエラーの詳細はネイティブ版と異なる場合があります。
 - `uuid` 1〜3 系では `uuid()`、`uuid('binary')`、出力先の配列と書き込み位置の指定に対応します。1〜2 系では `parse` と `unparse` も使えます。`uuid/v4` などのサブパスは置換の対象外です。
+- `buffer-crc32` 1.0.0-RC1〜RC5 と RC7〜RC9 は、CommonJS と ES モジュールの両方で 1.0.0 と同じ実装を使っています。グローバルの `Buffer` がなくても動作します。
 - 固定幅の BigInt 変換では下位バイトを残します。`bigint-buffer` と Truffle 版は絶対値、`@vekexasia/bigint-buffer2` は2の補数を使います。
-- `sse4_crc32` はソフトウェアで計算します。1〜5 系は逐次更新用の `CRC32` クラス、6〜7 系は `fromStream` に対応します。 6〜7 系の `calculate()` は引数なしで 0 を返します。初期値は省略するか数値を渡してください。明示的に `undefined` や `null` を渡すと `TypeError` になります。
-- AWS SDK と Smithy のアダプターは Base64 のパディング検査や文字列入力の扱いをバージョンに合わせます。UTF-8 の先頭の BOM はブラウザー向けでは取り除き、Node.js 向けでは残します。どちらを使うかはバンドラーの `browser` マッピングとエクスポート条件に従います。Smithy 4.3 以降では、依存先の `@smithy/core` が 3.27.0 以上なら `toUint8Array` は入力の `Uint8Array` をそのまま返します。 検査の厳しい版では、ブラウザー向けの元実装が受理する `YQ==Zg==` などの不正なパディングも拒否します。文字列入力に未対応の版にはバイト列を渡してください。
-- `nanoid` 0〜2 系は関数を直接呼び出す CommonJS API、既定の長さ、URL 用の文字集合を維持します。5.1.7 までの `customRandom` は選択されたエントリーに合わせて乱数の要求量を決めます。たとえば10文字の文字集合から10桁生成するとき、Node.js 向けは24バイト、ブラウザー向けは25バイトを要求します。3.3 未満では生成関数の作成時に長さが決まります。3.1.14 は公開版の `exports` が不正で解決できないため対象外です。Web Crypto の `getRandomValues` は1回につき 65,536 バイトまでです。
+- `sse4_crc32` はソフトウェアで計算します。1〜5 系は逐次更新用の `CRC32` クラス、6〜7 系は `fromStream` に対応します。Worker 向けの ESM バンドルでは、`node:stream` が外部モジュールに指定されている場合も `Writable` を静的にインポートします。ネイティブのストリームを読み込めない出力では、書き込み先に同梱の `Writable` を使います。入力ストリーム用の Node 互換機能は有効にしてください。6〜7 系の `calculate()` は引数なしで 0 を返します。初期値は省略するか数値を渡してください。明示的に `undefined` や `null` を渡すと `TypeError` になります。
+- AWS SDK と Smithy のアダプターは Base64 のパディング検査や文字列入力の扱いをバージョンに合わせます。UTF-8 の先頭の BOM はブラウザー向けでは取り除き、Node.js 向けでは残します。どちらを使うかはバンドラーの `browser` マッピングとエクスポート条件に従います。esbuild のブラウザー向け既定設定で同じパッケージに `import` と `require()` を併用すると、両方が CommonJS のデコーダーを使うことがあります。Phinbel はインストール先ごとにこの選択を維持します。Smithy 4.3 以降では、依存先の `@smithy/core` が 3.27.0 以上なら `toUint8Array` は入力の `Uint8Array` をそのまま返します。 検査の厳しい版では、ブラウザー向けの元実装が受理する `YQ==Zg==` などの不正なパディングも拒否します。文字列入力に未対応の版にはバイト列を渡してください。
+- `nanoid` 0〜2 系は関数を直接呼び出す CommonJS API、既定の長さ、URL 用の文字集合を維持します。5.1.7 までの `customRandom` は選択されたエントリーに合わせて乱数の要求量を決めます。たとえば10文字の文字集合から10桁生成するとき、Node.js 向けは24バイト、ブラウザー向けは25バイトを要求します。3.3 未満では生成関数の作成時に長さが決まります。Web Crypto の `getRandomValues` は1回につき 65,536 バイトまでです。
 - `fast-crc32c` の3パッケージ、`bufferutil` 1〜2 系、`utf-8-validate` 2〜3 系、`keccak` はグローバルの `Buffer` を使うため、`nodejs_compat` を有効にしてください。`keccak` は `readable-stream` が使う Node.js 組み込みモジュール、`sse4_crc32` 6〜7 系は `node:stream` も必要です。互換性日付を 2025-10-01 として検証しています。v1 のみの Worker では `node:stream` を使えますが、グローバルの `Buffer` はありません。詳しくは [Worker の自動判定](#worker-の自動判定)を参照してください。
 
 ### Worker 内でライブラリーを実行する
@@ -186,7 +189,15 @@ node --input-type=module -e "import { rules } from 'phinbel/core'; console.table
 
 ### 旧版のエントリー解決
 
-バンドラーがパッケージのルートを解決できない場合、Phinbel は読み込み元に対応するインストール先と公開版のメタデータを照合します。`bigint-buffer` 0.1.0、0.1.2、0.1.3 の不正なブラウザーマッピング、`@aws-sdk/util-utf8-node`、`@aws-sdk/util-base64-node`、`@aws-sdk/util-buffer-from` 1.0.0-gamma.2〜4 の ESM ファイル欠落、`node-liblzma` 2.0.0、2.0.3 の `require()` 用エントリー欠落を補います。対応するルールが有効な場合に限ります。除外指定、明示的な上書き、バンドラーが解決できたファイルの優先順位は変わりません。`audit` では解決できないままにします。
+バンドラーがパッケージのルートを解決できない場合、Phinbel は読み込み元に対応するインストール先と公開版のメタデータを照合します。次の版でエントリーの解決を補います。
+
+- `bigint-buffer` 0.1.0〜0.1.3 はブラウザー用のマッピングに誤りがあります。0.1.1 には共通の `build/src/index.js` だけが含まれています。
+- `nanoid` 3.1.14 は `exports` に条件名とサブパスが混在するため、ブラウザー向けの入口を確認します。
+- `@mongodb-js/zstd` 2.0.0-alpha.0 は指定されたメインファイルがないため、`lib/index.js` を確認します。プレリリース版は 2.0.0-alpha.0〜3、3.0.0-alpha、8.0.0-alpha も検証済みです。
+- `@aws-sdk/util-utf8-node`、`@aws-sdk/util-base64-node`、`@aws-sdk/util-buffer-from` 1.0.0-gamma.2〜4 は ESM ファイルが欠落しています。
+- `node-liblzma` 2.0.0、2.0.3 は `require()` 用のエントリーがありません。0.4.1-rc6〜rc8、0.4.2〜0.4.5、0.4.5-1、1.0.1、1.0.2、1.1.4、1.1.5 の配布物には、生成後の JavaScript が含まれていません。インストール後も入口のファイルがない場合に限り、パッケージ名での読み込みに同梱の XZ 互換 API を使います。生成済みのラッパーとサブパスは維持します。パッケージ自体のインストールは必要です。ネイティブビルドに失敗する場合、Worker 専用のプロジェクトではインストールスクリプトを無効にして導入できます。
+
+解決を補うのは対応するルールが有効な場合に限ります。除外指定、明示的な上書き、バンドラーが解決できたファイルの優先順位は変わりません。`audit` では解決できないままにします。
 
 Vite SSR や Rollup で `workerd` 条件だけでは `crypto-random-string@5.0.0` を解決できない場合、Phinbel はその版に同梱された `browser.js` を使い、非同期 API を維持します。他のパッケージの解決条件は変更しません。Rollup では、Phinbel が該当する版のエントリーを復元できた場合に限り、その解決時に `node-resolve` が出す `exports` の警告を取り除きます。未解決の読み込みや他のプラグインの警告は残ります。
 
@@ -327,13 +338,13 @@ const message = await text(pull(input, compressGzip(), decompressGzip()));
 | `ssh2`                 | 0.2.1〜2.0.0       | CPU 検出と任意のネイティブアドオンを省き、JavaScript 実装と Poly1305 のアダプターを使います。                    |
 | `ssh2-streams`         | 0.0.1〜0.4.10      | ファイル操作の定数を公開 API から取得し、実行時のコード生成を避けます。                                          |
 | `ssh2-sftp-client`     | 13.0.1             | ビルド時にパッケージのバージョンを読み取ります。                                                                 |
-| `node-liblzma`         | 0.4.1-rc4〜5.2.0   | 各版の JavaScript API を維持し、ネイティブ実装や WebAssembly を同梱の XZ コーデックに置き換えます。              |
+| `node-liblzma`         | 0.4.1-rc4〜5.2.0   | 同梱の XZ コーデックを使い、既知のラッパーが欠落しているときは旧版の API も提供します。                          |
 | `@upstash/qstash`      | 2.11.0〜2.13.0     | 共有 ESM チャンクを含め、ローカル開発サーバー用の `import($("fs"))` などの動的な読み込みを取り除きます。         |
 
-- `safe-buffer` と `safer-buffer` は実行環境の `Buffer` を優先し、使えない場合はアダプター内の互換実装を使います。互換実装は `base64url` の大文字・小文字を区別せず、出力時はパディングを省きます。UTF-8 の先頭の BOM を保持し、途中で切れた文字を Node.js と同様に置換します。`safer-buffer` のルートは `SlowBuffer`、`allocUnsafe`、`allocUnsafeSlow` を公開しません。`buffer` と `node:buffer` の直接読み込みには別の組み込みルールが適用されます。
+- `safe-buffer` と `safer-buffer` は実行環境の `Buffer` を優先し、使えない場合はアダプター内の互換実装を使います。互換実装と Phinbel が行う文字列変換は Node.js 26.15 に合わせています。16進数は2桁ずつ読み、不完全な組や不正な文字で停止します。緩い検証で Base64 と Base64url をデコードするときは非 ASCII 文字を無視します。実行環境の `Buffer` を直接使う場合、不正入力の処理はその環境に従います。`base64url` の大文字・小文字を区別せず、出力時はパディングを省きます。UTF-8 の先頭の BOM を保持し、途中で切れた文字を Node.js と同様に置換します。`safer-buffer` のルートは `SlowBuffer`、`allocUnsafe`、`allocUnsafeSlow` を公開しません。`buffer` と `node:buffer` の直接読み込みには別の組み込みルールが適用されます。
 - `ulid`、`crypto-random-string`、`bcryptjs` は `nodejs_compat` なしで使えます。`bcrypt` を `bcryptjs` に切り替える場合は、利用する API の互換性を確認したうえで `overrides` を指定してください。
-- **SSH** には `nodejs_compat` が必要です。`node-ssh` が内部で使う `ssh2` にも適用します。`ssh2` 1.0.0〜2.0.0 が圧縮パケットを処理するときに呼び出す zlib の内部 API も置換します。ローカルの Worker でメモリー上のストリームを使い、即時圧縮の `zlib` と認証後に圧縮を始める `zlib@openssh.com` の両方で SFTP 接続を検証しています。認証後のキープアライブには `node:timers` を使います。実際に利用できる接続先と暗号方式は Workers の TCP と暗号 API によります。Windows のエージェント用の実行ファイルは起動できません。
-- **XZ** は XZ/LZMA2 のバッファー処理、コールバック、ストリームに対応します。Node.js 向けは `Buffer` と Node.js のストリームを使うため `nodejs_compat` が必要です。3.0.0 以降のブラウザー向け、`/inline`、`/wasm` では互換フラグなしで Promise と Web Streams が使えます。ブラウザー向けの同期 API は元の仕様どおり例外になります。入力全体をメモリーに保持し、処理の終了時に出力するため、データ量を制限してください。展開時の `memlimit` は辞書と出力サイズの両方に適用します。ネイティブの並列処理、独自のフィルター列、WASM のポインターや独自ローダーは使えません。
+- **SSH** には `nodejs_compat` が必要です。`ssh2-sftp-client` 13.0.1 は `const Client = require('ssh2-sftp-client')` で読み込んで `new Client()` で構築できます。ESM のデフォルトエクスポートも使えます。SSH の変更は `node-ssh` が内部で使う `ssh2` にも適用します。`ssh2` 1.0.0〜2.0.0 が圧縮パケットを処理するときに呼び出す zlib の内部 API も置換します。ローカルの Worker でメモリー上のストリームを使い、即時圧縮の `zlib` と認証後に圧縮を始める `zlib@openssh.com` の両方で SFTP 接続を検証しています。認証後のキープアライブには `node:timers` を使います。実際に利用できる接続先と暗号方式は Workers の TCP と暗号 API によります。Windows のエージェント用の実行ファイルは起動できません。
+- **XZ** は XZ/LZMA2 のバッファー処理、コールバック、ストリームに対応します。インストール済みの Node.js 向けラッパーは `Buffer` と Node.js のストリームを使うため `nodejs_compat` が必要です。旧12版で入口がないときに使う互換 API は、同梱のバッファーとストリームを使って互換フラグなしでも動作します。3.0.0 以降のブラウザー向け、`/inline`、`/wasm` では互換フラグなしで Promise と Web Streams が使えます。ブラウザー向けの同期 API は元の仕様どおり例外になります。入力全体をメモリーに保持し、処理の終了時に出力するため、データ量を制限してください。展開時の `memlimit` は辞書と出力サイズの両方に適用します。ネイティブの並列処理、独自のフィルター列、WASM のポインターや独自ローダーは使えません。
 - **QStash** はメッセージの送信、検証、Worker からの開発サーバーの疎通確認を維持します。開発サーバーのバイナリーは Worker から起動できないため、別途起動してください。
 
 `phinbel/core` と `phinbel` は、エントリー置換用の `rules` とファイル変換用の `sourceRules` を公開します。独自に組み込む場合は、読み込んだファイルを `createResolver().transform(absoluteFile, code)` に渡します。変更があるときは変換後のソース、ないときは `undefined` を返します。ファイル変換時の CLI と `onFinding` の報告は `action: "replace"` で、`importer` と `resolved` は同じファイルになり、`replacement` は付きません。変換を無効にするにはパッケージ名を `exclude` に指定します。登録済みの npm 公開版は `pnpm run test:releases` で検証できます。
@@ -416,7 +427,7 @@ export default defineConfig({
 
 `phinbel/vite`、`phinbel/rollup`、`phinbel/rolldown`、`phinbel/esbuild`、`phinbel/webpack`、`phinbel/rspack`、`phinbel/rsbuild` からデフォルトまたは名前付きの `phinbel` を読み込めます。従来の `phinbel.vite()` なども引き続き使えます。Rollup では node-resolve と commonjs の前に置きます。Vite ではビルド時のサーバー環境に適用し、必要に応じて `environments` で対象を絞れます。
 
-ネイティブの `node:` モジュールを読み込む場合は、ES モジュール形式で出力してください。Rollup と Rolldown では `output.format: 'es'` を使います。どちらも読み込み先の解決後に出力形式を決めるため、互換実装だけを使う IIFE では `nodeCompat: false` を指定してください。自動判定時に IIFE 出力だと分かる esbuild と Vite では互換実装を選びます。webpack 系でも、`process.getBuiltinModule` を使えない v1 の Worker には互換実装を使います。
+ネイティブの `node:` モジュールを読み込む場合は、ES モジュール形式で出力してください。Rollup と Rolldown では `output.format: 'es'` を使います。どちらも読み込み先の解決後に出力形式を決めるため、互換実装だけを使う IIFE では `nodeCompat: false` を指定してください。esbuild と Vite で IIFE 出力だと分かる場合は、Node 互換を明示的に有効にしても互換実装を選びます。webpack、Rspack、Rsbuild では、プロジェクトの設定から v1 の Worker と判定できる場合、`nodeCompat: true` を指定しても互換実装を選びます。v1 では `process.getBuiltinModule` が使えないためです。
 
 ## Next.js と Upwind
 

@@ -130,6 +130,10 @@ interface SourceRule {
   entries: readonly string[];
   needsNode: boolean;
   unverifiedReason?: string;
+  /** A verified root can be absent when the release built its JS at installation. */
+  missingReplacement?: string;
+  /** This ESM entry explicitly exports its require() result as 'module.exports'. */
+  requireModuleExports?: boolean;
   reason: string;
 }
 
@@ -165,6 +169,17 @@ const xz = {
 };
 
 export const xzImportOnly = ['2.0.0', '2.0.3'];
+// These releases declared a CoffeeScript build output as their main file.
+// Keep the normal source edit if installation produced the wrapper.
+const legacyXZ = { ...xz, missingReplacement: 'adapters/xz/legacy.cjs' };
+export const xzMissing = [
+  {
+    ...legacyXZ,
+    entries: ['lib/XzStream.js'],
+    versions: ['0.4.1-rc6', '0.4.1-rc7', '0.4.1-rc8', ...patches('0.4', 2, 5), '0.4.5-1'],
+  },
+  { ...legacyXZ, entries: ['lib/lzma.js'], versions: ['1.0.1', '1.0.2', '1.1.4', '1.1.5'] },
+];
 const xzEarlyWeb = [
   '3.0.0',
   ...patches('3.1', 0, 2),
@@ -322,6 +337,7 @@ export const sourceRules: readonly SourceRule[] = [
     needsNode: false,
     reason: 'Return a Promise for the browser generator’s async hex and base64 calls.',
   },
+  ...xzMissing,
   {
     ...xz,
     versions: ['0.4.1-rc4', '0.4.1-rc5', '0.5.0'],
@@ -402,6 +418,7 @@ export const sourceRules: readonly SourceRule[] = [
     versions: ['13.0.1'],
     entries: ['src/index.js'],
     needsNode: true,
+    requireModuleExports: true,
     reason: 'Read the SFTP client version from its installed manifest at build time.',
   },
   ...Object.entries({
@@ -438,6 +455,13 @@ interface RuleGroup {
   unverifiedReason?: string;
   reason: string;
 }
+
+// The same checksum API can use the stream polyfill already bundled for zlib
+// when a compatible Worker is reached through a classic script.
+export const crcStream = {
+  native: 'adapters/crc-stream.cjs',
+  portable: 'adapters/crc-stream-portable.cjs',
+};
 
 const fast = {
   strategy: 'bundled',
@@ -602,8 +626,7 @@ const nanoid1Browser = [
 ];
 const nanoid2 = [...patches('2.0', 0, 4), ...patches('2.1', 0, 11)];
 const nanoid3Original = [...patches('3.0', 0, 2), ...patches('3.1', 0, 7)];
-// 3.1.14 mixes subpaths and conditions in exports, so hosts cannot resolve it.
-const nanoid3Early = [...patches('3.1', 8, 13), '3.1.15', '3.1.16'];
+const nanoid3Early = patches('3.1', 8, 16);
 const nanoid3BrowserCjs = ['3.1.25', '3.1.26', '3.1.28', '3.1.29'];
 const nanoid3Production = ['3.1.17', '3.1.18', ...patches('3.1', 20, 24), ...nanoid3BrowserCjs];
 const nanoid3NewAlphabet = [...patches('3.1', 30, 32), '3.2.0'];
@@ -807,7 +830,13 @@ export const ruleGroups: readonly RuleGroup[] = [
     ['browser.js'],
   ),
   ...commonjs('buffer-crc32', patches('0.2', 11, 13), 'buffer-crc32', bufferCrcReason),
-  ...dual('buffer-crc32', ['1.0.0'], 'buffer-crc32', bufferCrcReason),
+  // Both JS entries of these published RCs are identical to 1.0.0.
+  ...dual(
+    'buffer-crc32',
+    [1, 2, 3, 4, 5, 7, 8, 9].map((rc) => '1.0.0-RC' + rc).concat('1.0.0'),
+    'buffer-crc32',
+    bufferCrcReason,
+  ),
   ...commonjs(
     '@mongodb-js/zstd',
     ['1.0.0', '1.1.0', ...patches('1.2', 0, 2)],
@@ -816,7 +845,16 @@ export const ruleGroups: readonly RuleGroup[] = [
   ),
   ...commonjs(
     '@mongodb-js/zstd',
-    ['2.0.0', '2.0.1', '7.0.0', '7.0.1', '8.0.0'],
+    [
+      ...patches('2.0.0-alpha', 0, 3),
+      '2.0.0',
+      '2.0.1',
+      '3.0.0-alpha',
+      '7.0.0',
+      '7.0.1',
+      '8.0.0-alpha',
+      '8.0.0',
+    ],
     'mongodb-zstd',
     zstdReason,
     ['lib/index.js'],
@@ -1005,7 +1043,7 @@ export const ruleGroups: readonly RuleGroup[] = [
     versions: ['6.0.0', '6.0.1', '7.0.0'],
     entry: 'index.js',
     strategy: 'adapter',
-    replacement: 'adapters/crc-stream.cjs',
+    replacement: crcStream.native,
     needsBuffer: false,
     needsStream: true,
     reason: 'Provide CRC-32C calculation and fromStream with crc-32 and a Node writable stream.',
@@ -1030,6 +1068,13 @@ export const ruleGroups: readonly RuleGroup[] = [
     reason: 'Use the bundled JS Keccak implementation without loading the native bindings.',
   },
   ...bigint('bigint-buffer', ['0.1.0'], true, 'build/src'),
+  ...commonjs(
+    'bigint-buffer',
+    ['0.1.1'],
+    'bigint-legacy',
+    'Use the published legacy BigInt API without loading native bindings.',
+    ['build/src/index.js'],
+  ),
   ...bigint('bigint-buffer', patches('0.1', 2, 5), true),
   ...bigint('bigint-buffer', ['1.0.1', ...patches('1.1', 0, 2), '1.1.5']),
   ...bigint('@trufflesuite/bigint-buffer', patches('1.1', 6, 10)),
@@ -1156,6 +1201,8 @@ export const ruleGroups: readonly RuleGroup[] = [
   ),
   ...nanoidAdapter(['3.3.0', ...nanoidDual], ['index.cjs'], '3.3.node.cjs'),
   ...nanoidAdapter(['3.3.0'], ['index.browser.cjs'], '3.3.cjs'),
+  // 3.3.5 shipped its CommonJS browser entry with a .js extension.
+  ...nanoidAdapter(['3.3.5'], ['index.browser.js'], '3.3.cjs'),
   {
     ...nanoid,
     versions: [...nanoid3Production, ...nanoid3NewAlphabet, '3.3.0'],

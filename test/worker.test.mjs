@@ -13,6 +13,105 @@ import { createBuilder } from 'vite';
 
 import { config, request } from './workerd.mjs';
 
+test('adapters use Node 26.15 decoding on Workers and preserve the native Buffer API', async () => {
+  const contents = String.raw`
+    import { Buffer } from 'node:buffer'
+    import { Buffer as Safe } from 'safe-buffer'
+    import { Buffer as Safer } from 'safer-buffer'
+    import copy from 'buffer-from'
+    import { fromString } from '@aws-sdk/util-buffer-from'
+    import { fromString as smithy } from '@smithy/util-buffer-from'
+    import url from 'base64url'
+    import { decodeBytes } from 'base64-url'
+    export default { fetch() {
+      const decode = from => [
+        from('1g', 'hex'), from('ddfX', 'hex'), from('\u0131\u0146', 'HEX'),
+        from('a\ud83db', 'base64'), from('\u0141B', 'BASE64URL'),
+        from('YQ\u013dZg', 'Base64'), from('a!\tb#', 'base64url')
+      ].map(bytes => bytes.toString('hex'))
+      return Response.json({
+        forwarded: [Buffer.from, Safe.from, Safer.from].map(decode),
+        decoded: [copy, fromString, smithy].map(decode),
+        binary: [url.toBuffer('f8īADB9').toString('hex'), Array.from(decodeBytes('f8īADB9'))],
+        native: [url.toBuffer, copy, fromString, smithy].every(fn => Buffer.isBuffer(fn('a\ud83db', 'base64'))),
+        padded: [url.toBase64('æ'), url.toBase64('漢')]
+      })
+    } }
+  `;
+  for (const nodeCompat of [false, true]) {
+    const { outputFiles } = await build({
+      stdin: { contents, resolveDir: import.meta.dirname },
+      bundle: true,
+      format: 'esm',
+      write: false,
+      plugins: [phinbel.esbuild({ nodeCompat, mode: 'strict' })],
+    });
+    const { status, body } = await request(
+      outputFiles[0].text,
+      nodeCompat ? config.compatibilityFlags : [],
+    );
+    assert.equal(status, 200, body);
+    assert.deepEqual(JSON.parse(body), {
+      forwarded: Array(3).fill(
+        nodeCompat
+          ? ['', 'dd', '1f', '', '00', '61', '69']
+          : ['', 'dd', '', '69', '', '610660', '69'],
+      ),
+      decoded: Array(3).fill(['', 'dd', '', '69', '', '610660', '69']),
+      binary: ['7fc003', [127, 192, 3, 7]],
+      native: true,
+      padded: ['\ufffd===', '\ufffd==='],
+    });
+  }
+});
+
+test('buffer-crc32 release candidates work without a global Buffer in both module formats', async (t) => {
+  const root = await mkdtemp(join(import.meta.dirname, 'worker-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dir = join(root, 'node_modules', 'buffer-crc32');
+  await mkdir(join(dir, 'dist'), { recursive: true });
+  // The published RCs and the pinned 1.0.0 have identical JS entries.
+  const entry = import.meta.resolve('buffer-crc32');
+  for (const file of ['index.cjs', 'index.mjs']) {
+    await writeFile(join(dir, 'dist', file), await readFile(new URL(file, entry)));
+  }
+  const manifest = {
+    name: 'buffer-crc32',
+    exports: { '.': { import: './dist/index.mjs', require: './dist/index.cjs' } },
+  };
+  const contents = `
+    import crc from 'buffer-crc32'
+    const cjs = require('buffer-crc32')
+    export default {fetch() {
+      return Response.json([crc('56789', cjs('1234')).toString('hex'), cjs.unsigned('123456789')])
+    }}`;
+  for (const rc of [1, 2, 3, 4, 5, 6, 7, 8, 9]) {
+    const version = '1.0.0-RC' + rc;
+    await writeFile(join(dir, 'package.json'), JSON.stringify({ ...manifest, version }));
+    const actions = [];
+    const { outputFiles } = await build({
+      stdin: { contents, resolveDir: root },
+      bundle: true,
+      format: 'esm',
+      write: false,
+      plugins: [
+        phinbel.esbuild({
+          nodeCompat: false,
+          mode: 'strict',
+          onFinding: (f) => actions.push(f.action),
+        }),
+      ],
+    });
+    // RC6 was never verified and must not be covered by a numeric range.
+    assert.deepEqual(actions, Array(2).fill(rc === 6 ? 'skip' : 'replace'), version);
+    if (rc === 6) continue;
+    assert.deepEqual(await request(outputFiles[0].text, []), {
+      status: 200,
+      body: JSON.stringify(['cbf43926', 0xcbf43926]),
+    });
+  }
+});
+
 test('Cloudflare Vite and CLI bundles run transitive JS fallbacks in workerd', async (t) => {
   const root = await mkdtemp(join(import.meta.dirname, 'worker-'));
   t.after(() => rm(root, { recursive: true, force: true }));

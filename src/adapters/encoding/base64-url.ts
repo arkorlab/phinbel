@@ -1,6 +1,7 @@
-import base64url from '../base64url.cjs';
+import legacy from '../base64-url-legacy.cjs';
+import fromString from '../from-string.cjs';
 
-export const { fromBase64: escape, toBase64: unescape, encode } = base64url;
+export const { escape, unescape, encode } = legacy;
 
 function check(input: string) {
   if (typeof input !== 'string') throw new TypeError('Expected a string');
@@ -20,7 +21,7 @@ export function isCanonical(input: string) {
 
 export function decode(input: string, encoding?: BufferEncoding) {
   check(input);
-  return base64url.decode(input, encoding || 'utf8');
+  return fromString(input, 'base64url').toString(encoding || 'utf8');
 }
 
 export function decodeStrict(input: string, encoding?: BufferEncoding) {
@@ -31,7 +32,7 @@ export function decodeStrict(input: string, encoding?: BufferEncoding) {
 
 export function decodeBytes(input: string) {
   check(input);
-  return new Uint8Array(base64url.toBuffer(input));
+  return new Uint8Array(fromString(input, 'base64url'));
 }
 
 export default { escape, unescape, encode, decode, decodeStrict, decodeBytes, isCanonical };

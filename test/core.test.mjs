@@ -16,6 +16,82 @@ const require = createRequire(import.meta.url);
 const importer = import.meta.filename;
 const crc = 'fast-crc32c';
 
+test('a missing XZ root is recovered only for the original manifest and importer', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'phinbel-xz-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const name = 'node-liblzma';
+  const dir = join(root, 'node_modules', name);
+  const caller = join(root, 'caller.js');
+  const file = join(dir, 'package.json');
+  const entry = join(dir, 'lib/XzStream.js');
+  const manifest = { name, version: '0.4.1-rc7', main: './lib/XzStream.js' };
+  await mkdir(dirname(entry), { recursive: true });
+  const install = (changes) => writeFile(file, JSON.stringify({ ...manifest, ...changes }));
+  const onFinding = () => assert.fail('unrelated import');
+  const adapter = require.resolve('../dist/adapters/xz/legacy.cjs');
+  const resolve = (options, kind = 'import', deps) =>
+    createResolver(options).resolve(name, caller, null, kind, deps);
+  await install({});
+  for (const kind of ['import', 'require']) {
+    const deps = { fileDependencies: new Set(), missingDependencies: new Set() };
+    assert.equal(resolve({ nodeCompat: false, mode: 'strict' }, kind, deps), adapter);
+    assert.ok(deps.fileDependencies.has(file));
+    assert.ok(deps.fileDependencies.has(adapter));
+    assert.ok(deps.missingDependencies.has(entry));
+    assert.equal(resolve({ registry: { builtins: [name] } }, kind), adapter);
+  }
+  for (const settings of [{ registry: false }, { mode: 'audit' }, { exclude: [name] }])
+    assert.equal(resolve({ ...settings, onFinding }), undefined);
+  const other = join(root, 'other.js');
+  await writeFile(other, 'module.exports = {}');
+  assert.equal(resolve({ root, overrides: { [name]: './other.js' } }), other);
+  assert.equal(createResolver().resolve(name, caller, other), undefined);
+  assert.equal(createResolver().resolve(name + '/lib/XzStream.js', caller, null), undefined);
+  for (const altered of [
+    { name: 'another-package' },
+    { version: '0.4.1-rc10' },
+    { main: './lib/lzma.js' },
+    { main: './wrong.js' },
+    { module: './other.mjs' },
+    { type: 'module' },
+    { browser: false },
+    { exports: { '.': './worker.js' } },
+  ]) {
+    await install(altered);
+    assert.equal(resolve({ onFinding }), undefined, JSON.stringify(altered));
+  }
+  await install({});
+  await writeFile(entry, "module.exports = 'repaired'");
+  assert.equal(resolve({ onFinding }), undefined);
+  const plain = createResolver({ nodeCompat: false, mode: 'strict' });
+  assert.equal(plain.transform(entry, "module.exports = 'repaired'"), undefined);
+  assert.equal(plain.transform(entry, "// require('../build/Release/node_libxz.node')"), undefined);
+  assert.equal(
+    createResolver().resolve(name, caller, entry, 'import', {
+      importCommonJS: () => assert.fail('Use the custom entry unchanged'),
+    }),
+    undefined,
+  );
+  const generated =
+    "var liblzma;\nliblzma = require('../build/Release/node_libxz.node');\nexports.xz = liblzma;";
+  await writeFile(entry, generated);
+  assert.throws(() => plain.transform(entry, generated), /nodejs_compat/);
+  const resolver = createResolver({ nodeCompat: true });
+  const result = resolver.transform(entry, generated);
+  assert.match(result, /xz\/binding\.js/);
+  assert.doesNotMatch(result, /node_libxz\.node/);
+  assert.equal(resolver.transform(entry, result), undefined);
+  assert.equal(
+    resolver.resolve(name, caller, entry, 'import', {
+      importCommonJS(file, names) {
+        assert.ok(names.includes('xzSync'));
+        return file;
+      },
+    }),
+    entry,
+  );
+});
+
 function replacement(dir, rule) {
   if (rule.strategy === 'package') return require.resolve(rule.replacement);
   if (rule.strategy === 'adapter') return require.resolve('../dist/' + rule.replacement);
@@ -340,6 +416,85 @@ test('only verified broken roots can recover after a failed host lookup', async 
       await save({ type: 'commonjs' });
     }
     assert.equal(probe(), undefined);
+  }
+});
+
+test('recovery for broken historical roots requires the published defect and a real JS file', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'phinbel-historical-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const caller = join(root, 'consumer.cjs');
+  const browser = { './index.js': './index.browser.js' };
+  const entry = {
+    browser: './index.browser.js',
+    require: './index.cjs',
+    import: './index.js',
+    types: 'index.d.ts',
+  };
+  for (const [manifest, fallback, missing] of [
+    [
+      { name: '@mongodb-js/zstd', version: '2.0.0-alpha.0', main: 'index.js' },
+      'lib/index.js',
+      ['index.js'],
+    ],
+    [
+      {
+        name: 'bigint-buffer',
+        version: '0.1.1',
+        main: 'build/src/node.js',
+        browser: { 'build/src/node.js': 'build/src/browser.js' },
+      },
+      'build/src/index.js',
+      ['build/src/node.js', 'build/src/browser.js'],
+    ],
+    [
+      {
+        name: 'nanoid',
+        version: '3.1.14',
+        type: 'module',
+        main: 'index.cjs',
+        module: 'index.js',
+        browser,
+        exports: { '.': entry, 'index.d.ts': 'index.d.ts' },
+      },
+      'index.browser.js',
+      [],
+    ],
+  ]) {
+    const { name, version } = manifest;
+    const dir = join(root, 'node_modules', name);
+    const file = join(dir, fallback);
+    await mkdir(dirname(file), { recursive: true });
+    const save = (patch) =>
+      writeFile(join(dir, 'package.json'), JSON.stringify({ ...manifest, ...patch }));
+    await save();
+    const probe = (options, kind = 'require') =>
+      createResolver(options).resolve(name, caller, null, kind);
+    assert.equal(probe(), undefined);
+    await writeFile(file, '');
+    const expected = createResolver().resolve(name, caller, file);
+    assert.ok(expected, name);
+    assert.equal(probe(), expected);
+    assert.equal(probe({}, 'import'), expected);
+    assert.equal(probe({ mode: 'audit' }), undefined);
+    assert.equal(probe({ registry: false }), undefined);
+    assert.equal(probe({ exclude: [name] }), undefined);
+    assert.equal(createResolver().resolve(name + '/other', caller, null), undefined);
+    for (const patch of [
+      { version: version + '.9' },
+      { name: 'different' },
+      { exports: { '.': entry } },
+      { main: 'custom.js' },
+    ]) {
+      await save(patch);
+      assert.equal(probe(), undefined);
+    }
+    await save();
+    for (const repaired of missing) {
+      const path = join(dir, repaired);
+      await writeFile(path, '');
+      assert.equal(probe(), undefined);
+      await rm(path);
+    }
   }
 });
 
