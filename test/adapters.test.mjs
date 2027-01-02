@@ -207,6 +207,16 @@ test('SDK adapters preserve padding rules, byte offsets, UTF-8 BOM and string ov
     assert.throws(() => strict.fromBase64(data), TypeError);
     assert.throws(() => smithy.fromBase64(data), TypeError);
   }
+  for (const [data, expected] of [
+    ['a\ud83db', '69'],
+    ['T\u0157Fu', '4c5b'],
+    ['YQ\u013d\u013dZg', '610660'],
+  ]) {
+    const bytes = early.fromBase64(data);
+    assert.equal(bytes.constructor, Uint8Array);
+    assert.deepEqual(bytes, new Uint8Array(Buffer.from(expected, 'hex')));
+    assert.throws(() => strict.fromBase64(data), TypeError);
+  }
   const text = adapter('@smithy/util-utf8', '2.2.0');
   const input = '\ufeff☕';
   const bytes = text.fromUtf8(input);
@@ -358,6 +368,122 @@ test('fixed-width adapters keep the low bytes with the native sign convention', 
   await typed.initNative();
   assert.equal(typed.getImplementation(), 'js');
   await assert.rejects(typed.setImplementation('native'), /not available/);
+});
+
+test('the private Buffer writes only complete hex pairs and stops at the first bad digit', () => {
+  const { Buffer: Local } = require('../dist/adapters/buffer-shim.cjs');
+  for (const input of ['1g', 'ddfX', 'A', 'aBc', 'ff12xxab', ' 1', '-a', '+1', '0x', 'aa00bB']) {
+    assert.equal(
+      Local.from(input, 'HEX').toString('hex'),
+      Buffer.from(input, 'hex').toString('hex'),
+    );
+    for (const size of [0, 1, 2, 4]) {
+      const write = (B) => {
+        const dest = B.alloc(6, 0x2a);
+        return [dest.write(input, 1, size, 'hex'), dest.toString('hex')];
+      };
+      assert.deepEqual(write(Local), write(Buffer), input + ' size ' + size);
+    }
+  }
+});
+
+test('Buffer conversions use Node 26.15 decoding even when the build runs on Node 24', () => {
+  const { Buffer: Local } = require('../dist/adapters/buffer-shim.cjs');
+  const fromString = [
+    adapter('buffer-from', '1.1.2'),
+    adapter('@aws-sdk/util-buffer-from', '1.0.0-gamma.7').fromString,
+    adapter('@aws-sdk/util-buffer-from', '1.0.0-rc.1').fromString,
+    adapter('@smithy/util-buffer-from', '4.5.2').fromString,
+  ];
+  // The low bytes of these non-ASCII code units are valid digits, '+' or '='.
+  // Check the Node 26.15 results independently of the test runner's Buffer.
+  for (const [input, encodings, hex] of [
+    ['\u0131\u0146', ['hex', 'HEX'], ''],
+    ['aa\u0131Fff', ['hex'], 'aa'],
+    ['a\ud83db', ['base64', 'BASE64URL'], '69'],
+    ['\u0141B', ['Base64', 'base64url'], ''],
+    ['YQ\u013dZg', ['base64', 'base64url'], '610660'],
+    ['f8\u012bADB9', ['base64', 'base64url'], '7fc00307'],
+    ['-_8\u0100=', ['base64', 'base64url'], 'fbff'],
+  ]) {
+    for (const encoding of encodings) {
+      assert.equal(Local.from(input, encoding).toString('hex'), hex);
+      for (const from of fromString) {
+        assert.deepEqual(from(input, encoding), Buffer.from(hex, 'hex'));
+      }
+      for (const length of [0, 1, 2, 6]) {
+        const dest = Local.alloc(8, 0x2a);
+        const expected = hex.slice(0, length * 2);
+        assert.equal(dest.write(input, 1, length, encoding), expected.length / 2);
+        assert.equal(dest.toString('hex'), '2a' + expected + '2a'.repeat(7 - expected.length / 2));
+      }
+    }
+  }
+});
+
+test('permissive Base64 adapters discard non-ASCII units after version-specific padding', () => {
+  const value = 'f8\u012bADB9';
+  const expected = Buffer.from('7fc00307', 'hex');
+  assert.equal(adapter('atob', '2.1.2')(value), expected.toString('latin1'));
+  for (const version of ['2.0.0', '2.3.3', '3.0.1']) {
+    const url = adapter('base64-url', version);
+    assert.equal(url.decode(value, 'hex'), '7fc00307');
+    assert.equal(url.encode(value, 'base64'), 'f8ADBw');
+    if (url.decodeBytes) {
+      assert.deepEqual(url.decodeBytes(value), new Uint8Array(expected));
+      assert.throws(() => url.decodeStrict(value), SyntaxError);
+    }
+  }
+  const url = adapter('base64url', '3.0.1');
+  assert.equal(url.toBase64(value), 'f8\u012bADB=');
+  assert.deepEqual(url.toBuffer(value), Buffer.from('7fc003', 'hex'));
+});
+
+test('base64url pads in bytes at the original string length', () => {
+  const original = require('base64url');
+  // The published pad-string helper writes UTF-8 into a buffer, then
+  // overwrites bytes starting at input.length, even inside a character.
+  assert.equal(original.toBase64('漢'), '\ufffd===');
+  for (const version of ['2.0.0', '3.0.0', '3.0.1']) {
+    const url = adapter('base64url', version);
+    for (const value of ['æ', '漢', '🍵!', 'a-漢b', '\ud800abcx', 'Zg', '-_8', Buffer.from('漢')]) {
+      assert.equal(url.toBase64(value), original.toBase64(value));
+      // Node 24 interprets the low byte of non-ASCII characters as Base64.
+      const encoded = original.toBase64(value).replace(/[^\x00-\x7f]/g, '');
+      assert.deepEqual(url.toBuffer(value), Buffer.from(encoded, 'base64'));
+    }
+  }
+});
+
+test('base64-url 2.x defaults falsy decoding encodings to UTF-8', () => {
+  for (const version of ['2.0.0', '2.3.3']) {
+    const url = adapter('base64-url', version);
+    for (const encoding of [undefined, '', null]) assert.equal(url.decode('4piV', encoding), '☕');
+    assert.throws(() => url.decode('4piV', 'invalid'), TypeError);
+  }
+});
+
+test('base64-url keeps string padding separate from base64url byte padding', () => {
+  const original = require('base64-url');
+  for (const version of ['2.0.0', '2.3.3', '3.0.1']) {
+    const url = adapter('base64-url', version);
+    for (const input of [Buffer.from('Zg'), Buffer.from('漢')]) {
+      assert.equal(url.unescape(input), original.unescape(input));
+      if (!url.decodeBytes)
+        assert.equal(
+          url.decode(input, 'hex'),
+          Buffer.from(original.unescape(input).replace(/[^\x00-\x7f]/g, ''), 'base64').toString(
+            'hex',
+          ),
+        );
+    }
+    for (const value of ['æ', '漢', '🍵!', 'a-漢b', 'ŁB', 'Zg', '-_8']) {
+      assert.equal(url.unescape(value), original.unescape(value));
+      const ascii = value.replace(/[^\x00-\x7f]/g, '');
+      assert.equal(url.decode(value, 'hex'), original.decode(ascii, 'hex'));
+      if (url.decodeBytes) assert.deepEqual(url.decodeBytes(value), original.decodeBytes(ascii));
+    }
+  }
 });
 
 test('the private Buffer matches Node for UTF-8 boundaries and unpadded base64url', () => {

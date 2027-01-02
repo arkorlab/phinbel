@@ -16,6 +16,9 @@ function throws(fn, type = Error) {
 
 const Bytes = globalThis.Buffer ?? Uint8Array;
 const encoder = new TextEncoder();
+// Plain Workers use our Node 26.15 shim. Native Workers retain their own Buffer.
+const malformed = 'a\ud83db';
+const decoded = globalThis.Buffer?.from(malformed, 'base64').toString('hex') ?? '69';
 
 async function exercise(name, version, entry, api) {
   const data = Bytes.from(encoder.encode('123456789'));
@@ -95,6 +98,8 @@ async function exercise(name, version, entry, api) {
     case 'safer-buffer': {
       const { Buffer: Local } = api;
       equal(Local.from('☕').toString('hex'), 'e29895');
+      equal(Local.from('ddfX', 'hex').toString('hex'), 'dd');
+      equal(Local.from(malformed, 'base64').toString('hex'), decoded);
       equal(Local.alloc(3).toString('hex'), '000000');
       equal(Local.isBuffer(Local.from(data)), true);
       throws(() => Local.from(3), TypeError);
@@ -194,6 +199,7 @@ async function exercise(name, version, entry, api) {
       equal(api, api.encode);
       equal(api('fbff', 'hex'), '-_8');
       equal(api.toBuffer('-_8').toString('hex'), 'fbff');
+      equal(api.toBase64('漢'), '\ufffd===');
       equal(api.decode('-_8', 'base64url'), '-_8');
       equal(api.decode(api('☕')), '☕');
       break;
@@ -201,6 +207,7 @@ async function exercise(name, version, entry, api) {
       equal(api.encode('fbff', 'hex'), '-_8');
       equal(api.decode('-_8', 'hex'), 'fbff');
       equal(api.unescape('-_8'), '+/8=');
+      equal(api.unescape('漢'), '漢===');
       if (version.startsWith('3.')) {
         equal(api.default.decodeStrict('4piV'), '☕');
         equal(api.decodeBytes('-_8').join(','), '251,255');
@@ -212,6 +219,8 @@ async function exercise(name, version, entry, api) {
     case '@smithy/util-buffer-from': {
       const bytes = (api.fromString ?? api)('e29895', 'hex');
       equal(bytes.toString(), '☕');
+      equal((api.fromString ?? api)('1g', 'hex').length, 0);
+      equal((api.fromString ?? api)(malformed, 'base64').toString('hex'), '69');
       equal((api.fromString ?? api)('-_8', 'base64url').toString('hex'), 'fbff');
       const part = (api.fromArrayBuffer ?? api)(bytes.buffer, bytes.byteOffset + 1, 2);
       equal(part.toString('hex'), '9895');
@@ -267,7 +276,10 @@ async function exercise(name, version, entry, api) {
       if (entry.endsWith('lzma.js') || entry.endsWith('XzStream.js')) {
         equal(api.hasThreads(), false);
         const compressed = api.xzSync('abc');
-        equal(Buffer.isBuffer(compressed), true);
+        equal(
+          globalThis.Buffer ? Buffer.isBuffer(compressed) : compressed instanceof Uint8Array,
+          true,
+        );
         equal(compressed[7], 0);
         equal(api.unxzSync(compressed).toString(), 'abc');
         throws(() => api.unxzSync(compressed, { memlimit: 1 }));
@@ -278,7 +290,10 @@ async function exercise(name, version, entry, api) {
         );
       const bytes = await callback(api.unxz, await callback(api.xz, 'abc'));
       equal(new TextDecoder().decode(bytes), 'abc');
-      if (api.xzAsync) {
+      if (/^[01]\./.test(version)) {
+        equal('xzAsync' in api, false);
+        equal('unxzAsync' in api, false);
+      } else {
         const compressed = await api.xzAsync('abc', { check: 4 });
         equal(compressed[7], 4);
         equal(new TextDecoder().decode(await api.unxzAsync(compressed)), 'abc');
@@ -466,6 +481,7 @@ async function exercise(name, version, entry, api) {
         (parseInt(version) < 3 || parseInt(version.split('.')[1]) < 32)
       ) {
         equal(api.fromBase64('ZA')[0], 100);
+        equal(api.fromBase64(malformed).join(','), '105');
       } else {
         throws(() => api.fromBase64('ZA'), TypeError);
       }
@@ -478,8 +494,11 @@ async function exercise(name, version, entry, api) {
 export function worker(cases) {
   return {
     async fetch() {
-      for (const [{ name, version, entry }, api] of cases) {
+      for (const [{ name, version, entry, names }, api] of cases) {
         try {
+          // Verify the split-import export list against the real CommonJS
+          // object, including properties added indirectly by a dependency.
+          if (names) equal(Object.keys(api).sort().join(), names.sort().join());
           await exercise(name, version, entry, api);
         } catch (error) {
           return new Response(name + '@' + version + '/' + entry + ' ' + error.stack, {

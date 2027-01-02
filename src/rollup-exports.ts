@@ -4,8 +4,8 @@ import { basename } from 'node:path';
 import type { Plugin } from 'rollup';
 
 interface Probe {
-  expected: Set<string>;
-  forward: (() => void)[];
+  prefix?: string;
+  warnings: { message: string; forward: () => void }[];
 }
 
 // node-resolve warns synchronously before returning null. Buffer only the
@@ -20,8 +20,9 @@ export function rollupExports() {
         if (level !== 'warn' || log.code !== 'PLUGIN_WARNING' || log.plugin !== 'node-resolve')
           return;
         const probe = pending.getStore();
-        if (probe?.expected.has(log.originalMessage ?? log.message)) {
-          probe.forward.push(() => this.warn(log));
+        const message = log.originalMessage ?? log.message;
+        if (probe?.prefix && message.startsWith(probe.prefix)) {
+          probe.warnings.push({ message, forward: () => this.warn(log) });
           return false;
         }
       },
@@ -31,28 +32,36 @@ export function rollupExports() {
   async function resolve<T>(
     source: string,
     importer: string,
-    entry: string,
+    entry: string | (() => string | undefined),
     files: Set<string>,
     host: () => Promise<T | null>,
   ) {
-    // Core verified both the importer's manifest and the real package
-    // directory. node-resolve uses either spelling with preserveSymlinks.
-    const probe: Probe = { expected: new Set(), forward: [] };
-    for (const file of files) {
-      if (basename(file) === 'package.json')
-        probe.expected.add(
-          `Could not resolve import "${source}" in ${importer} using exports defined in ${file}.`,
-        );
-    }
-    let recovered = false;
+    const prefix = `Could not resolve import "${source}" in ${importer} using exports defined in `;
+    const probe: Probe = { prefix, warnings: [] };
+    let recovered: string | undefined;
     try {
       const selected = await pending.run(probe, host);
       if (selected) return selected;
-      recovered = true;
-      return entry;
+      recovered = typeof entry === 'function' ? entry() : entry;
+      return recovered;
     } finally {
-      probe.expected.clear();
-      if (!recovered) for (const forward of probe.forward) forward();
+      probe.prefix = undefined;
+      // Core verified the importer's manifest and the real package directory.
+      // node-resolve uses either spelling with preserveSymlinks.
+      const invalidMap =
+        ' Invalid "exports" field. All keys must either start with ./, or without one.';
+      for (const { message, forward } of probe.warnings) {
+        const expected =
+          recovered &&
+          [...files].some((file) => {
+            if (basename(file) !== 'package.json') return false;
+            const diagnostic = prefix + file + '.';
+            return (
+              message === diagnostic || (source === 'nanoid' && message === diagnostic + invalidMap)
+            );
+          });
+        if (!expected) forward();
+      }
     }
   }
 

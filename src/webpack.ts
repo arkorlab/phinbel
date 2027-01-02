@@ -4,7 +4,7 @@ import type enhancedResolve from 'enhanced-resolve';
 import type { UnpluginOptions } from 'unplugin';
 
 import { createResolver, type Options } from './core.js';
-import { requestNames, transformFilter } from './filters.js';
+import { requestNames, transformFilter, xzAlias } from './filters.js';
 import { getRegistry } from './registry.js';
 import { workerExternal } from './runtime-bindings.js';
 import { workerTarget } from './wrangler.js';
@@ -16,16 +16,22 @@ export function compilerRuntime(
   compiler: { context: string; options: { resolve: { conditionNames?: readonly string[] } } },
   registry: ReturnType<typeof getRegistry>,
 ) {
-  const infer =
-    options.nodeCompat === undefined &&
-    compiler.options.resolve.conditionNames?.includes('workerd');
+  // The compiler expands resolve defaults after plugin setup and may replace
+  // conditionNames. Capture the configured target before deferring file I/O.
+  const workerd = compiler.options.resolve.conditionNames?.includes('workerd');
+  const infer = options.nodeCompat === undefined && workerd;
   // Both the resolver and the source loader need the same Worker settings.
   // Avoid reading project metadata until one of them actually matches.
   let runtime: ReturnType<typeof initialize> | undefined;
   function initialize() {
-    const target = infer ? workerTarget(compiler.context) : undefined;
-    // A v1 Worker has node: imports but lacks both global Buffer and process.
-    return { target, allowNative: target ? target.globalBuffer === true : undefined };
+    const detected =
+      options.nodeCompat !== false && workerd ? workerTarget(compiler.context) : undefined;
+    // Keep explicit dependency support settings, but do not bind native
+    // facades via process.getBuiltinModule on a v1 Worker.
+    const target = infer ? detected : undefined;
+    const allowNative =
+      target || detected?.nodeCompat ? detected?.globalBuffer === true : undefined;
+    return { target, allowNative };
   }
   const settings = () => (runtime ??= initialize());
   let resolver: ReturnType<typeof createResolver> | undefined;
@@ -36,7 +42,7 @@ export function compilerRuntime(
     resolve,
     settings,
     get allowNative() {
-      return options.nodeCompat ?? settings().allowNative;
+      return options.nodeCompat === false ? false : settings().allowNative;
     },
     loader: test && {
       test,
@@ -66,6 +72,7 @@ interface ModuleRequest {
 }
 
 interface HostResolver {
+  options?: { alias?: unknown };
   resolve(
     contextInfo: object,
     context: string,
@@ -95,7 +102,7 @@ export function webpackHooks(
   ) {
     const { request, contextInfo, context } = data;
     const importer = contextInfo.issuer;
-    if (!importer) return;
+    if (!importer || xzAlias(options, request, host.options?.alias)) return;
     const original = await new Promise<string | null | false>((done) => {
       host.resolve(contextInfo, context, request, dependencies, (error, result, resource) => {
         // The serialized result escapes literal hashes. Only the resource path

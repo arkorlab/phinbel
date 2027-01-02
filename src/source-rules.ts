@@ -25,6 +25,14 @@ function filePattern(rules: typeof sourceRules) {
 
 export const sourceFilter = filePattern(sourceRules);
 
+export function moduleExportsProxy(file: string) {
+  return (
+    'const api = require(' +
+    JSON.stringify(file) +
+    '); module.exports = api["module.exports"] ?? api;'
+  );
+}
+
 export function activeSourceFilter(rules: typeof sourceRules) {
   if (!rules.length) return;
   return rules.length === sourceRules.length ? sourceFilter : filePattern(rules);
@@ -152,6 +160,15 @@ const xzLoader = [
   "const liblzma = require('node-gyp-build')(bindingPath);",
 ].join('\n');
 
+// CoffeeScript emits a separate assignment for the native binding. Match the
+// assignment too, so a mention of the addon in a string isn't a loader.
+const legacyXZLoader =
+  /^([ \t]*liblzma = )(?:require\(['"]\.\.\/build\/Release\/(?:node-liblzma|node_libxz)\.node['"]\)|require\('node-gyp-build'\)\(binding_path\));/m;
+
+export function isLegacyXZWrapper(code: string) {
+  return legacyXZLoader.test(code);
+}
+
 function xz(entry: string, file: string, code: string) {
   switch (entry) {
     case 'lib/lzma.inline.js':
@@ -192,13 +209,10 @@ function xz(entry: string, file: string, code: string) {
       .replace('os.cpus().length', '1');
   }
 
-  // The older CoffeeScript builds loaded the addon directly or via node-gyp-build.
-  const addon =
-    /require\(['"]\.\.\/build\/Release\/(?:node-liblzma|node_libxz)\.node['"]\)|require\('node-gyp-build'\)\(binding_path\)/;
-  if (!addon.test(code)) return code;
+  if (!isLegacyXZWrapper(code)) return code;
   return code
     .replace("binding_path = path.resolve(path.join(__dirname, '..'));", '')
-    .replace(addon, () => 'require(' + binding + ')')
+    .replace(legacyXZLoader, (_, prefix) => prefix + 'require(' + binding + ');')
     .replace('os.cpus().length', '1');
 }
 

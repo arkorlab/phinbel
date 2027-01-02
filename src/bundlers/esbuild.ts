@@ -1,15 +1,25 @@
 import { readFileSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
 import type { Plugin } from 'esbuild';
 
 import { loadOptions, type PluginOptions } from '../config.js';
 import { createResolver } from '../core.js';
 import { workerWasm } from '../embedded-wasm.js';
-import { browserDisabled, browserProbe } from '../esbuild-browser.js';
-import { requestFilter, requestNames, transformFilter } from '../filters.js';
-import { getRegistry } from '../registry.js';
+import {
+  browserDisabled,
+  browserProbe,
+  moduleExportsNamespace,
+  utf8Entries,
+} from '../esbuild-browser.js';
+import { requestFilter, requestNames, transformFilter, xzAlias } from '../filters.js';
+import { getRegistry, getSourceRules } from '../registry.js';
 import { nativeBinding } from '../runtime-bindings.js';
+import { moduleExportsProxy } from '../source-rules.js';
 import { provides as workerProvides, workerTarget } from '../wrangler.js';
+
+const adapters = join(import.meta.dirname, '../adapters/');
+const commonJSNamespace = 'phinbel-commonjs';
 
 // Shared with the root unplugin factory. The dedicated entry point doesn't
 // need the other bundler integrations or their dependencies.
@@ -32,7 +42,7 @@ export function phinbel(inline: PluginOptions = {}): Plugin {
         const target = infer ? workerTarget(absWorkingDir) : undefined;
         const resolver = createResolver(options, {
           target,
-          allowNative: target ? !iife : undefined,
+          allowNative: !iife,
           unverified: infer
             ? (source, requirement) => unverified.add(source + ' requires ' + requirement)
             : undefined,
@@ -74,6 +84,29 @@ export function phinbel(inline: PluginOptions = {}): Plugin {
         });
       }
       if (!names.size) return;
+      const preserveUtf8 = utf8Entries(build, names);
+      if (build.initialOptions.splitting) {
+        build.onLoad({ filter: /.*/, namespace: commonJSNamespace }, ({ path, pluginData }) => ({
+          contents:
+            'export { default, ' + pluginData.join(', ') + ' } from ' + JSON.stringify(path),
+          resolveDir: dirname(path),
+        }));
+      }
+      if (
+        preserveUtf8 ||
+        getSourceRules(registry).some((rule) => rule.requireModuleExports && names.has(rule.name))
+      ) {
+        build.onLoad(
+          { filter: /.*/, namespace: moduleExportsNamespace },
+          ({ path, pluginData }) => ({
+            contents:
+              pluginData === 'default'
+                ? 'module.exports = require(' + JSON.stringify(path) + ').default'
+                : moduleExportsProxy(path),
+            resolveDir: dirname(path),
+          }),
+        );
+      }
       const sourceFilter = transformFilter(options, registry);
       // A disabled registry can still have project overrides. Those need
       // resolution only, without Wasm hooks or changes to the host's loaders.
@@ -96,7 +129,8 @@ export function phinbel(inline: PluginOptions = {}): Plugin {
         // The compat adapters themselves import workerd's built-ins.
         // A plain esbuild browser build has no resolver for those URLs.
         if (nativeBinding(args.path, args.importer)) return { path: args.path, external: true };
-        if (!names.has(args.path)) return;
+        if (!names.has(args.path) || xzAlias(options, args.path, build.initialOptions.alias))
+          return;
         const { resolver } = (state ??= initialize());
         const original = await build.resolve(args.path, {
           kind: args.kind,
@@ -118,14 +152,32 @@ export function phinbel(inline: PluginOptions = {}): Plugin {
           // Leave esbuild in charge of emitting its disabled module.
           return;
         }
-        let path, errors;
+        let path, errors, namespace, pluginData;
         try {
           path = resolver.resolve(
             args.path,
             args.importer,
             original.errors.length ? null : original.path,
             kind,
-            { fileDependencies: inputs, missingDependencies: inputs },
+            {
+              fileDependencies: inputs,
+              missingDependencies: inputs,
+              importCommonJS:
+                build.initialOptions.splitting && args.kind === 'dynamic-import'
+                  ? (file, names) => {
+                      namespace = commonJSNamespace;
+                      pluginData = names;
+                      return file;
+                    }
+                  : undefined,
+              requireModuleExports:
+                args.kind === 'require-call'
+                  ? (file) => {
+                      namespace = moduleExportsNamespace;
+                      return file;
+                    }
+                  : undefined,
+            },
           );
         } catch (error) {
           // Keep watching missing candidates even when no override resolves yet.
@@ -142,7 +194,32 @@ export function phinbel(inline: PluginOptions = {}): Plugin {
         const watchFiles = [...inputs].filter(
           (file) => !statSync(file, { throwIfNoEntry: false })?.isDirectory(),
         );
-        return { path, errors, watchFiles };
+        if (
+          !errors &&
+          path?.startsWith(adapters) &&
+          !Object.hasOwn(options.overrides ?? {}, args.path)
+        ) {
+          if (preserveUtf8?.(original.path, path, watchFiles)) {
+            // Keep the CommonJS object itself as the require() result, while
+            // the merged ESM namespace also exposes its named properties.
+            if (args.kind === 'require-call' && path.endsWith('.cjs'))
+              return {
+                path: original.path,
+                namespace: moduleExportsNamespace,
+                pluginData: 'default',
+                watchFiles,
+              };
+            return;
+          }
+          // Use the ESM re-export generated alongside the shipped adapter.
+          if (
+            build.initialOptions.splitting &&
+            args.kind === 'dynamic-import' &&
+            path.endsWith('.cjs')
+          )
+            path += '.mjs';
+        }
+        return { path, namespace, pluginData, errors, watchFiles };
       });
     },
   };

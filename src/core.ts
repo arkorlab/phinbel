@@ -4,12 +4,13 @@ import { basename, dirname, isAbsolute, join, relative, resolve as absolute, sep
 
 import type enhancedResolve from 'enhanced-resolve';
 
+import { commonJSNames } from './commonjs.js';
 import { requestNames } from './filters.js';
 import { warnFinding } from './findings.js';
 import { getRegistry, getSourceRules, type CompatibilityRegistry } from './registry.js';
-import { awsCjsOnly, runtimeSources, xzImportOnly } from './rules.js';
+import { awsCjsOnly, crcStream, runtimeSources, xzImportOnly, xzMissing } from './rules.js';
 import { nativeBinding } from './runtime-bindings.js';
-import { rewriteSource, sourceFilter } from './source-rules.js';
+import { isLegacyXZWrapper, rewriteSource, sourceFilter } from './source-rules.js';
 import { provides as workerProvides, type WorkerTarget } from './wrangler.js';
 
 export { sourceRules } from './rules.js';
@@ -145,6 +146,12 @@ function packageAt(file: string, dependencies?: enhancedResolve.ResolveContext) 
 // from a nested dependency. Prefer Worker and browser exports over Node's.
 type ImportKind = 'import' | 'require';
 type EntryKind = ImportKind | (() => ImportKind);
+type ResolveContext = enhancedResolve.ResolveContext & {
+  /** Hosts without Node's 'module.exports' interop can supply a local CommonJS proxy. */
+  requireModuleExports?: (file: string) => string;
+  /** A host that cannot discover CommonJS names across chunks can re-export them. */
+  importCommonJS?: (file: string, names: string[]) => string;
+};
 interface EntryContext {
   dependencies?: enhancedResolve.ResolveContext;
   cacheComponents?: boolean;
@@ -261,6 +268,13 @@ function lookup(source: string, importer: string) {
   try {
     return createRequire(importer).resolve(source);
   } catch (error) {
+    // Nano ID 3.1.14 mixes export conditions and subpaths. The recovery
+    // below checks the exact package metadata before accepting its JS.
+    if (
+      source === 'nanoid' &&
+      (error as NodeJS.ErrnoException).code === 'ERR_INVALID_PACKAGE_CONFIG'
+    )
+      return;
     if (
       ['MODULE_NOT_FOUND', 'ERR_PACKAGE_PATH_NOT_EXPORTED'].includes(
         (error as NodeJS.ErrnoException).code ?? '',
@@ -271,6 +285,30 @@ function lookup(source: string, importer: string) {
   }
 }
 
+// Some bundlers fall through a missing main file to a hoisted copy of XZ.
+// Recover the nearer version only when the selected file is a normal root
+// farther along this importer's search path. Aliases to other files win.
+function hoistedXZ(importer: string, nearest: string, selected: string) {
+  const dir = dirname(dirname(selected));
+  if (
+    installedName(dir) !== 'node-liblzma' ||
+    !['lib/lzma.js', 'lib/lzma.browser.js', 'lib/XzStream.js'].some(
+      (entry) => join(dir, entry) === selected,
+    )
+  )
+    return false;
+  const paths = createRequire(importer).resolve.paths('node-liblzma') ?? [];
+  const index = paths.indexOf(dirname(nearest));
+  if (index < 0) return false;
+  return paths.slice(index + 1).some((path) => {
+    const copy = join(path, 'node-liblzma');
+    return (
+      copy === dir ||
+      (statSync(copy, { throwIfNoEntry: false })?.isDirectory() && realpathSync(copy) === dir)
+    );
+  });
+}
+
 // A few published roots fail *before* the resolver sees a file. Only
 // recover the exact known metadata defects, from the importer's own copy.
 // Never fall back through an arbitrary exports map or to a parent version.
@@ -279,14 +317,17 @@ function publishedEntry(
   importer: string,
   kind: ImportKind | undefined,
   dependencies?: enhancedResolve.ResolveContext,
+  selectedFile?: string,
 ) {
   if (
     source !== 'crypto-random-string' &&
     source !== 'bigint-buffer' &&
+    source !== 'nanoid' &&
+    source !== '@mongodb-js/zstd' &&
     source !== '@aws-sdk/util-utf8-node' &&
     source !== '@aws-sdk/util-base64-node' &&
     source !== '@aws-sdk/util-buffer-from' &&
-    !(source === 'node-liblzma' && kind === 'require')
+    source !== 'node-liblzma'
   )
     return;
   if (!fileId(importer)) return;
@@ -298,6 +339,13 @@ function publishedEntry(
   const dir = dirname(manifest);
   const main = source === 'crypto-random-string' ? './browser.js' : pkg.main;
   if (!text(main)) return;
+  let selected = main;
+  function missing(path: string) {
+    const file = join(dir, path);
+    if (statSync(file, { throwIfNoEntry: false })) return false;
+    dependencies?.missingDependencies?.add(file);
+    return true;
+  }
   if (source === 'crypto-random-string') {
     // 5.0.0 has neither a default nor a workerd export. Use its own
     // browser entry only if the host couldn't select an implementation.
@@ -314,8 +362,28 @@ function publishedEntry(
     )
       return;
   } else if (source === 'node-liblzma') {
+    const version = pkg.version;
+    const legacy = xzMissing.find(
+      (row) => row.versions.includes(version) && main === './' + row.entries[0],
+    );
+    if (
+      legacy &&
+      pkg.type === undefined &&
+      pkg.exports === undefined &&
+      pkg.module === undefined &&
+      pkg.browser === undefined &&
+      installedName(dir) === source &&
+      missing(main) &&
+      // Turbopack's importer loader can run before normal directory resolution.
+      ['index.js', 'index.json', 'index.node'].every(missing) &&
+      (!selectedFile || hoistedXZ(importer, dir, selectedFile))
+    ) {
+      return { version, missing: main, replacement: legacy.missingReplacement };
+    }
+    if (selectedFile) return;
     const root = record(pkg.exports) && pkg.exports['.'];
     if (
+      kind !== 'require' ||
       !xzImportOnly.includes(pkg.version) ||
       pkg.type !== 'module' ||
       main !== './lib/lzma.js' ||
@@ -324,17 +392,56 @@ function publishedEntry(
       Object.keys(root).some((key) => key !== 'import' && key !== 'types')
     )
       return;
+  } else if (source === 'nanoid') {
+    const map = pkg.exports;
+    const root = record(map) && map['.'];
+    if (
+      pkg.version !== '3.1.14' ||
+      pkg.type !== 'module' ||
+      main !== 'index.cjs' ||
+      pkg.module !== 'index.js' ||
+      !record(pkg.browser) ||
+      pkg.browser['./index.js'] !== './index.browser.js' ||
+      !record(map) ||
+      map['index.d.ts'] !== 'index.d.ts' ||
+      Object.keys(map).some((key) => !key.startsWith('.') && key !== 'index.d.ts') ||
+      !record(root) ||
+      root.browser !== './index.browser.js' ||
+      root.require !== './index.cjs' ||
+      root.import !== './index.js' ||
+      root.types !== 'index.d.ts' ||
+      Object.keys(root).length !== 4
+    )
+      return;
+    selected = root.browser;
   } else if (pkg.exports !== undefined) return;
-  else if (source === 'bigint-buffer') {
+  else if (source === '@mongodb-js/zstd') {
+    // This prerelease put the same loader as 2.0.0 under lib/ but kept
+    // the 1.x main field. Never supersede a repaired package.
+    if (
+      pkg.version !== '2.0.0-alpha.0' ||
+      main !== 'index.js' ||
+      pkg.module !== undefined ||
+      pkg.browser !== undefined ||
+      !missing(main)
+    )
+      return;
+    selected = 'lib/index.js';
+  } else if (source === 'bigint-buffer') {
     // The browser map omits "./" on both sides.
-    if (!['0.1.0', '0.1.2', '0.1.3'].includes(pkg.version)) return;
-    const base = pkg.version === '0.1.0' ? 'build/src/' : 'dist/';
+    if (!['0.1.0', '0.1.1', '0.1.2', '0.1.3'].includes(pkg.version)) return;
+    const base = pkg.version === '0.1.0' || pkg.version === '0.1.1' ? 'build/src/' : 'dist/';
     if (
       main !== base + 'node.js' ||
       !record(pkg.browser) ||
       pkg.browser[main] !== base + 'browser.js'
     )
       return;
+    if (pkg.version === '0.1.1') {
+      // Neither advertised variant was shipped. Only the shared build exists.
+      if (pkg.module !== undefined || !missing(main) || !missing(base + 'browser.js')) return;
+      selected = base + 'index.js';
+    }
   } else {
     // The SDK gamma releases advertise a module file they did not ship.
     if (
@@ -343,11 +450,9 @@ function publishedEntry(
       pkg.module !== './dist/es/index.js'
     )
       return;
-    const absent = join(dir, pkg.module);
-    if (statSync(absent, { throwIfNoEntry: false })) return;
-    dependencies?.missingDependencies?.add(absent);
+    if (!missing(pkg.module)) return;
   }
-  const file = join(dir, main);
+  const file = join(dir, selected);
   if (!statSync(file, { throwIfNoEntry: false })?.isFile()) {
     dependencies?.missingDependencies?.add(file);
     return;
@@ -355,7 +460,7 @@ function publishedEntry(
   dependencies?.fileDependencies?.add(file);
   const entry = realpathSync(file);
   const packageDir = realpathSync(dir);
-  if (entry !== join(packageDir, main)) return;
+  if (entry !== join(packageDir, selected)) return;
   const installed = packageAt(entry, dependencies);
   if (
     installed?.source !== source ||
@@ -459,6 +564,9 @@ export function createResolver(options: Options = {}, runtime: RuntimeContext = 
     );
     if (!rule) return;
     const context = { source, version, importer: file, resolved: file };
+    // An application may have supplied its own JS in place of the missing
+    // wrapper. Impose the Node requirements only on a recognized addon load.
+    if (rule.missingReplacement && !isLegacyXZWrapper(code)) return;
     if (rule.needsNode && buffer === undefined)
       runtime.unverified?.(source, 'Node.js built-ins and global Buffer');
     if (rule.needsNode && buffer === false) {
@@ -487,7 +595,7 @@ export function createResolver(options: Options = {}, runtime: RuntimeContext = 
     resolved: string | undefined,
     pkg: ReturnType<typeof packageAt>,
     kind?: EntryKind,
-    dependencies?: enhancedResolve.ResolveContext,
+    dependencies?: ResolveContext,
     hasStream = modules,
   ) {
     const version = pkg?.version ?? 'unknown';
@@ -517,18 +625,42 @@ export function createResolver(options: Options = {}, runtime: RuntimeContext = 
     if (!resolved || !pkg || source !== pkg.name) return;
     const reason = unsupported.get(source);
     if (reason) return report('unsupported', reason);
+    const entry = relative(pkg.dir, resolved).split(sep).join('/');
+    function importCommonJS(file: string) {
+      if (kind !== 'import' || !dependencies?.importCommonJS || options.mode === 'audit') return;
+      const names = commonJSNames(source, version, entry);
+      if (!names) return;
+      // A user-provided replacement for an absent wrapper has its own API.
+      // Only re-export the named API of a recognized CoffeeScript build.
+      if (edit?.missingReplacement && !isLegacyXZWrapper(readFileSync(file, 'utf8'))) return;
+      return dependencies.importCommonJS(file, names);
+    }
     const candidates = rules.filter((rule) => rule.name === source && rule.version === version);
     const guard = guarded.get(source);
-    const entry = relative(pkg.dir, resolved).split(sep).join('/');
-    if (
-      sourceRules.some(
-        (rule) =>
-          rule.name === source &&
-          rule.versions.includes(version) &&
-          ((!guard && candidates.length === 0) || rule.entries.includes(entry)),
+    const edit = sourceRules.find(
+      (rule) =>
+        rule.name === source &&
+        rule.versions.includes(version) &&
+        ((!guard && candidates.length === 0) || rule.entries.includes(entry)),
+    );
+    if (edit) {
+      // Keep the actual ESM file in the graph. Its normal source transform
+      // owns the compatibility check and the single diagnostic for that file.
+      if (
+        edit.requireModuleExports &&
+        kind === 'require' &&
+        dependencies?.requireModuleExports &&
+        options.mode !== 'audit' &&
+        buffer !== false &&
+        pkg.source === source &&
+        sourceFilter.test(resolved) &&
+        edit.entries.includes(entry)
       )
-    )
+        return dependencies.requireModuleExports(resolved);
+      if (pkg.source === source && (!edit.needsNode || buffer !== false))
+        return importCommonJS(resolved);
       return;
+    }
     if (!candidates.length)
       return guard
         ? report('unsupported', guard)
@@ -556,10 +688,16 @@ export function createResolver(options: Options = {}, runtime: RuntimeContext = 
         'The JS implementation needs node:stream. Enable nodejs_compat.',
       );
     }
-    if (rule.strategy === 'bundled' && entry === rule.replacement) return;
+    if (rule.strategy === 'bundled' && entry === rule.replacement) return importCommonJS(resolved);
     // Resolve a delegated API from the package using it. Two copies of
     // the same entry can rely on different versions of that dependency.
     let replacement = rule.replacement;
+    if (
+      rule.strategy === 'adapter' &&
+      replacement === crcStream.native &&
+      runtime.allowNative === false
+    )
+      replacement = crcStream.portable;
     if (rule.variant) {
       const { dependency, versions } = rule.variant;
       const manifest = lookup(dependency + '/package.json', resolved);
@@ -579,7 +717,10 @@ export function createResolver(options: Options = {}, runtime: RuntimeContext = 
       return report('unsupported', 'Expected fallback is missing: ' + rule.replacement);
     }
     dependencies?.fileDependencies?.add(target);
-    return report('replace', rule.reason, target);
+    const result = report('replace', rule.reason, target);
+    if (result && (rule.strategy === 'bundled' || rule.strategy === 'package'))
+      return importCommonJS(result) ?? result;
+    return result;
   }
 
   // null means the host failed to resolve this import under Worker conditions.
@@ -589,7 +730,7 @@ export function createResolver(options: Options = {}, runtime: RuntimeContext = 
     importer: string,
     resolved?: string | null,
     kind?: ImportKind,
-    dependencies?: enhancedResolve.ResolveContext,
+    dependencies?: ResolveContext,
     native = options.nodeCompat ?? workerProvides(runtime.target, runtimeSources.get(source)?.host),
   ) {
     if (!has(source)) return;
@@ -630,53 +771,81 @@ export function createResolver(options: Options = {}, runtime: RuntimeContext = 
     }
     const file =
       resolved === undefined && isAbsolute(importer) ? lookup(source, importer) : resolved;
+    if (file && !fileId(file)) return;
+    if (
+      (!file || source === 'node-liblzma') &&
+      !overrides.has(source) &&
+      options.mode !== 'audit' &&
+      (source === 'node-liblzma' || source === 'crypto-random-string'
+        ? registry.builtins?.includes(source)
+        : rules.some((r) => r.name === source && r.strategy === 'adapter'))
+    ) {
+      let recovered;
+      try {
+        recovered = publishedEntry(source, importer, kind, dependencies, file ?? undefined);
+      } catch {
+        // This probe is optional. If the manifest or entry cannot be read
+        // and verified, keep the host's original resolution.
+      }
+      if (recovered?.replacement !== undefined) {
+        const replacement = join(import.meta.dirname, recovered.replacement);
+        const context = { source, importer, version: recovered.version };
+        if (!statSync(replacement, { throwIfNoEntry: false })?.isFile()) {
+          dependencies?.missingDependencies?.add(replacement);
+          notify({
+            ...context,
+            action: 'unsupported',
+            reason: 'Expected fallback is missing: ' + recovered.replacement,
+          });
+          return;
+        }
+        dependencies?.fileDependencies?.add(replacement);
+        if (
+          notify({
+            ...context,
+            action: 'replace',
+            reason:
+              'Use the legacy XZ adapter because ' + recovered.missing + ' was not installed.',
+            replacement,
+          })
+        )
+          return replacement;
+        return;
+      }
+      if (recovered) {
+        const { entry, pkg } = recovered;
+        const path = relative(pkg.dir, entry).split(sep).join('/');
+        if (source === 'node-liblzma' || source === 'crypto-random-string') {
+          // Let the normal source transform handle the ESM entry and its
+          // runtime requirements, exactly as for an import.
+          if (
+            sourceFilter.test(entry) &&
+            sourceRules.some(
+              (r) =>
+                r.name === source && r.versions.includes(pkg.version) && r.entries.includes(path),
+            )
+          )
+            return entry;
+          return;
+        }
+        if (
+          !rules.some(
+            (r) =>
+              r.name === source &&
+              r.version === pkg.version &&
+              r.entry === path &&
+              r.strategy === 'adapter',
+          )
+        )
+          return;
+        return decide(source, importer, entry, pkg, kind, dependencies);
+      }
+    }
     if (!file) {
       if (overrides.has(source))
         return decide(source, importer, undefined, undefined, kind, dependencies);
-      if (options.mode === 'audit') return;
-      if (
-        source === 'node-liblzma' || source === 'crypto-random-string'
-          ? !registry.builtins?.includes(source)
-          : !rules.some((r) => r.name === source && r.strategy === 'adapter')
-      )
-        return;
-      let recovered;
-      try {
-        recovered = publishedEntry(source, importer, kind, dependencies);
-      } catch {
-        // This probe is optional. If the manifest or entry cannot be read
-        // and verified, preserve the host's original resolution failure.
-        return;
-      }
-      if (!recovered) return;
-      const { entry, pkg } = recovered;
-      const path = relative(pkg.dir, entry).split(sep).join('/');
-      if (source === 'node-liblzma' || source === 'crypto-random-string') {
-        // Let the normal source transform handle the ESM entry and its
-        // runtime requirements, exactly as for an import.
-        if (
-          sourceFilter.test(entry) &&
-          sourceRules.some(
-            (r) =>
-              r.name === source && r.versions.includes(pkg.version) && r.entries.includes(path),
-          )
-        )
-          return entry;
-        return;
-      }
-      if (
-        !rules.some(
-          (r) =>
-            r.name === source &&
-            r.version === pkg.version &&
-            r.entry === path &&
-            r.strategy === 'adapter',
-        )
-      )
-        return;
-      return decide(source, importer, entry, pkg, kind, dependencies);
+      return;
     }
-    if (!fileId(file)) return;
     return decide(
       source,
       importer,

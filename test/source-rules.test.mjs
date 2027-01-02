@@ -12,6 +12,31 @@ import { request } from './workerd.mjs';
 
 const require = createRequire(import.meta.url);
 
+test('CLI preserves the SFTP constructor across require and both ESM imports', async (t) => {
+  const { code, findings } = await build(
+    t,
+    `
+    import Client from 'ssh2-sftp-client'
+    const Required = require('ssh2-sftp-client')
+    export default { async fetch() {
+      const ns = await import('ssh2-sftp-client')
+      return Response.json([
+        new Required().version, Required === Client, Required === ns.default,
+        Required === ns['module.exports']
+      ])
+    } }
+  `,
+  );
+  const matches = findings.filter(({ source }) => source === 'ssh2-sftp-client');
+  assert.equal(matches.length, 1);
+  assert.equal(matches[0].action, 'replace');
+  assert.equal(matches[0].importer, matches[0].resolved);
+  assert.deepEqual(await request(code), {
+    status: 200,
+    body: JSON.stringify(['13.0.1', true, true, true]),
+  });
+});
+
 test('only the old XZ wrapper forwards its discarded memlimit', async (t) => {
   const root = await mkdtemp(join(import.meta.dirname, 'worker-scope-'));
   t.after(() => rm(root, { recursive: true, force: true }));

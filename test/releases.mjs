@@ -12,6 +12,7 @@ import { transform } from 'esbuild';
 import { createResolver, rules, sourceRules } from 'phinbel/core';
 import { extract } from 'tar';
 
+import { commonJSNames } from '../dist/commonjs.js';
 import { packageRules } from '../dist/package-source.js';
 import { wasmModules } from './worker-build.mjs';
 import { request } from './workerd.mjs';
@@ -148,6 +149,19 @@ function entryFiles(pkg) {
   });
 }
 
+function describe(name, version, entry) {
+  const names = commonJSNames(name, version, entry.replace(/^\.\//, ''));
+  return JSON.stringify({ name, version, entry, names });
+}
+
+// These archives include the implementation but Node cannot resolve the
+// public root. Check the published failure as well as Phinbel's recovery.
+const brokenRoots = new Map([
+  ['@mongodb-js/zstd@2.0.0-alpha.0', ['MODULE_NOT_FOUND', 'lib/index.js']],
+  ['bigint-buffer@0.1.1', ['MODULE_NOT_FOUND', 'build/src/index.js']],
+  ['nanoid@3.1.14', ['ERR_INVALID_PACKAGE_CONFIG', 'index.browser.js']],
+]);
+
 test('every published version and entry has a working replacement', async (t) => {
   const root = await mkdtemp(join(import.meta.dirname, 'worker-releases-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -174,21 +188,33 @@ test('every published version and entry has a working replacement', async (t) =>
       const manifest = await unpack(root, dir, name, { version, filename });
       // A file can exist even when the package's exports map is invalid.
       // Resolve the real bare import before checking the other host conditions.
-      const main = createRequire(join(parent, version, 'consumer.cjs')).resolve(name);
-      assert.ok(
-        versions
-          .get(version)
-          .some(
-            (rule) =>
-              join(dir, rule.entry) === main ||
-              (rule.preferNode && join(dir, rule.replacement) === main),
-          ),
-        main,
-      );
+      const consumer = join(parent, version, 'consumer.cjs');
+      const require = createRequire(consumer);
+      const broken = brokenRoots.get(name + '@' + version);
+      if (broken) {
+        const [code, path] = broken;
+        assert.throws(() => require.resolve(name), { code });
+        const target = resolver.resolveEntry(join(dir, path));
+        assert.ok(target, path);
+        for (const kind of ['import', 'require'])
+          assert.equal(resolver.resolve(name, consumer, null, kind), target);
+      } else {
+        const main = require.resolve(name);
+        assert.ok(
+          versions
+            .get(version)
+            .some(
+              (rule) =>
+                join(dir, rule.entry) === main ||
+                (rule.preferNode && join(dir, rule.replacement) === main),
+            ),
+          main,
+        );
+      }
       for (const rule of versions.get(version)) {
         const file = join(dir, rule.entry);
         const id = name + '@' + version + '/' + rule.entry;
-        assert.ok(entryFiles(manifest).includes(rule.entry), id);
+        assert.ok(entryFiles(manifest).includes(rule.entry) || rule.entry === broken?.[1], id);
         assert.ok((await stat(file)).isFile(), id);
         const target = resolver.resolveEntry(file);
         assert.ok(target, id);
@@ -203,7 +229,7 @@ test('every published version and entry has a working replacement', async (t) =>
         }
         // Pass the selected files through the real CLI, including format
         // variants that one set of bundler conditions cannot select together.
-        const info = JSON.stringify({ name, version, entry: rule.entry });
+        const info = describe(name, version, rule.entry);
         const call = '[' + info + ', require(' + JSON.stringify(target) + ')]';
         calls.push(call);
         if (!rule.needsBuffer && !rule.needsStream) web.push(call);
@@ -287,6 +313,26 @@ test('the published files with source rules can be bundled and used in workerd',
       const dir = join(parent, name + '@' + version, 'node_modules', name);
       const manifest = await unpack(root, dir, name, archive);
       for (const row of rows.filter((rule) => rule.versions.includes(version))) {
+        if (row.missingReplacement) {
+          // These tarballs omit their generated JS. Exercise the actual bare
+          // request from each package's consumer, including plain Workers.
+          assert.deepEqual(row.entries, [manifest.main.slice(2)]);
+          await assert.rejects(stat(join(dir, manifest.main)), { code: 'ENOENT' });
+          const caller = join(parent, name + '@' + version, 'caller.cjs');
+          await writeFile(caller, 'module.exports = require(' + JSON.stringify(name) + ')');
+          assert.throws(() => createRequire(caller).resolve(name), { code: 'MODULE_NOT_FOUND' });
+          for (const kind of ['import', 'require']) {
+            assert.equal(
+              resolver.resolve(name, caller, null, kind),
+              join(import.meta.dirname, '../dist', row.missingReplacement),
+            );
+          }
+          const info = describe(name, version, manifest.main);
+          const call = '[' + info + ',require(' + JSON.stringify(caller) + ')]';
+          node.push(call);
+          web.push(call);
+          continue;
+        }
         // Some integrations patch private compiler or resource-loading files,
         // not an independently importable root. Check those exact published
         // files here. The Worker tests run the public APIs with dependencies.
@@ -330,7 +376,7 @@ test('the published files with source rules can be bundled and used in workerd',
         if (name === 'ssh2' && row.entries.includes('lib/protocol/zlib.js'))
           entries.push('lib/protocol/zlib.js');
         for (const entry of entries) {
-          const info = JSON.stringify({ name, version, entry });
+          const info = describe(name, version, entry);
           const id = JSON.stringify(join(dir, entry));
           (row.needsNode ? node : web).push('[' + info + ',require(' + id + ')]');
         }

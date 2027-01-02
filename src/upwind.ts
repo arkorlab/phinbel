@@ -199,8 +199,8 @@ function installTurbopack(
       exclude,
     );
   }
-  // Two XZ releases export their main module for import only. Core checks
-  // the exact installed manifest before redirecting a literal require().
+  // Inspect literal server imports for absent historical XZ wrappers and
+  // require() calls for import-only roots. Core verifies each manifest.
   const xz = 'node-liblzma';
   if (
     registry.builtins?.includes(xz) &&
