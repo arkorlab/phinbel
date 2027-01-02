@@ -109,10 +109,11 @@ export function workerURLs(entry: string, options: Options): Plugin {
         if (callbacks) {
           const { edits, bindings } = callbackSource(scope);
           if (edits.length) {
+            const commonjs = program.sourceType !== 'module';
             const found = await build.resolve('deasync', {
               resolveDir: dirname(path),
               importer: path,
-              kind: 'import-statement',
+              kind: commonjs ? 'require-call' : 'import-statement',
             });
             if (
               !found.external &&
@@ -136,12 +137,16 @@ export function workerURLs(entry: string, options: Options): Plugin {
                 });
                 if (options.mode !== 'audit') {
                   changes.push(...edits);
+                  const adapter = adapterRequest(path, 'callback.js');
+                  const names = Array.from(
+                    bindings,
+                    ([name, local]) => name + (commonjs ? ':' : ' as ') + local,
+                  ).join(',');
+                  // Injecting an ESM import would invalidate a top-level return.
                   imports.push(
-                    'import {' +
-                      bindings.join(',') +
-                      '} from ' +
-                      adapterRequest(path, 'callback.js') +
-                      ';',
+                    commonjs
+                      ? 'const {' + names + '} = require(' + adapter + ');'
+                      : 'import {' + names + '} from ' + adapter + ';',
                   );
                 }
               }

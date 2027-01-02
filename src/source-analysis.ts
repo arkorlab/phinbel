@@ -12,15 +12,18 @@ function parser() {
 export function parseSource(code: string, entry?: string) {
   const { parseSync } = parser();
   const options = { astType: 'ts', range: true, preserveParens: false } as const;
+  // Preserve ESM syntax in transpiled .cts files. Plain CommonJS entries
+  // need the same wrapper semantics as the package sources we inspect.
+  const moduleOnly = entry && !/\.c[jt]s$/.test(entry);
   const result = parseSync(entry ?? 'package.js', code, {
     ...options,
-    sourceType: entry ? 'module' : 'unambiguous',
+    sourceType: moduleOnly ? 'module' : 'unambiguous',
   });
   if (!result.errors.length) return result.program;
   // Published CommonJS files may return from the implicit module wrapper.
   // A partial parse must never drive edits or filesystem reads.
-  if (!entry && result.program.sourceType === 'script' && result.program.body.length) {
-    const script = parseSync('package.cjs', code, { ...options, sourceType: 'commonjs' });
+  if (!moduleOnly && result.program.sourceType === 'script' && result.program.body.length) {
+    const script = parseSync(entry ?? 'package.cjs', code, { ...options, sourceType: 'commonjs' });
     if (!script.errors.length) return script.program;
   }
 }
@@ -60,10 +63,8 @@ type Binding = { declaration: Node; written: boolean; reads: object[] };
 export function analyzeSource(program: Program) {
   const { visitorKeys } = parser();
   const parents = new Map<object, Node>();
-  const names = new Set<string>();
   function index(node: Node, parent?: Node) {
     if (parent) parents.set(node, parent);
-    if (node.type === 'Identifier' || node.type === 'JSXIdentifier') names.add(node.name);
     for (const key of visitorKeys[node.type]) {
       const child = Reflect.get(node, key);
       if (Array.isArray(child)) {
@@ -73,8 +74,12 @@ export function analyzeSource(program: Program) {
   }
   index(program);
   const manager = scopes(program);
+  // Reserve bindings in every scope and all unresolved references. A
+  // noncomputed property key cannot capture an injected helper.
+  const names = new Set(manager.globalScope!.through.map((ref) => ref.identifier.name));
   const bindings = new Map<object, Binding>();
-  for (const { defs, references } of manager.variables) {
+  for (const { name, defs, references } of manager.variables) {
+    names.add(name);
     if (defs.length !== 1) continue;
     const declaration = parents.get(defs[0].name);
     if (!declaration) continue;

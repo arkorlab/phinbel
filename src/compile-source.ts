@@ -32,7 +32,7 @@ export function compileSource(name: string, code: string, adapter: string) {
       const symbol = node.name;
       if (symbol !== 'Function' && symbol !== 'AsyncFunction' && symbol !== 'eval') return;
       const owner = parent(node);
-      if (!owner || (owner.type === 'CallExpression' && owner.optional)) return;
+      if (!owner) return;
       const callee = owner.type === 'CallExpression' || owner.type === 'NewExpression';
       if (symbol === 'AsyncFunction') {
         // Only the constructors obtained by these modules from async functions.
@@ -95,7 +95,6 @@ export function compileSource(name: string, code: string, adapter: string) {
       } else if (
         (owner.type === 'MemberExpression' &&
           owner.object === node &&
-          !owner.optional &&
           !owner.computed &&
           owner.property.type === 'Identifier' &&
           owner.property.name === 'apply') ||

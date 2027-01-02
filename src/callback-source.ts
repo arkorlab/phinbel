@@ -106,7 +106,7 @@ function boundary(call: CallExpression, scope: SourceAnalysis) {
 // static resource and task linking. Never insert await in a sync function.
 export function callbackSource(scope: SourceAnalysis) {
   const edits: Edit[] = [];
-  const bindings: string[] = [];
+  const bindings = new Map<string, string>();
   const locals = new Map<Node, string[]>();
   const insert = (pos: number, value: string) => edits.push({ start: pos, end: pos, value });
   let capture = '',
@@ -125,7 +125,7 @@ export function callbackSource(scope: SourceAnalysis) {
         if (!imported(target.object, scope) || !container(node, scope)) return;
         if (!wait) {
           wait = scope.uid('delay');
-          bindings.push('wait as ' + wait);
+          bindings.set('wait', wait);
         }
         edits.push({
           start: target.start,
@@ -140,7 +140,7 @@ export function callbackSource(scope: SourceAnalysis) {
       if (!calls.length || calls.some((c) => !container(c, scope))) return;
       if (!capture) {
         capture = scope.uid('capture');
-        bindings.push('capture as ' + capture);
+        bindings.set('capture', capture);
       }
       edits.push({ start: target.start, end: target.end, value: capture });
       for (const call of calls) {

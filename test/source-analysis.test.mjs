@@ -38,6 +38,24 @@ test('compiler rewrites keep the original prologue, scope and UTF-16 offsets', (
   assert.match(esm, /export default _phinbelCompiler\.expression\("1"\);/);
 });
 
+test('optional compiler calls preserve chaining and only reserve names in scope', () => {
+  const code = `
+    const obj = {_phinbelCompiler: 1};
+    function local(Function, eval) { Function?.("local"); eval?.("local") }
+    Function?.("global"); Function?.apply(null, args); eval?.("1");`;
+  const result = compileSource('pegjs', code, '"adapter"');
+  assert.match(result, /const _phinbelCompiler = require/);
+  assert.ok(result.includes('Function?.("local"); eval?.("local")'));
+  assert.ok(result.includes('_phinbelCompiler.compile?.("global")'));
+  assert.ok(result.includes('_phinbelCompiler.compile?.apply(null, args)'));
+  assert.ok(result.includes('_phinbelCompiler.expression?.("1")'));
+  assert.equal(compileSource('dot', 'eval?.("other")', '"adapter"'), 'eval?.("other")');
+  assert.match(
+    compileSource('dot', '_phinbelCompiler(); Function("test")', '"adapter"'),
+    /const _phinbelCompiler2 = require/,
+  );
+});
+
 test('optional dependencies guard only unbound require and one-argument dynamic imports', () => {
   const unchanged = `
     function local(require) { return require('peer') }
@@ -66,6 +84,36 @@ test('callback wrappers must be runtime bindings used only by direct calls in as
     const program = parseSource(code, 'entry.ts');
     assert.ok(program, code);
     assert.deepEqual(callbackSource(analyzeSource(program)).edits, [], code);
+  }
+});
+
+test('CommonJS callback entries preserve their top-level return and local bindings', async (t) => {
+  const dir = await mkdtemp(join(import.meta.dirname, 'worker-analysis-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  for (const ext of ['cjs', 'cts']) {
+    const entry = join(dir, 'entry.' + ext);
+    await writeFile(
+      entry,
+      `
+      'use strict';
+      if (!module.parent) return;
+      const wrap` +
+        (ext === 'cts' ? ': any' : '') +
+        ` = require('deasync');
+      module.exports = async () => { wrap.sleep(1); return wrap(cb)() };`,
+    );
+    const { outputFiles } = await build({
+      entryPoints: [entry],
+      platform: 'node',
+      format: 'cjs',
+      write: false,
+      plugins: [workerURLs(entry, {})],
+    });
+    const code = outputFiles[0].text;
+    assert.match(code, /if \(!module\.parent\) return/);
+    assert.match(code, /require\(".*callback\.js"\)/);
+    assert.match(code, /await _delay\(1\)/);
+    assert.match(code, /_capture\(cb\)/);
   }
 });
 
